@@ -1,0 +1,23 @@
+TxnId,CustomerId,TxnDate,AmountINR,Channel,Status,Notes
+T-9001,C-2001,2026-09-02,185000,NEFT,Completed,Jewellery purchase
+T-9002,C-2002,2026-09-05,42000,Card,Reversed,Unauthorised card spend after theft
+T-9003,C-2003,2026-09-07,31500,ECS,Refunded,Duplicate EMI deduction reversed
+T-9004,C-2004,2026-09-10,950000,RTGS,OnHold,Held pending KYC
+T-9005,C-2005,2026-09-11,320000,SWIFT,Completed,Inward remittance from Dubai
+T-9006,C-2008,2026-09-12,78999,Card,Disputed,Online electronics store chargeback raised
+T-9007,C-2010,2026-09-14,200000,Branch,Completed,Gold loan disbursal
+T-9008,C-2010,2026-09-20,15400,UPI,Completed,Gold loan EMI payment
+T-9009,C-2012,2026-09-21,9999,UPI,Failed,Fraud monitoring decline
+T-9010,C-2012,2026-09-21,9999,UPI,Failed,Fraud monitoring decline
+T-9011,C-2014,2026-09-23,10000,ATM,Disputed,Cash not dispensed at ATM
+T-9012,C-2015,2026-09-25,480000,Cash,Completed,Cash deposit at branch
+T-9013,C-2015,2026-09-27,495000,Cash,UnderReview,Cash deposit under enhanced due diligence
+T-9014,C-2018,2026-09-28,612000,NEFT,Completed,Car loan pre-closure payment
+T-9015,C-2020,2026-09-30,25000,Cheque,Bounced,Insufficient funds
+T-9016,C-2020,2026-10-03,18000,Cheque,Bounced,Insufficient funds
+T-9017,C-2006,2026-10-04,500000,FD,Completed,Premature FD closure proceeds
+T-9018,C-2019,2026-10-05,12000,Card,Completed,Metal card joining fee
+T-9019,C-2001,2026-10-06,54000,Card,Completed,Wedding venue advance
+T-9020,C-2007,2026-10-08,3500,Branch,Completed,Locker annual rent
+T-9021,C-2010,2026-10-10,88000,NEFT,Completed,Jewellery top-up purchase
+T-9022,C-2016,2026-10-11,70000,IMPS,OnHold,Held pending KYC

@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
+import crypto from "node:crypto";
+import { CloakState, hmacKey } from "./cache.js";
+import { effectiveHandling } from "./compliance.js";
+import { ontology } from "./context.js";
+import { FakeContext, generateFakeForConcept, inferIndianStatePrefix } from "./fakes.js";
+import { detectPersonNames, isNameStopword } from "./names.js";
+import { detectRegexHits } from "./regex.js";
+import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
+
+// v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
+export const ENCODER_VERSION = 2;
+
+export interface EncodeValueOpts {
+  identitySeed?: string;
+  fakePan?: string;
+  fakeCompany?: string;
+  stateCode?: string;
+  handlingOverride?: HandlingMode;
+}
+
+function hasUsableSubstringOverlap(real: string, fake: string): boolean {
+  const cleanReal = real.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const cleanFake = fake.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (cleanReal.length < 4 || cleanFake.length < 4) {
+    return cleanReal === cleanFake && cleanReal.length > 0;
+  }
+  if (cleanFake.includes(cleanReal) || cleanReal.includes(cleanFake)) {
+    return true;
+  }
+  // Check 5-char sliding window overlap to prevent partial token leaks
+  const win = 5;
+  if (cleanReal.length >= win && cleanFake.length >= win) {
+    for (let i = 0; i <= cleanReal.length - win; i++) {
+      const sub = cleanReal.slice(i, i + win);
+      if (cleanFake.includes(sub)) return true;
+    }
+  }
+  return false;
+}
+
+export function encodeValue(
+  realInput: unknown,
+  concept: string,
+  state: CloakState,
+  opts?: EncodeValueOpts
+): string {
+  if (realInput === null || realInput === undefined) return "";
+  const real = String(realInput).trim();
+  if (!real) return "";
+
+  const def = ontology.concepts[concept] ?? ontology.concepts.FreeText;
+  const handling = opts?.handlingOverride ?? effectiveHandling(concept, def.handling);
+
+  if (handling === "passthrough") return real;
+  if (handling === "suppress") return "[SUPPRESSED]";
+
+  const existing = state.vault.getByReal(concept, real);
+  if (existing) return existing.fake;
+
+  if (handling === "generalise") {
+    const gen = generateFakeForConcept(concept, `${state.vault.salt}::${concept}::${real}`, {
+      identitySeed: opts?.identitySeed ?? real,
+      realValue: real
+    });
+    return gen;
+  }
+
+  // Deterministic seed: identity-group concepts share the row identitySeed when present
+  const useIdentitySeed = def.coherenceGroup === "identity" && opts?.identitySeed;
+  const baseSeed = useIdentitySeed
+    ? `${state.vault.salt}::identity::${opts.identitySeed}::${concept}`
+    : `${state.vault.salt}::${concept}::${real.toLowerCase()}`;
+
+  const ctx: FakeContext = {
+    identitySeed: opts?.identitySeed ?? real,
+    fakePan: opts?.fakePan,
+    fakeCompany: opts?.fakeCompany,
+    stateCode: opts?.stateCode ?? inferIndianStatePrefix(real),
+    realValue: real
+  };
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
+    if (!candidate || candidate === "[SUPPRESSED]") continue;
+    // 1. No-leak guard
+    if (hasUsableSubstringOverlap(real, candidate)) continue;
+    // 2. No-collision guard
+    const collided = state.vault.getByFake(candidate);
+    if (collided && (collided.real !== real || collided.concept !== concept)) continue;
+
+    state.vault.put(real, candidate, concept, handling);
+    return candidate;
+  }
+
+  // Fail closed on tier-4 if retries exhausted, else unique synthetic fallback
+  if (def.tier === 4) return "[SUPPRESSED]";
+  const fallback = `TOK-${hmacKey(state.vault.salt, `${concept}::${real}`).slice(0, 10).toUpperCase()}`;
+  state.vault.put(real, fallback, concept, handling);
+  return fallback;
+}
+
+// Name part -> fakes of the multi-word person names containing it; rebuilt only when the vault grows
+const partsCache = new WeakMap<object, { size: number; map: Map<string, string[]> }>();
+function personNameParts(state: CloakState): Map<string, string[]> {
+  const size = state.vault.size();
+  const hit = partsCache.get(state.vault);
+  if (hit && hit.size === size) return hit.map;
+  const map = new Map<string, string[]>();
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
+    const words = rec.real.trim().split(/\s+/);
+    if (words.length < 2) continue;
+    for (const w of new Set(words.map((x) => x.toLowerCase()).filter((x) => x.length >= 3))) {
+      const list = map.get(w) ?? [];
+      if (!list.includes(rec.fake)) list.push(rec.fake);
+      map.set(w, list);
+    }
+  }
+  partsCache.set(state.vault, { size, map });
+  return map;
+}
+
+interface PreparedText {
+  /** Text with vault + regex hits swapped for sentinels; openmasq still to run (if needsOpenMasq) */
+  working: string;
+  sentinelToFake: Map<string, string>;
+  matches: number;
+  needsOpenMasq: boolean;
+}
+
+/** Steps 1-2 of free-text cloaking: vault replay + our own regex detectors. */
+function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
+  let working = text;
+  const workingLower = working.toLowerCase();
+  let matches = 0;
+
+  // 1. Single-pass non-overlapping replacement against original text so shorter vault entries
+  //    never double-cloak inside an already-substituted synthetic token.
+  const claimed: Array<{ start: number; end: number; fake: string }> = [];
+  const overlapsClaimed = (s: number, e: number) => claimed.some((c) => s < c.end && e > c.start);
+
+  // 1a. Whole person names claim their span FIRST. If vault replay ran first, a first-name-only
+  //     vault entry ("Rahul") would split "Rahul Mehta" and leave the real surname uncloaked.
+  //     Offline rules (honorifics, surnames, known first names, person cues). Names in prose belong
+  //     to other people, so they're seeded by value (an existing PersonName entry is reused).
+  for (const detected of detectPersonNames(working)) {
+    // Prefer a known PersonName inside the run ("Escalate Aarav Sharma" -> "Aarav Sharma") so the
+    // fake matches the one the structured column already produced
+    let hit = detected;
+    if (!state.vault.getByReal("PersonName", hit.match)) {
+      const words = [...hit.match.matchAll(/\S+/g)];
+      // Only narrow to a multi-word known name; a lone surname entry ("Rao") must not split the run
+      for (let k = 1; k < words.length - 1; k++) {
+        const sub = hit.match.slice(words[k].index!);
+        if (state.vault.getByReal("PersonName", sub)) {
+          hit = { match: sub, start: hit.start + words[k].index!, end: hit.end };
+          break;
+        }
+      }
+    }
+    // No "already a fake" skip here: this runs on the raw input, so a real name that happens to equal
+    // some other record's fake ("Rahul Mehta") is still real data and must be cloaked
+    if (overlapsClaimed(hit.start, hit.end)) continue;
+    const fake = encodeValue(hit.match, "PersonName", state);
+    if (!fake || fake === hit.match) continue;
+    claimed.push({ start: hit.start, end: hit.end, fake });
+    matches++;
+  }
+
+  // 1b. Replay every other value the vault already knows
+  for (const rec of state.vault.findCandidateRealsForText(working)) {
+    if (rec.real.length < 3 || rec.handling !== "replace") continue;
+    const realLower = rec.real.toLowerCase();
+    if (!workingLower.includes(realLower)) continue;
+
+    const rx = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rec.real)}(?![A-Za-z0-9])`, "gi");
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(working)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!overlapsClaimed(start, end)) {
+        claimed.push({ start, end, fake: rec.fake });
+        matches++;
+      }
+    }
+  }
+
+  // 1c. A lone part of a known person's name ("What did Fatima ask for?"). If it belongs to exactly
+  //     one person in the vault it becomes that person's fake full name (hidden, and retrieval still
+  //     finds them; it decodes to the full real name). Shared by several people: its own fake.
+  const parts = personNameParts(state);
+  if (parts.size > 0) {
+    for (const m of working.matchAll(/(?<![A-Za-z0-9_'])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g)) {
+      const start = m.index!;
+      const end = start + m[0].length;
+      if (overlapsClaimed(start, end)) continue;
+      const owners = parts.get(m[0].toLowerCase());
+      if (!owners || isNameStopword(m[0])) continue;
+      const fake = owners.length === 1 ? owners[0] : encodeValue(m[0], "PersonName", state);
+      if (!fake || fake === m[0]) continue;
+      claimed.push({ start, end, fake });
+      matches++;
+    }
+  }
+
+  const sentinelToFake = new Map<string, string>();
+  if (claimed.length > 0) {
+    claimed.sort((a, b) => b.start - a.start);
+    for (let i = 0; i < claimed.length; i++) {
+      const { start, end, fake } = claimed[i];
+      const sentinel = `__CLK_TOK_${i}__`;
+      sentinelToFake.set(sentinel, fake);
+      working = working.slice(0, start) + sentinel + working.slice(end);
+    }
+  }
+
+  // Fast exit for short plain numbers/booleans/words that cannot match regex/openmasq structured PII.
+  // Sentinels are placeholders for already-cloaked spans, so they don't count as content.
+  const trimmedWorking = working.replace(/__CLK_[A-Z]+_\d+__/g, " ").trim();
+  if (
+    trimmedWorking.length < 5 ||
+    (!/[@:/.\-_=]/.test(trimmedWorking) &&
+      (trimmedWorking.match(/\d/g)?.length ?? 0) < 4 &&
+      !/[A-Za-z0-9+]{20,}/.test(trimmedWorking)) // long opaque runs may be tokens (e.g. "Bearer abc...")
+  ) {
+    return { working, sentinelToFake, matches, needsOpenMasq: false };
+  }
+
+  // 2. Run our own Indian/enterprise regex detectors on remaining unstructured spans
+  const regexHits = detectRegexHits(working);
+  if (regexHits.length > 0) {
+    // Replace from back to front so offsets stay valid
+    const sortedDesc = [...regexHits].sort((a, b) => b.start - a.start);
+    for (const hit of sortedDesc) {
+      // Skip if already equal to a vault fake or sentinel
+      if (state.vault.hasFake(hit.match) || hit.match.includes("__CLK_TOK_")) continue;
+      const token = encodeValue(hit.match, hit.concept, state, { identitySeed: opts?.identitySeed });
+      const sentinel = `__CLK_RX_${sentinelToFake.size}__`;
+      sentinelToFake.set(sentinel, token);
+      working = working.slice(0, hit.start) + sentinel + working.slice(hit.end);
+      matches++;
+    }
+  }
+
+  return { working, sentinelToFake, matches, needsOpenMasq: true };
+}
+
+function restoreSentinels(txt: string, sentinelToFake: Map<string, string>): string {
+  let out = txt;
+  for (const [sentinel, fake] of sentinelToFake.entries()) {
+    out = out.split(sentinel).join(fake);
+  }
+  return out;
+}
+
+// Any span holding (part of) one of our sentinels: "__CLK_RX_0__", "Bearer __CLK_RX_0__", "CLK_RX_0__ and ..."
+const SENTINEL_RX = /CLK_[A-Z]+_\d+__/;
+
+const SENTINEL_SPLIT = /(__CLK_[A-Z]+_\d+__)/;
+// Joins the text between sentinels for one openmasq call; distinct from the encodeTexts batch separator
+const SEGMENT_SEP = "\n␟\n";
+
+/**
+ * Step 3: openmasq over the text between our sentinels only. openmasq never sees a sentinel: it can
+ * otherwise "detect" one and rewrite it (e.g. "__CLK_RX_6__" → "__CLK_RX_7__-2"), which made two
+ * different values come back as the same fake once a text held many identifiers.
+ */
+async function runOpenMasq(
+  text: string,
+  state: CloakState
+): Promise<{ text: string; placeholders: string[] } | null> {
+  const parts = text.split(SENTINEL_SPLIT); // odd indices are sentinels
+  if (parts.length === 1) return runOpenMasqRaw(text, state);
+  const plainIdx = parts.map((_, i) => i).filter((i) => i % 2 === 0 && parts[i].trim() !== "");
+  if (plainIdx.length === 0) return { text, placeholders: [] };
+  // A connection string split at our credential sentinel ("postgres://admin:" + sentinel) is not a
+  // finding of its own: the credential is already handled, the rest of it is not personal data.
+  const skip = new Set(["CONNECTION_STRING"]);
+  const res = await runOpenMasqRaw(plainIdx.map((i) => parts[i]).join(SEGMENT_SEP), state, skip);
+  if (!res) return null;
+  let pieces = res.text.split(SEGMENT_SEP);
+  const placeholders = [...res.placeholders];
+  if (pieces.length !== plainIdx.length) {
+    // a detection crossed a separator: fall back to one call per segment
+    pieces = [];
+    placeholders.length = 0;
+    for (const i of plainIdx) {
+      const one = await runOpenMasqRaw(parts[i], state, skip);
+      pieces.push(one ? one.text : parts[i]);
+      if (one) placeholders.push(...one.placeholders);
+    }
+  }
+  plainIdx.forEach((partIdx, k) => (parts[partIdx] = pieces[k]));
+  return { text: parts.join(""), placeholders };
+}
+
+/** One @openmasq/redact rules-only call; mirrors new detections into our vault. */
+async function runOpenMasqRaw(
+  text: string,
+  state: CloakState,
+  skipCategories?: Set<string>
+): Promise<{ text: string; placeholders: string[] } | null> {
+  // Only the candidate fakes present in the text (O(1) vs O(vaultSize))
+  const omVault: OpenMasqVault = {};
+  for (const rec of state.vault.findCandidateFakesForText(text)) {
+    omVault[rec.fake] = rec.real;
+  }
+  try {
+    const res = await pseudonymize(text, {
+      vault: omVault,
+      mode: "fake",
+      key: state.vault.salt.padEnd(64, "0").slice(0, 64),
+      disabledKinds: ["name", "company", "address", "location", "date"]
+    });
+    let out = res.text;
+    const placeholders: string[] = [];
+    for (const m of res.matches) {
+      // openmasq may "detect" a span holding OUR sentinel ("password=__CLK_RX_0__", a connection
+      // string around one). That span is already handled: undo openmasq's rewrite, never vault it.
+      if (SENTINEL_RX.test(m.value) || (m.category && skipCategories?.has(m.category))) {
+        if (m.placeholder) out = out.split(m.placeholder).join(m.value);
+        continue;
+      }
+      placeholders.push(m.placeholder);
+      if (!state.vault.getByFake(m.placeholder)) {
+        try {
+          state.vault.put(m.value, m.placeholder, m.category || "FreeText", "replace");
+        } catch {
+          // ignore collision in openmasq mirror
+        }
+      }
+    }
+    return { text: out, placeholders };
+  } catch {
+    // If openmasq rejects due to model-gate policy, regex + vault pre-seeding already cloaked structured spans
+    return null;
+  }
+}
+
+/**
+ * Pseudonymize free text using @openmasq/redact (rules-only safe path when no NER model is loaded)
+ * pre-seeded with our CloakState vault pairs so structured fakes & free-text fakes stay consistent.
+ */
+export async function encodeText(
+  text: string,
+  state: CloakState,
+  opts?: { identitySeed?: string }
+): Promise<{ cloaked: string; matchCount: number }> {
+  if (!text || !text.trim()) return { cloaked: text, matchCount: 0 };
+  const prep = prepareText(text, state, opts);
+  let { working, matches } = prep;
+  if (prep.needsOpenMasq) {
+    const om = await runOpenMasq(working, state);
+    if (om) {
+      working = om.text;
+      matches += om.placeholders.length;
+    }
+  }
+  return { cloaked: restoreSentinels(working, prep.sentinelToFake), matchCount: matches };
+}
+
+// Record separator placed between cells in one batched openmasq call. It holds no letters,
+// digits or punctuation a detector anchors on, so no detection can span two cells.
+const BATCH_SEP_CHAR = "␞";
+const BATCH_SEP = `\n${BATCH_SEP_CHAR}\n`;
+const MAX_BATCH_CHARS = 200_000;
+
+/**
+ * Batched encodeText for many free-text cells. Equivalent to calling encodeText per cell, but the
+ * openmasq pass (≈2ms fixed cost per call) runs once per ~200KB of text instead of once per cell.
+ */
+export async function encodeTexts(
+  items: Array<{ text: string; identitySeed?: string }>,
+  state: CloakState
+): Promise<Array<{ cloaked: string; matchCount: number }>> {
+  const results: Array<{ cloaked: string; matchCount: number }> = new Array(items.length);
+  const preps: Array<PreparedText | null> = items.map((it) =>
+    !it.text || !it.text.trim() ? null : prepareText(it.text, state, { identitySeed: it.identitySeed })
+  );
+
+  const pending: number[] = [];
+  preps.forEach((p, i) => {
+    if (!p) results[i] = { cloaked: items[i].text, matchCount: 0 };
+    else if (!p.needsOpenMasq) results[i] = { cloaked: restoreSentinels(p.working, p.sentinelToFake), matchCount: p.matches };
+    else pending.push(i);
+  });
+
+  const finishOne = (i: number, omText: string | null, placeholders: string[]) => {
+    const p = preps[i]!;
+    let matches = p.matches;
+    if (omText !== null) {
+      for (const ph of new Set(placeholders)) {
+        if (ph) matches += omText.split(ph).length - 1;
+      }
+    }
+    results[i] = { cloaked: restoreSentinels(omText ?? p.working, p.sentinelToFake), matchCount: matches };
+  };
+
+  const runSingly = async (group: number[]) => {
+    for (const i of group) {
+      const single = await runOpenMasq(preps[i]!.working, state);
+      finishOne(i, single ? single.text : null, single ? single.placeholders : []);
+    }
+  };
+
+  let groupStart = 0;
+  while (groupStart < pending.length) {
+    let groupEnd = groupStart;
+    let chars = 0;
+    while (
+      groupEnd < pending.length &&
+      (groupEnd === groupStart || chars + preps[pending[groupEnd]]!.working.length < MAX_BATCH_CHARS)
+    ) {
+      chars += preps[pending[groupEnd]]!.working.length + BATCH_SEP.length;
+      groupEnd++;
+    }
+    const group = pending.slice(groupStart, groupEnd);
+    groupStart = groupEnd;
+
+    if (group.length === 1 || group.some((i) => preps[i]!.working.includes(BATCH_SEP_CHAR))) {
+      await runSingly(group);
+      continue;
+    }
+    const om = await runOpenMasq(group.map((i) => preps[i]!.working).join(BATCH_SEP), state);
+    const parts = om ? om.text.split(BATCH_SEP) : [];
+    if (om && parts.length === group.length) {
+      group.forEach((i, k) => finishOne(i, parts[k], om.placeholders));
+    } else {
+      // Separator altered or openmasq failed on the batch: per-cell path keeps behaviour identical
+      await runSingly(group);
+    }
+  }
+  return results;
+}
+
+/**
+ * Per-purpose secret key derived from the vault salt (never sent anywhere) via HKDF-SHA256.
+ * The epoch is public, so it only scopes the key; the salt is what makes it unforgeable.
+ */
+export function derivePurposeKey(state: CloakState, purpose: string, vaultEpoch: string): Buffer {
+  return Buffer.from(crypto.hkdfSync("sha256", state.vault.salt, vaultEpoch, `cloak-superharness/${purpose}/v1`, 32));
+}
+
+/**
+ * Authenticated integrity tag over every payload field (cloaked rows, column metadata, version,
+ * epoch, timestamps, source digest). Only the vault holder can produce or verify it.
+ */
+export function computePayloadIntegrity(payload: Omit<EncodedPayload, "integrity">, state: CloakState): string {
+  const canonical = JSON.stringify([
+    payload.version,
+    payload.createdAt,
+    payload.vaultEpoch,
+    payload.columns,
+    payload.rows,
+    payload.rowCount,
+    payload.sourceDigest ?? null
+  ]);
+  return crypto
+    .createHmac("sha256", derivePurposeKey(state, "payload-integrity", payload.vaultEpoch))
+    .update(canonical)
+    .digest("hex");
+}
+
+export function verifyPayloadIntegrity(payload: EncodedPayload, state: CloakState): boolean {
+  if (typeof payload.integrity !== "string") return false;
+  const expected = Buffer.from(computePayloadIntegrity(payload, state), "hex");
+  const actual = Buffer.from(payload.integrity, "hex");
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+/**
+ * Compute keyed HMAC-SHA256 over canonical reversible cells (pre-encode or post-decode)
+ * so the local vault holder can cryptographically verify pre-encode === post-decode without exposing PII.
+ */
+export function computeSourceDigest(
+  rows: Row[],
+  columns: Array<{ name: string; handling: HandlingMode }>,
+  state: CloakState,
+  vaultEpoch: string,
+  cloakedRows?: Row[]
+): string {
+  const reversibleCols = columns.filter((c) => c.handling !== "generalise" && c.handling !== "suppress");
+  const canonical = rows.map((row, rIdx) => {
+    const clkRow = cloakedRows?.[rIdx];
+    const obj: Record<string, string> = {};
+    for (const c of reversibleCols) {
+      const clkVal = clkRow?.[c.name];
+      const clkStr = clkVal === null || clkVal === undefined ? "" : String(clkVal);
+      if (clkStr.includes("[SUPPRESSED]") || clkStr.startsWith("[GENERALISED")) {
+        obj[c.name] = "__ONE_WAY__";
+        continue;
+      }
+      const v = row[c.name];
+      obj[c.name] = v === null || v === undefined ? "" : String(v).trim();
+    }
+    return obj;
+  });
+  return hmacKey(`${state.vault.salt}::source-${vaultEpoch}`, JSON.stringify(canonical));
+}
+
+export function encodePayload(
+  cloakedRows: Row[],
+  columns: ColumnProfile[],
+  state: CloakState,
+  originalRows?: Row[]
+): EncodedPayload {
+  const colsMeta: EncodedPayload["columns"] = columns.map((c) =>
+    c.action === "ignore" && c.concept !== "FreeText"
+      ? // Fail-closed column: cells were free-text scanned, so decode them as text
+        { name: c.name, concept: c.concept, handling: "replace" as HandlingMode, tier: c.tier, textScan: true }
+      : { name: c.name, concept: c.concept, handling: c.handling, tier: c.tier }
+  );
+  const unsigned: Omit<EncodedPayload, "integrity"> = {
+    version: ENCODER_VERSION,
+    createdAt: new Date().toISOString(),
+    vaultEpoch: state.vault.epoch,
+    columns: colsMeta,
+    rows: cloakedRows,
+    rowCount: cloakedRows.length,
+    sourceDigest: originalRows
+      ? computeSourceDigest(originalRows, colsMeta, state, state.vault.epoch, cloakedRows)
+      : undefined
+  };
+  return { ...unsigned, integrity: computePayloadIntegrity(unsigned, state) };
+}
+
+export function encodePrompt(
+  systemBlock: string,
+  cloakedDataBlock: string,
+  state: CloakState
+): {
+  systemPrompt: string;
+  userPrompt: string;
+  promptHash: string;
+  cacheHit: boolean;
+} {
+  // Invariant system block stays FIRST so provider prefix caching hits across requests
+  const fullCanonical = `${systemBlock}\n\n---\n${cloakedDataBlock}`;
+  const promptHash = hmacKey(`prompt-cache-${state.vault.epoch}`, fullCanonical);
+  const cached = state.promptCache.get(promptHash, state.vault.epoch);
+  if (cached) {
+    return {
+      systemPrompt: systemBlock,
+      userPrompt: cloakedDataBlock,
+      promptHash,
+      cacheHit: true
+    };
+  }
+  state.promptCache.set(promptHash, state.vault.epoch, fullCanonical);
+  return {
+    systemPrompt: systemBlock,
+    userPrompt: cloakedDataBlock,
+    promptHash,
+    cacheHit: false
+  };
+}

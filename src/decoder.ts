@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
+import { CloakState, hmacKey, stripDigitsPunct } from "./cache.js";
+import { computeSourceDigest, ENCODER_VERSION, verifyPayloadIntegrity } from "./encoder.js";
+import { isNameStopword } from "./names.js";
+import { detectRegexHits } from "./regex.js";
+import { DecodePayloadResult, DecodeValueResult, EncodedPayload, Row } from "./types.js";
+
+export function decodeValue(
+  tokenInput: unknown,
+  state: CloakState,
+  opts?: { allowHybridFuzzy?: boolean }
+): DecodeValueResult {
+  if (tokenInput === null || tokenInput === undefined) {
+    return { ok: true, value: "" };
+  }
+  const token = String(tokenInput).trim();
+  if (!token) return { ok: true, value: "" };
+
+  if (token === "[SUPPRESSED]") {
+    return { ok: false, handling: "suppress", error: "suppressed value cannot be restored by design" };
+  }
+  if (token.startsWith("[GENERALISED") || /^INR\s[\d,]+-[\d,]+$/.test(token) || /^Born\s\d{4}$/.test(token)) {
+    return { ok: false, handling: "generalise", error: "generalised value cannot be restored by design" };
+  }
+
+  if (opts?.allowHybridFuzzy) {
+    const hit = state.vault.lookupFakeHybrid(token);
+    if (hit.record) {
+      return { ok: true, value: hit.record.real, handling: hit.record.handling, matchType: hit.matchType };
+    }
+  } else {
+    const exact = state.vault.getByFake(token);
+    if (exact) {
+      return { ok: true, value: exact.real, handling: exact.handling, matchType: "exact" };
+    }
+  }
+
+  return { ok: false, error: "unknown token" };
+}
+
+/**
+ * Restore all fake tokens inside free-text or an LLM reply.
+ * Supports exact vault lookup + Variant 2 hybrid matching for LLM formatting drift
+ * (possessives, markdown bolding, phone hyphen/space changes).
+ */
+/**
+ * Models often shorten a fake full name to one part ("Dear Pari," for the fake "Pari Desai"). Map
+ * each fake name part to the real part in the same position (first->first, last->last), keeping
+ * only parts that belong to one person and aren't also a real name part (so nothing is guessed).
+ */
+const fakePartsCache = new WeakMap<object, { size: number; map: Map<string, string> }>();
+function fakeNameParts(state: CloakState): Map<string, string> {
+  const size = state.vault.size();
+  const hit = fakePartsCache.get(state.vault);
+  if (hit && hit.size === size) return hit.map;
+  const found = new Map<string, Set<string>>();
+  const realParts = new Set<string>();
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
+    const fw = rec.fake.trim().split(/\s+/);
+    const rw = rec.real.trim().split(/\s+/);
+    for (const w of rw) realParts.add(w.toLowerCase());
+    if (fw.length < 2 || rw.length < 2) continue;
+    const pairs: Array<[string, string]> = [[fw[0], rw[0]], [fw[fw.length - 1], rw[rw.length - 1]]];
+    for (const [f, r] of pairs) {
+      if (f.length < 3) continue;
+      const key = f.toLowerCase();
+      const set = found.get(key) ?? new Set<string>();
+      set.add(r);
+      found.set(key, set);
+    }
+  }
+  const map = new Map<string, string>();
+  for (const [f, reals] of found) {
+    if (reals.size === 1 && !realParts.has(f) && !isNameStopword(f)) map.set(f, [...reals][0]);
+  }
+  fakePartsCache.set(state.vault, { size, map });
+  return map;
+}
+
+export function decodeText(
+  cloakedText: string,
+  state: CloakState,
+  opts?: { allowHybridFuzzy?: boolean }
+): { restored: string; restoredCount: number; residualWarnings: string[] } {
+  if (!cloakedText) return { restored: "", restoredCount: 0, residualWarnings: [] };
+
+  let out = cloakedText;
+  let restoredCount = 0;
+
+  // 1. Single-pass exact longest-first replacement from our Vault (prevents double-decoding)
+  const records = state.vault.findCandidateFakesForText(out);
+  const decClaimed: Array<{ start: number; end: number; real: string }> = [];
+  const overlapsDec = (s: number, e: number) => decClaimed.some((c) => s < c.end && e > c.start);
+  for (const rec of records) {
+    if (!rec.fake || rec.fake.startsWith("[")) continue;
+    if (!out.includes(rec.fake)) continue;
+    const rx = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rec.fake)}(?![A-Za-z0-9])`, "g");
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(out)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (!overlapsDec(start, end)) {
+        decClaimed.push({ start, end, real: rec.real });
+        restoredCount++;
+      }
+    }
+  }
+  const sentinelToReal = new Map<string, string>();
+  if (decClaimed.length > 0) {
+    decClaimed.sort((a, b) => b.start - a.start);
+    for (let i = 0; i < decClaimed.length; i++) {
+      const { start, end, real } = decClaimed[i];
+      const sentinel = `__DEC_TOK_${i}__`;
+      sentinelToReal.set(sentinel, real);
+      out = out.slice(0, start) + sentinel + out.slice(end);
+    }
+  }
+
+  // 1b. Lone parts of a fake name ("Dear Pari,") back to the matching real part
+  const parts = fakeNameParts(state);
+  if (parts.size > 0) {
+    out = out.replace(/(?<![A-Za-z0-9_])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g, (w) => {
+      const real = parts.get(w.toLowerCase());
+      if (!real) return w;
+      restoredCount++;
+      return real;
+    });
+  }
+
+  // 2. Run openmasq unredactReply for any openmasq-generated tokens
+  if (records.length > 0) {
+    const omVault: OpenMasqVault = {};
+    for (const rec of records) omVault[rec.fake] = rec.real;
+    try {
+      const unredacted = unredactReply(out, omVault);
+      if (unredacted !== out) {
+        out = unredacted;
+        restoredCount++;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. Variant 2/3 Hybrid drift recovery (e.g., "+91 98765-43210", "**Reyansh Gupta's**", "REYANSH GUPTA")
+  if (opts?.allowHybridFuzzy) {
+    let outLower = out.toLowerCase();
+    const hasLongDigits = /\d[\d\s-]{7,}\d/.test(out);
+    const fuzzyCandidates = hasLongDigits ? state.vault.allFakesLongestFirst() : records;
+    for (const rec of fuzzyCandidates) {
+      if (!rec.fake || rec.fake.startsWith("[")) continue;
+
+      if (outLower.includes(rec.fake.toLowerCase())) {
+        // Case-insensitive match with optional possessive `'s`
+        const ciRx = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rec.fake)}(['’]s)?(?![A-Za-z0-9])`, "gi");
+        if (ciRx.test(out)) {
+          out = out.replace(ciRx, (_full, poss) => `${rec.real}${poss ?? ""}`);
+          outLower = out.toLowerCase();
+          restoredCount++;
+        }
+      }
+
+      // Phone / Card / Aadhaar punctuation drift (e.g., +91 98765-43210 vs +919876543210)
+      if (hasLongDigits && (rec.concept === "Phone" || rec.concept === "CardNumber" || rec.concept === "Aadhaar")) {
+        const fakeDigits = stripDigitsPunct(rec.fake);
+        if (fakeDigits.length >= 10) {
+          const flexPattern = fakeDigits.split("").map((d) => escapeRegExp(d)).join("[\\s-]*");
+          const flexRx = new RegExp(`\\+?${flexPattern}`, "g");
+          if (flexRx.test(out)) {
+            out = out.replace(flexRx, rec.real);
+            outLower = out.toLowerCase();
+            restoredCount++;
+          }
+        }
+      }
+    }
+  }
+
+  for (const [sentinel, real] of sentinelToReal.entries()) {
+    out = out.split(sentinel).join(real);
+  }
+
+  // 4. Post-decode residual fake check (detect if synthetic RFC 2606 email or fake token slipped through)
+  const residualWarnings: string[] = [];
+  const remainingHits = detectRegexHits(out);
+  for (const h of remainingHits) {
+    if (h.match.toLowerCase().includes("@example.")) {
+      residualWarnings.push(`Unrestored synthetic email artifact detected: ${h.match}`);
+    }
+  }
+
+  return { restored: out, restoredCount, residualWarnings };
+}
+
+export function decodePayload(
+  payload: EncodedPayload,
+  state: CloakState,
+  opts?: { allowHybridFuzzy?: boolean }
+): DecodePayloadResult {
+  if (!payload || typeof payload.version !== "number" || payload.version > ENCODER_VERSION || payload.version < 2) {
+    return {
+      ok: false,
+      rows: [],
+      restoredCount: 0,
+      unknownTokens: [],
+      residualWarnings: [],
+      error:
+        payload?.version === 1
+          ? "payload v1 used an unauthenticated integrity check; re-encode it with this version"
+          : `unsupported payload version ${payload?.version}; upgrade before decoding`
+    };
+  }
+
+  if (!verifyPayloadIntegrity(payload, state)) {
+    return {
+      ok: false,
+      rows: [],
+      restoredCount: 0,
+      unknownTokens: [],
+      residualWarnings: [],
+      error: "payload integrity verification failed (tampering or vault epoch mismatch detected)"
+    };
+  }
+
+  const colMap = new Map(payload.columns.map((c) => [c.name, c]));
+  const restoredRows: Row[] = [];
+  const unknownTokens: Array<{ rowIndex: number; column: string; token: string }> = [];
+  const residualWarnings: string[] = [];
+  let restoredCount = 0;
+
+  for (let i = 0; i < payload.rows.length; i++) {
+    const row = payload.rows[i];
+    const outRow: Row = {};
+    for (const [col, val] of Object.entries(row)) {
+      const colMeta = colMap.get(col);
+      if (!colMeta || colMeta.handling === "passthrough" || colMeta.handling === "generalise" || colMeta.handling === "suppress") {
+        outRow[col] = val;
+        continue;
+      }
+      if (colMeta.concept === "FreeText" || colMeta.textScan) {
+        if (val === null || val === undefined || val === "") {
+          outRow[col] = val;
+          continue;
+        }
+        const res = decodeText(String(val), state, opts);
+        // Keep the original cell type (e.g. numbers in fail-closed scanned columns) when nothing changed
+        outRow[col] = res.restoredCount === 0 && res.restored === String(val) ? val : res.restored;
+        restoredCount += res.restoredCount;
+        residualWarnings.push(...res.residualWarnings);
+        continue;
+      }
+      if (val === null || val === undefined || String(val).trim() === "") {
+        outRow[col] = val;
+        continue;
+      }
+      const dv = decodeValue(val, state, opts);
+      if (dv.ok) {
+        outRow[col] = dv.value !== undefined ? dv.value : val;
+        if (dv.value && dv.value !== String(val)) restoredCount++;
+      } else {
+        outRow[col] = val;
+        if (val !== null && val !== undefined && String(val).trim() !== "") {
+          unknownTokens.push({ rowIndex: i, column: col, token: String(val) });
+        }
+      }
+    }
+    restoredRows.push(outRow);
+  }
+
+  const sourceDigestActual = computeSourceDigest(
+    restoredRows,
+    payload.columns,
+    state,
+    payload.vaultEpoch,
+    payload.rows
+  );
+  const sourceIntegrityMatch = payload.sourceDigest
+    ? payload.sourceDigest === sourceDigestActual
+    : undefined;
+
+  return {
+    ok: true,
+    rows: restoredRows,
+    restoredCount,
+    unknownTokens,
+    residualWarnings,
+    sourceDigestExpected: payload.sourceDigest,
+    sourceDigestActual,
+    sourceIntegrityMatch
+  };
+}
+
+export function decodeAnswer(
+  cloakedAnswer: string,
+  state: CloakState,
+  opts?: { allowHybridFuzzy?: boolean; semanticCacheKey?: string; entities?: string[]; vector?: Map<string, number> }
+): {
+  restored: string;
+  cacheHit: boolean;
+  restoredCount: number;
+  residualWarnings: string[];
+} {
+  const answerKey = hmacKey(`answer-cache-${state.vault.epoch}`, cloakedAnswer);
+  const cached = state.answerCache.get(answerKey, state.vault.epoch);
+  if (cached) {
+    return {
+      restored: cached,
+      cacheHit: true,
+      restoredCount: 0,
+      residualWarnings: []
+    };
+  }
+
+  const res = decodeText(cloakedAnswer, state, opts);
+  state.answerCache.set(answerKey, state.vault.epoch, res.restored, {
+    entities: opts?.entities,
+    vector: opts?.vector
+  });
+  return {
+    restored: res.restored,
+    cacheHit: false,
+    restoredCount: res.restoredCount,
+    residualWarnings: res.residualWarnings
+  };
+}

@@ -1,0 +1,41 @@
+PATIENT_NM,MRN,dob,Ward,Diagnosis,Attending,Insurer,Hometown,Notes
+Lucia Gonzalez,6596765102,10/12/1986,Ward B,Migraine,Dr. Ingrid Yilmaz,Aurora Mutual,Leeds,Discharged with oral medication
+Kwame Fischer,3976321888,20/10/1991,Ward A,Asthma,Dr. Rafael Eriksen,Summit Benefit,Gdansk,Requires mobility support at home
+Nadia Sato,5280798136,19/2/1961,Ward B,Migraine,Dr. Ade Chen,Lumen Care,Cork,Allergic to penicillin
+Chloe Tanaka,1257250556,17/9/1999,Ward B,Type 2 diabetes,Dr. Ade Bakker,Summit Benefit,Cluj,Requires mobility support at home
+Rafael Rossi,7882849182,15/3/1950,Oncology,Hypertension,Dr. Amara Silva,Topaz Assurance,Plovdiv,Discharged with oral medication
+Zanele Rossi,1401923675,15/11/1961,Ward B,Asthma,Dr. Sofia Yilmaz,Aurora Mutual,Malmo,Allergic to penicillin
+Chloe Silva,8660209928,7/2/1951,Oncology,Type 2 diabetes,Dr. Olga Chen,Aurora Mutual,Leiden,Follow-up in two weeks
+Freya Ortega,2400135943,8/11/1989,Maternity,Asthma,Dr. Hiroshi Kim,Sable Cover,Dresden,Requires mobility support at home
+Priya Silva,4640748165,6/4/1949,Oncology,Migraine,Dr. Kenji Andersen,Northwind Assurance,Aarhus,Allergic to penicillin
+Elena Mwangi,7644203529,22/9/1942,Ward A,Type 2 diabetes,Dr. Ade Ortega,Pelican Health,Tartu,Requires mobility support at home
+Mei Mensah,8509551086,26/1/1991,Maternity,Fractured wrist,Dr. Priya Kim,Juniper Life,Bergen,Discharged with oral medication
+Hiroshi Ortega,5768314093,27/10/1987,Oncology,Migraine,Dr. Kenji Abara,Ironwood Insurance,Plovdiv,Discharged with oral medication
+Jonas Lindqvist,7500549099,10/12/1959,Maternity,Type 2 diabetes,Dr. Olga Mwangi,Aurora Mutual,Plovdiv,Discharged with oral medication
+Olga Yilmaz,6654522039,8/6/1986,Ward A,Asthma,Dr. Olga Kowalski,Delta Health,Nantes,Discharged with oral medication
+Lucia Andersen,6272782057,26/2/1948,Maternity,Fractured wrist,Dr. Freya Andersen,Juniper Life,Bergen,Discharged with oral medication
+Omar Mensah,6279102142,18/9/1966,Ward B,Hypertension,Dr. Freya Dubois,Maple Cover,Bilbao,Follow-up in two weeks
+Sofia Yilmaz,7201308080,3/3/1982,Oncology,Asthma,Dr. Nadia Gonzalez,Quartz Life,Basel,Follow-up in two weeks
+Amara Bakker,7173354676,10/7/1994,ICU,Asthma,Dr. Elena Costa,Atlas Benefit,Seville,Allergic to penicillin
+Aisha Duarte,4367930085,4/9/1967,Oncology,Fractured wrist,Dr. Liam Fischer,Orchid Life,Basel,Discharged with oral medication
+Lucia Yilmaz,6888803404,8/7/1941,Maternity,Fractured wrist,Dr. Mateo Sato,Granite Care,Galway,Requires mobility support at home
+Fatou Moreau,7686608531,20/12/1944,Ward A,Fractured wrist,Dr. Maria Okafor,Beacon Mutual,Leeds,Allergic to penicillin
+Mei Petrov,2017016110,4/6/1999,Maternity,Asthma,Dr. Priya Sato,Cobalt Assurance,Graz,Discharged with oral medication
+Ingrid Tanaka,2873363686,28/3/1947,Ward A,Fractured wrist,Dr. Yusuf Novak,Osprey Mutual,Brno,Discharged with oral medication
+Lucia Romano,4000351763,28/2/1982,Ward B,Asthma,Dr. Maria Laurent,Juniper Life,Tartu,Requires mobility support at home
+Mateo Costa,1247168481,13/12/1967,Ward A,Hypertension,Dr. Olga Romano,Verde Care,Cork,Requires mobility support at home
+Ingrid Eriksen,7195735790,5/5/1997,Ward A,Hypertension,Dr. Noah Bakker,Juniper Life,Nantes,Discharged with oral medication
+Aisha Ortega,1533161254,25/2/1944,Ward A,Asthma,Dr. Tomasz Costa,Quartz Life,Brno,Requires mobility support at home
+Liam Novak,3441678088,2/7/1962,Maternity,Type 2 diabetes,Dr. Yusuf Gonzalez,Summit Benefit,Turin,Requires mobility support at home
+Lukas Eriksen,7630969264,15/9/1959,Ward A,Migraine,Dr. Olga Rossi,Ironwood Insurance,Leeds,Allergic to penicillin
+Ingrid Duarte,9860690160,2/1/1945,Oncology,Fractured wrist,Dr. Kwame Fischer,Lumen Care,Galway,Allergic to penicillin
+Freya Sato,9265652165,5/11/1943,Maternity,Migraine,Dr. Ade Silva,Quartz Life,Dresden,Follow-up in two weeks
+Nadia Romano,6779919191,19/6/1974,ICU,Fractured wrist,Dr. Zanele Sato,Summit Benefit,Lyon,Requires mobility support at home
+Fatou Haddad,8320359333,7/7/1991,Maternity,Asthma,Dr. Kenji Gonzalez,Aurora Mutual,Galway,Allergic to penicillin
+Ade Tanaka,4304277912,6/8/1965,Ward A,Hypertension,Dr. Jonas Gonzalez,Atlas Benefit,Gdansk,Follow-up in two weeks
+Ade Ortega,3281292386,16/12/1969,Ward A,Asthma,Dr. Freya Bakker,Verde Care,Nantes,Requires mobility support at home
+Jonas Tanaka,4592617508,23/4/1996,Oncology,Hypertension,Dr. Fatou Gonzalez,Quartz Life,Nantes,Requires mobility support at home
+Sofia Rossi,2188093663,5/6/1993,Oncology,Migraine,Dr. Lucia Andersen,Willow Health,Utrecht,Requires mobility support at home
+Nadia Sato,4419805317,16/12/1989,Maternity,Migraine,Dr. Freya Lindqvist,Delta Health,Seville,Allergic to penicillin
+Chloe Eriksen,4678699481,19/9/1965,Ward B,Hypertension,Dr. Ade Nakamura,Harbor Shield,Dresden,Allergic to penicillin
+Liam Silva,1333074887,7/4/1963,Ward A,Type 2 diabetes,Dr. Fatou Andersen,Osprey Mutual,Leeds,Allergic to penicillin

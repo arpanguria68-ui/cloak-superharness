@@ -1,0 +1,616 @@
+{
+  "version": "1.0.0",
+  "concepts": {
+    "PersonName": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Full or partial personal name of a customer, employee, contact, or individual",
+      "aliases": [
+        "name",
+        "full name",
+        "customer name",
+        "cust name",
+        "client name",
+        "employee name",
+        "contact name",
+        "person",
+        "first",
+        "first name",
+        "fname",
+        "last name",
+        "lname",
+        "beneficiary",
+        "applicant"
+      ]
+    },
+    "Email": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Electronic mail address for personal or work correspondence",
+      "aliases": [
+        "email",
+        "email id",
+        "e mail",
+        "mail",
+        "email address",
+        "contact email",
+        "work email"
+      ]
+    },
+    "Phone": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Mobile or landline telephone number",
+      "aliases": [
+        "phone",
+        "phone number",
+        "mobile",
+        "mobile no",
+        "contact no",
+        "tel",
+        "telephone",
+        "cell",
+        "ph no"
+      ]
+    },
+    "StreetAddress": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Residential or office street address line",
+      "aliases": [
+        "address",
+        "street",
+        "street address",
+        "addr",
+        "residence",
+        "mailing address",
+        "home address"
+      ]
+    },
+    "City": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "address",
+      "description": "City, town, or municipality name",
+      "aliases": [
+        "city",
+        "town",
+        "municipality",
+        "district",
+        "location city"
+      ]
+    },
+    "State": {
+      "tier": 2,
+      "handling": "passthrough",
+      "coherenceGroup": "address",
+      "description": "State, province, or administrative region",
+      "aliases": [
+        "state",
+        "province",
+        "region",
+        "state code"
+      ]
+    },
+    "Postcode": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "address",
+      "description": "Postal code, PIN code, or ZIP code",
+      "aliases": [
+        "postcode",
+        "postal code",
+        "pin",
+        "pin code",
+        "pincode",
+        "zip",
+        "zip code"
+      ]
+    },
+    "Country": {
+      "tier": 1,
+      "handling": "passthrough",
+      "coherenceGroup": "address",
+      "description": "Country or nation name or ISO code",
+      "aliases": [
+        "country",
+        "nation",
+        "country code"
+      ]
+    },
+    "DateOfBirth": {
+      "tier": 3,
+      "handling": "generalise",
+      "coherenceGroup": "identity",
+      "description": "Individual birth date generalised to birth year",
+      "aliases": [
+        "dob",
+        "date of birth",
+        "birth date",
+        "birthdate",
+        "born on"
+      ]
+    },
+    "Date": {
+      "tier": 1,
+      "handling": "passthrough",
+      "coherenceGroup": "none",
+      "description": "Transaction, onboarding, invoice, or event calendar date",
+      "aliases": [
+        "date",
+        "created at",
+        "updated at",
+        "order date",
+        "invoice date",
+        "join date",
+        "signup date"
+      ]
+    },
+    "Amount": {
+      "tier": 1,
+      "handling": "passthrough",
+      "coherenceGroup": "none",
+      "description": "Transaction, payment, invoice or order amount (a number, not an identifier)",
+      "aliases": [
+        "amount",
+        "amt",
+        "amount inr",
+        "amount rs",
+        "transaction amount",
+        "txn amount",
+        "payment amount",
+        "order amount",
+        "invoice amount",
+        "debit amount",
+        "credit amount",
+        "debit",
+        "credit",
+        "emi amount",
+        "fee",
+        "charges",
+        "total amount",
+        "value inr"
+      ]
+    },
+    "PAN": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "Indian Permanent Account Number tax identifier",
+      "aliases": [
+        "pan",
+        "pan no",
+        "pan number",
+        "pan card",
+        "tax id"
+      ]
+    },
+    "Aadhaar": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "12-digit Indian national biometric identification number",
+      "aliases": [
+        "aadhaar",
+        "aadhar",
+        "aadhaar no",
+        "aadhar number",
+        "uidai"
+      ]
+    },
+    "SSN": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "9-digit US Social Security Number",
+      "aliases": [
+        "ssn",
+        "social security",
+        "social security number",
+        "sin"
+      ]
+    },
+    "BankAccount": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "Bank account number for deposits or payouts",
+      "aliases": [
+        "bank account",
+        "account number",
+        "acct no",
+        "acc no",
+        "a c no",
+        "iban account"
+      ]
+    },
+    "CardNumber": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "Payment credit or debit card primary account number",
+      "aliases": [
+        "card",
+        "card number",
+        "credit card",
+        "debit card",
+        "cc no",
+        "pan card number"
+      ]
+    },
+    "IFSC": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "Indian Financial System Code identifying a bank branch",
+      "aliases": [
+        "ifsc",
+        "ifsc code",
+        "branch code",
+        "routing code"
+      ]
+    },
+    "IBAN": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "International Bank Account Number with mod-97 checksum",
+      "aliases": [
+        "iban",
+        "iban number",
+        "intl account"
+      ]
+    },
+    "GSTIN": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "15-character Indian Goods and Services Tax Identification Number embedding PAN",
+      "aliases": [
+        "gstin",
+        "gst",
+        "gst number",
+        "gst no",
+        "vat number"
+      ]
+    },
+    "Passport": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Government-issued international passport number",
+      "aliases": [
+        "passport",
+        "passport no",
+        "passport number"
+      ]
+    },
+    "EmployeeId": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Internal company employee identifier",
+      "aliases": [
+        "emp id",
+        "employee id",
+        "staff id",
+        "worker id"
+      ]
+    },
+    "CustomerId": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Primary customer or account join identifier",
+      "aliases": [
+        "customer id",
+        "cust id",
+        "client id",
+        "user id",
+        "account id",
+        "member id"
+      ]
+    },
+    "CompanyName": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Employer, vendor, or organisation legal or trading name",
+      "aliases": [
+        "company",
+        "company name",
+        "organization",
+        "organisation",
+        "employer",
+        "org",
+        "firm",
+        "vendor",
+        "workplace",
+        "place of work",
+        "works at",
+        "employer name",
+        "current employer",
+        "organisation name",
+        "organization name",
+        "business name"
+      ]
+    },
+    "Salary": {
+      "tier": 3,
+      "handling": "generalise",
+      "coherenceGroup": "financial",
+      "description": "Compensation, income, or salary amount generalised into bands",
+      "aliases": [
+        "salary",
+        "income",
+        "ctc",
+        "annual salary",
+        "pay",
+        "compensation",
+        "wage",
+        "salary amount",
+        "income amount"
+      ]
+    },
+    "HealthId": {
+      "tier": 4,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Medical record number or ABHA health identifier",
+      "aliases": [
+        "health id",
+        "mrn",
+        "patient id",
+        "abha",
+        "medical id"
+      ]
+    },
+    "Secret": {
+      "tier": 4,
+      "handling": "suppress",
+      "coherenceGroup": "none",
+      "description": "API key, bearer token, private key, or password — always suppressed",
+      "aliases": [
+        "secret",
+        "api key",
+        "token",
+        "password",
+        "passcode",
+        "private key",
+        "auth token",
+        "bearer"
+      ]
+    },
+    "Username": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Login handle or account username",
+      "aliases": [
+        "username",
+        "user name",
+        "handle",
+        "login"
+      ]
+    },
+    "Url": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "none",
+      "description": "Web link or endpoint URL",
+      "aliases": [
+        "url",
+        "website",
+        "link",
+        "homepage",
+        "profile url"
+      ]
+    },
+    "IpAddress": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "none",
+      "description": "IPv4 or IPv6 network address",
+      "aliases": [
+        "ip",
+        "ip address",
+        "ipv4",
+        "client ip",
+        "remote addr"
+      ]
+    },
+    "VehicleNumber": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Motor vehicle registration plate number",
+      "aliases": [
+        "vehicle",
+        "vehicle no",
+        "vehicle number",
+        "plate",
+        "registration no",
+        "reg no"
+      ]
+    },
+    "UPI": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "financial",
+      "description": "Unified Payments Interface virtual payment address",
+      "aliases": [
+        "upi",
+        "upi id",
+        "vpa",
+        "payment handle"
+      ]
+    },
+    "SKU": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "none",
+      "description": "Inventory stock-keeping unit, part number, or internal product code",
+      "aliases": [
+        "sku",
+        "item code",
+        "part number",
+        "product code",
+        "material id",
+        "item id"
+      ]
+    },
+    "SupplierName": {
+      "tier": 2,
+      "handling": "replace",
+      "coherenceGroup": "identity",
+      "description": "Supply chain vendor, manufacturer, or distributor name",
+      "aliases": [
+        "supplier",
+        "supplier name",
+        "vendor name",
+        "manufacturer",
+        "distributor"
+      ]
+    },
+    "VendorCost": {
+      "tier": 3,
+      "handling": "generalise",
+      "coherenceGroup": "financial",
+      "description": "Confidential supplier unit cost, wholesale price, or contract margin generalised into bands",
+      "aliases": [
+        "vendor cost",
+        "unit cost",
+        "cost price",
+        "wholesale price",
+        "margin",
+        "unit price",
+        "procurement cost"
+      ]
+    },
+    "StockLevel": {
+      "tier": 2,
+      "handling": "generalise",
+      "coherenceGroup": "none",
+      "description": "Proprietary warehouse inventory count or available stock level generalised into ranges",
+      "aliases": [
+        "stock",
+        "stock level",
+        "qty on hand",
+        "inventory count",
+        "available qty",
+        "warehouse stock",
+        "on hand"
+      ]
+    },
+    "Diagnosis": {
+      "tier": 4,
+      "handling": "suppress",
+      "coherenceGroup": "none",
+      "description": "Sensitive patient diagnosis, ICD code, or clinical condition",
+      "aliases": [
+        "diagnosis",
+        "icd",
+        "icd10",
+        "condition",
+        "clinical finding",
+        "treatment"
+      ]
+    },
+    "QuasiIdentifier": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "none",
+      "description": "Unclassified short labels with many distinct values (names, places, organisations) found by value shape; pseudonymised to reversible tokens",
+      "aliases": []
+    },
+    "FreeText": {
+      "tier": 3,
+      "handling": "replace",
+      "coherenceGroup": "none",
+      "description": "Unstructured notes, comments, or free-form narrative text",
+      "aliases": [
+        "notes",
+        "note",
+        "comments",
+        "comment",
+        "description",
+        "remarks",
+        "feedback",
+        "summary",
+        "details",
+        "message"
+      ]
+    }
+  },
+  "relationships": [
+    {
+      "from": "PersonName",
+      "relation": "livesAt",
+      "to": "StreetAddress"
+    },
+    {
+      "from": "PersonName",
+      "relation": "hasContact",
+      "to": "Email"
+    },
+    {
+      "from": "PersonName",
+      "relation": "hasContact",
+      "to": "Phone"
+    },
+    {
+      "from": "PersonName",
+      "relation": "hasAccount",
+      "to": "BankAccount"
+    },
+    {
+      "from": "PersonName",
+      "relation": "hasAccount",
+      "to": "CardNumber"
+    },
+    {
+      "from": "PersonName",
+      "relation": "identifiedBy",
+      "to": "PAN"
+    },
+    {
+      "from": "PersonName",
+      "relation": "identifiedBy",
+      "to": "Aadhaar"
+    },
+    {
+      "from": "PersonName",
+      "relation": "identifiedBy",
+      "to": "CustomerId"
+    },
+    {
+      "from": "PersonName",
+      "relation": "worksAt",
+      "to": "CompanyName"
+    },
+    {
+      "from": "StreetAddress",
+      "relation": "inCity",
+      "to": "City"
+    },
+    {
+      "from": "City",
+      "relation": "inState",
+      "to": "State"
+    },
+    {
+      "from": "StreetAddress",
+      "relation": "hasPostcode",
+      "to": "Postcode"
+    },
+    {
+      "from": "PAN",
+      "relation": "embeddedIn",
+      "to": "GSTIN"
+    }
+  ]
+}

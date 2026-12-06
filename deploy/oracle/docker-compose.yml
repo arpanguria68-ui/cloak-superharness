@@ -1,0 +1,130 @@
+# Cloak on an Oracle Cloud Always Free Ampere A1 VM (ARM64: 4 OCPU, 24 GB RAM), or any Docker host.
+#
+#   caddy  :80/:443  automatic HTTPS (Let's Encrypt) for CLOAK_DOMAIN -> cloak:8787
+#   cloak            web app, OpenAI-compatible gateway (/v1), remote MCP (/mcp), metered per key
+#   ollama           small open models on CPU: chat model for testing, guard + column classifier, embeddings
+#   ollama-pull      one-shot: downloads the models listed in OLLAMA_MODELS, then exits
+#
+# Only Caddy is reachable from outside. Start with ./setup.sh (creates .env), or: docker compose up -d --build
+name: cloak
+
+# Container logs rotate (10 MB x 3 per service) so a long-running VM doesn't fill its disk
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  caddy:
+    logging: *logging
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - CLOAK_DOMAIN=${CLOAK_DOMAIN:?Set CLOAK_DOMAIN in .env}
+      - ACME_EMAIL_LINE=${ACME_EMAIL:+email ${ACME_EMAIL}}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - cloak
+
+  cloak:
+    logging: *logging
+    build:
+      context: ../..
+    restart: unless-stopped
+    expose:
+      - "8787"
+    environment:
+      - PORT=8787
+      - CLOAK_ALLOWED_HOSTS=${CLOAK_DOMAIN}
+      - CLOAK_ALLOWED_ORIGINS=https://${CLOAK_DOMAIN}
+      # One proxy hop (Caddy): real client IPs for throttles, Secure cookies over HTTPS
+      - CLOAK_TRUST_PROXY=1
+      # AGPL-3.0: link shown to users as "Source code" (your public repository of what you run)
+      - CLOAK_SOURCE_URL=${CLOAK_SOURCE_URL:-}
+      - CLOAK_VAULT_PATH=/data/vault/vault.enc.json
+      - CLOAK_VAULT_PASSPHRASE=${CLOAK_VAULT_PASSPHRASE:?Set CLOAK_VAULT_PASSPHRASE in .env}
+      - CLOAK_GATEWAY_SECRET=${CLOAK_GATEWAY_SECRET:?Set CLOAK_GATEWAY_SECRET in .env}
+      - CLOAK_ADMIN_USER=${CLOAK_ADMIN_USER:-}
+      - CLOAK_ADMIN_PASSWORD=${CLOAK_ADMIN_PASSWORD:-}
+      # Forgotten admin password: set CLOAK_ADMIN_RESET=true, restart once, then remove it
+      - CLOAK_ADMIN_RESET=${CLOAK_ADMIN_RESET:-}
+      # Metering: calls per month for keys that non-admin users create (admins set any quota)
+      - CLOAK_DEFAULT_MONTHLY_QUOTA=${CLOAK_DEFAULT_MONTHLY_QUOTA:-1000}
+      - CLOAK_WORKSPACE_MAX_MB=${CLOAK_WORKSPACE_MAX_MB:-200}
+      - CLOAK_COMPLIANCE=${CLOAK_COMPLIANCE:-}
+      - CLOAK_FAKE_LOCALES=${CLOAK_FAKE_LOCALES:-in}
+      # Bundled models: the gateway's default connection, the injection guard, the column classifier, embeddings
+      - LMSTUDIO_BASE_URL=http://ollama:11434/v1
+      - LMSTUDIO_API_KEY=ollama
+      - LMSTUDIO_GUARD_MODEL=${GUARD_MODEL:-qwen2.5:1.5b}
+      - LMSTUDIO_GUARD_TIMEOUT_MS=${GUARD_TIMEOUT_MS:-20000}
+      - LMSTUDIO_EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
+      - CLOAK_CLASSIFIER_URL=http://ollama:11434/v1
+      # Column judgments need more than 1.5B parameters: the 3B chat model by default (measured, see README)
+      - CLOAK_CLASSIFIER_MODEL=${CLASSIFIER_MODEL:-${CHAT_MODEL:-llama3.2:3b}}
+      - CLOAK_BOOTSTRAP_LLM_URL=http://ollama:11434/v1
+      - CLOAK_BOOTSTRAP_LLM_MODEL=${CHAT_MODEL:-llama3.2:3b}
+      - CLOAK_BOOTSTRAP_LLM_NAME=Bundled local models (Ollama)
+    # The post-deploy check inside this container reaches the public name via the host's Caddy,
+    # without relying on the cloud routing traffic back to its own public IP
+    extra_hosts:
+      - "${CLOAK_DOMAIN}:host-gateway"
+    volumes:
+      - ./data/vault:/data/vault
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8787/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 3g
+    depends_on:
+      - ollama
+
+  ollama:
+    logging: *logging
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    restart: unless-stopped
+    expose:
+      - "11434"
+    environment:
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-30m}
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-3}
+    volumes:
+      - ollama_models:/root/.ollama
+    deploy:
+      resources:
+        limits:
+          memory: ${OLLAMA_MEMORY:-18g}
+
+  ollama-pull:
+    logging: *logging
+    image: ${OLLAMA_IMAGE:-ollama/ollama:latest}
+    restart: "no"
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - OLLAMA_MODELS_TO_PULL=${CHAT_MODEL:-llama3.2:3b} ${GUARD_MODEL:-qwen2.5:1.5b} ${EMBED_MODEL:-nomic-embed-text} ${EXTRA_MODELS:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 2; done
+        for m in $$OLLAMA_MODELS_TO_PULL; do echo "pulling $$m"; ollama pull "$$m" || exit 1; done
+        echo "models ready"; ollama list
+    depends_on:
+      - ollama
+
+volumes:
+  caddy_data:
+  caddy_config:
+  ollama_models:

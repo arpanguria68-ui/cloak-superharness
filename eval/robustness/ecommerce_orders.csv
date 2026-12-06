@@ -1,0 +1,41 @@
+buyer,contact,ship_to,order_total,sku,status,Column7,store
+Sven Lindqvist,sven.lindqvist@inbox.example,"68 Baker Street, Valencia",471.78,SKU-10445,Pending,+44 7747 207782,Saffron Kitchen
+Fatou Okafor,fatou.okafor@mailbox.eu,"57 Kungsgatan, Turin",74.14,SKU-34984,Delivered,+44 7615 267192,Brightside Toys
+Liam Ivanova,liam.ivanova@mailbox.eu,"189 Rue Cler, Graz",60.49,SKU-41056,Delivered,+44 7862 104963,Fernway Books
+Amara Gonzalez,amara.gonzalez@post.example,"9 Via Roma, Bremen",117.78,SKU-99887,Shipped,+44 7252 663847,Cinder Coffee
+Fatou Tanaka,fatou.tanaka@inbox.example,"62 Rue Cler, Lyon",32.09,SKU-28932,Pending,+44 7244 624662,Saffron Kitchen
+Lukas Ortega,lukas.ortega@mailbox.eu,"47 Rue Cler, Valencia",100.68,SKU-21108,Returned,+44 7578 112971,Harborview Pets
+Yusuf Petrov,yusuf.petrov@inbox.example,"64 Baker Street, Lyon",213.65,SKU-74233,Delivered,+44 7838 952776,Riverstone Tools
+Hiroshi Ortega,hiroshi.ortega@inbox.example,"118 Via Roma, Utrecht",24.90,SKU-92593,Shipped,+44 7500 543057,Marigold Beauty
+Mei Ortega,mei.ortega@post.example,"6 Kungsgatan, Krakow",242.42,SKU-50233,Returned,+44 7158 583734,Lantern Lighting
+Kwame Novak,kwame.novak@post.example,"129 Calle Mayor, Krakow",342.98,SKU-33772,Returned,+44 7608 209825,Harborview Pets
+Sven Moreau,sven.moreau@inbox.example,"15 Baker Street, Dresden",112.83,SKU-24068,Returned,+44 7388 137732,Quill Stationers
+Elena Ortega,elena.ortega@post.example,"34 Calle Mayor, Tampere",201.59,SKU-68034,Delivered,+44 7868 342828,Harborview Pets
+Priya Duarte,priya.duarte@post.example,"164 Via Roma, Malmo",352.90,SKU-32714,Pending,+44 7143 367273,Copperline Audio
+Rafael Novak,rafael.novak@inbox.example,"70 Kungsgatan, Nantes",499.18,SKU-13940,Returned,+44 7193 778810,Saffron Kitchen
+Chloe Silva,chloe.silva@inbox.example,"23 Baker Street, Valencia",151.88,SKU-53593,Returned,+44 7754 637608,Fernway Books
+Sven Dubois,sven.dubois@post.example,"80 Baker Street, Bilbao",486.83,SKU-32708,Pending,+44 7448 748352,Quill Stationers
+Priya Moreau,priya.moreau@inbox.example,"145 Rue Cler, Lyon",152.61,SKU-19515,Pending,+44 7665 880365,Papermill Studio
+Aisha Okafor,aisha.okafor@inbox.example,"97 Baker Street, Turin",40.72,SKU-31505,Delivered,+44 7463 469621,Marigold Beauty
+Kenji Mensah,kenji.mensah@post.example,"135 Baker Street, Galway",168.66,SKU-80318,Delivered,+44 7722 597863,Marigold Beauty
+Rafael Ivanova,rafael.ivanova@mailbox.eu,"91 Rue Cler, Split",226.69,SKU-14625,Returned,+44 7387 812751,Nordic Gear Co
+Mateo Okafor,mateo.okafor@post.example,"45 Via Roma, Leeds",438.66,SKU-20565,Returned,+44 7904 485474,Pinecrest Outdoor
+Olga Mwangi,olga.mwangi@mailbox.eu,"39 Calle Mayor, Seville",140.89,SKU-43431,Returned,+44 7222 401928,Ember Fitness
+Freya Fischer,freya.fischer@inbox.example,"150 Via Roma, Cork",460.84,SKU-85122,Shipped,+44 7631 927440,Orbit Electronics
+Zanele Moreau,zanele.moreau@post.example,"71 Kungsgatan, Bologna",92.05,SKU-56125,Shipped,+44 7560 624911,Orbit Electronics
+Ingrid Romano,ingrid.romano@mailbox.eu,"196 Baker Street, Galway",169.50,SKU-99502,Delivered,+44 7741 249530,Nordic Gear Co
+Maria Mensah,maria.mensah@mailbox.eu,"106 Calle Mayor, Bologna",93.89,SKU-52347,Delivered,+44 7195 300981,Marigold Beauty
+Elena Mensah,elena.mensah@inbox.example,"98 Calle Mayor, Graz",389.47,SKU-84146,Delivered,+44 7523 475218,Brightside Toys
+Sofia Rossi,sofia.rossi@inbox.example,"140 Via Roma, Graz",303.56,SKU-74044,Shipped,+44 7526 807605,Nordic Gear Co
+Maria Costa,maria.costa@mailbox.eu,"106 Rue Cler, Lyon",463.17,SKU-72691,Returned,+44 7804 609107,Lantern Lighting
+Ingrid Kowalski,ingrid.kowalski@post.example,"131 Kungsgatan, Malmo",128.57,SKU-38073,Delivered,+44 7251 989734,Urban Sprout
+Kwame Kim,kwame.kim@mailbox.eu,"191 Kungsgatan, Leeds",384.76,SKU-18288,Shipped,+44 7834 945134,Driftwood Apparel
+Diego Dubois,diego.dubois@inbox.example,"78 Kungsgatan, Bologna",430.83,SKU-90521,Shipped,+44 7357 229304,Papermill Studio
+Mei Moreau,mei.moreau@post.example,"111 Kungsgatan, Porto",457.48,SKU-64330,Delivered,+44 7638 435674,Harborview Pets
+Aisha Fischer,aisha.fischer@inbox.example,"104 Via Roma, Bergen",29.94,SKU-66897,Returned,+44 7312 929721,Marigold Beauty
+Kwame Duarte,kwame.duarte@inbox.example,"187 Calle Mayor, Lyon",351.88,SKU-82214,Returned,+44 7744 896702,Saffron Kitchen
+Jonas Laurent,jonas.laurent@inbox.example,"136 Baker Street, Nantes",387.77,SKU-99508,Delivered,+44 7878 532273,Copperline Audio
+Nadia Silva,nadia.silva@inbox.example,"133 Baker Street, Nantes",330.25,SKU-18030,Delivered,+44 7950 139104,Saffron Kitchen
+Mateo Rossi,mateo.rossi@mailbox.eu,"162 Kungsgatan, Bergen",246.72,SKU-93155,Returned,+44 7251 334201,Velvet Rooms
+Elena Laurent,elena.laurent@post.example,"27 Kungsgatan, Bilbao",131.82,SKU-47319,Shipped,+44 7491 518559,Urban Sprout
+Liam Fischer,liam.fischer@mailbox.eu,"164 Rue Cler, Graz",319.37,SKU-77846,Shipped,+44 7898 770013,Urban Sprout

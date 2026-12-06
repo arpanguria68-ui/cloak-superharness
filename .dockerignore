@@ -1,0 +1,16 @@
+node_modules/
+dist/
+data/
+.env
+.npm-cache/
+.npm-logs/
+.npm-tmp/
+.pnpm-store/
+.cargo-home/
+rust-engine/target/
+**/data/
+**/.env
+**/.env.*
+!**/.env.example
+eval/results/
+.run-check.mjs

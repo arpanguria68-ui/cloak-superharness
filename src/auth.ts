@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+/**
+ * Local accounts for the workbench. Admins manage users and the organisation guardrails;
+ * users can only add their own (stricter) guardrail rules on top.
+ *
+ * Passwords are scrypt-hashed with a per-user salt. Sessions live in memory (a restart logs everyone
+ * out) and travel in an HttpOnly, SameSite=Strict cookie, which together with the Host/Origin checks
+ * in server.ts keeps other websites from using a logged-in browser.
+ */
+
+export type Role = "admin" | "user";
+
+export interface User {
+  id: string;
+  username: string;
+  role: Role;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface SessionUser {
+  id: string;
+  username: string;
+  role: Role;
+}
+
+export type PublicUser = Omit<User, "passwordHash">;
+
+const SCRYPT_KEYLEN = 32;
+const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
+
+export function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, SCRYPT_OPTS);
+  return `scrypt$${salt.toString("hex")}$${hash.toString("hex")}`;
+}
+
+export function verifyPassword(password: string, stored: string): boolean {
+  const [scheme, saltHex, hashHex] = stored.split("$");
+  if (scheme !== "scrypt" || !saltHex || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = crypto.scryptSync(password, Buffer.from(saltHex, "hex"), expected.length, SCRYPT_OPTS);
+  return crypto.timingSafeEqual(actual, expected);
+}
+
+// A fixed hash to compare against when the username doesn't exist, so timing doesn't reveal valid names
+const DUMMY_HASH = hashPassword(crypto.randomBytes(12).toString("hex"));
+
+export function validateUsername(username: unknown): string {
+  const u = typeof username === "string" ? username.trim() : "";
+  if (!/^[A-Za-z0-9._-]{3,32}$/.test(u)) throw new Error("Username must be 3-32 characters: letters, digits, dot, dash or underscore.");
+  return u;
+}
+
+export function validatePassword(password: unknown): string {
+  const p = typeof password === "string" ? password : "";
+  if (p.length < 10) throw new Error("Password must be at least 10 characters.");
+  if (p.length > 200) throw new Error("Password must be at most 200 characters.");
+  return p;
+}
+
+export class UserStore {
+  private users: User[] = [];
+
+  constructor(private filePath?: string) {
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { users?: User[] };
+        this.users = (parsed.users ?? []).filter((u) => u && u.id && u.username && u.passwordHash && (u.role === "admin" || u.role === "user"));
+      } catch (err) {
+        // Refuse to start with an unreadable user file rather than silently allowing a new first-run admin
+        throw new Error(`Could not read users file ${filePath}: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  get persisted(): boolean {
+    return !!this.filePath;
+  }
+
+  count(): number {
+    return this.users.length;
+  }
+
+  list(): PublicUser[] {
+    return this.users.map(({ passwordHash: _h, ...u }) => u);
+  }
+
+  get(id: string): User | undefined {
+    return this.users.find((u) => u.id === id);
+  }
+
+  findByName(username: string): User | undefined {
+    const key = username.trim().toLowerCase();
+    return this.users.find((u) => u.username.toLowerCase() === key);
+  }
+
+  /** Returns the user for a correct username/password, otherwise undefined (constant-ish time). */
+  authenticate(username: string, password: string): User | undefined {
+    const user = this.findByName(username);
+    const ok = verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
+    return ok && user ? user : undefined;
+  }
+
+  create(input: { username?: unknown; password?: unknown; role?: unknown }): PublicUser {
+    const username = validateUsername(input.username);
+    const password = validatePassword(input.password);
+    const role: Role = input.role === "admin" ? "admin" : "user";
+    if (this.findByName(username)) throw new Error(`User "${username}" already exists.`);
+    if (this.users.length >= 500) throw new Error("At most 500 users.");
+    const user: User = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username, role, passwordHash: hashPassword(password), createdAt: new Date().toISOString() };
+    this.users.push(user);
+    this.persist();
+    const { passwordHash: _h, ...pub } = user;
+    return pub;
+  }
+
+  delete(id: string): void {
+    const user = this.get(id);
+    if (!user) throw new Error("User not found.");
+    if (user.role === "admin" && this.users.filter((u) => u.role === "admin").length === 1) throw new Error("Can't delete the last admin.");
+    this.users = this.users.filter((u) => u.id !== id);
+    this.persist();
+  }
+
+  setPassword(id: string, password: unknown): void {
+    const user = this.get(id);
+    if (!user) throw new Error("User not found.");
+    user.passwordHash = hashPassword(validatePassword(password));
+    this.persist();
+  }
+
+  private persist() {
+    if (!this.filePath) return;
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, users: this.users }, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
+  }
+}
+
+export const SESSION_COOKIE = "cloak_sid";
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+export class SessionStore {
+  private sessions = new Map<string, { userId: string; expires: number }>();
+
+  create(userId: string): string {
+    const token = crypto.randomBytes(32).toString("base64url");
+    this.sessions.set(token, { userId, expires: Date.now() + SESSION_TTL_MS });
+    if (this.sessions.size > 5000) this.sweep();
+    return token;
+  }
+
+  userId(token: string | undefined): string | undefined {
+    if (!token) return undefined;
+    const s = this.sessions.get(token);
+    if (!s) return undefined;
+    if (s.expires < Date.now()) {
+      this.sessions.delete(token);
+      return undefined;
+    }
+    return s.userId;
+  }
+
+  revoke(token: string | undefined): void {
+    if (token) this.sessions.delete(token);
+  }
+
+  /** Log a user out everywhere, optionally keeping one session (the one changing its own password). */
+  revokeUser(userId: string, keep?: string): void {
+    for (const [t, s] of this.sessions) if (s.userId === userId && t !== keep) this.sessions.delete(t);
+  }
+
+  private sweep() {
+    const now = Date.now();
+    for (const [t, s] of this.sessions) if (s.expires < now) this.sessions.delete(t);
+  }
+}
+
+export function sessionCookie(token: string, secure: boolean): string {
+  return `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}${secure ? "; Secure" : ""}`;
+}
+
+export function clearedSessionCookie(): string {
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+}
+
+export function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return undefined;
+}
+
+/** Slows password guessing: after 5 failures a username is locked for a minute. */
+export class LoginThrottle {
+  private fails = new Map<string, { count: number; until: number }>();
+
+  lockedFor(username: string): number {
+    const f = this.fails.get(username.toLowerCase());
+    return f && f.until > Date.now() ? Math.ceil((f.until - Date.now()) / 1000) : 0;
+  }
+
+  fail(username: string): void {
+    const key = username.toLowerCase();
+    const f = this.fails.get(key) ?? { count: 0, until: 0 };
+    f.count++;
+    if (f.count >= 5) {
+      f.until = Date.now() + 60_000;
+      f.count = 0;
+    }
+    this.fails.set(key, f);
+    if (this.fails.size > 10_000) this.fails.clear();
+  }
+
+  succeed(username: string): void {
+    this.fails.delete(username.toLowerCase());
+  }
+}

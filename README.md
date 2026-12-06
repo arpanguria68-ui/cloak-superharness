@@ -1,0 +1,312 @@
+# Cloak Superharness (`v0.1.0`)
+
+Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, XML, SQL dumps, and chat workflows — supporting OpenAI-compatible APIs, Anthropic, and LM Studio.
+
+## Architecture
+
+- **Variant 1 (`/v1`):** Local Arrow retrieval (BM25 + column pruning) + pre-retrieval prompt cloaking
+- **Variant 2 (`/v2`):** Contextual retrieval (invariant prefix + schema legend) + hybrid lexical/semantic header & vault drift decoding
+- **Variant 3 (`/v3`):** Cross-sheet cloaked entity-graph retrieval + local aggregations + entity-gated semantic cache
+
+## Quick Start (Zero C-Drive Cache)
+
+All npm and Cargo build artifacts stay inside this project directory via `.npmrc` and `CARGO_HOME`/`CARGO_TARGET_DIR`.
+
+```bash
+npm install
+npm test
+npm start
+# Open http://localhost:8787/v1 (or /v2, /v3)
+```
+
+## Connect any harness
+
+Cloak works as a connector for agent harnesses, IDEs, SDKs and automation tools. It provides remote MCP with OAuth (Claude.ai and Desktop custom connectors, ChatGPT), MCP with a bearer key (Claude Code, Cursor, VS Code, Windsurf, Agents SDK, LangChain, n8n), the Anthropic Messages API (Claude Code via `ANTHROPIC_BASE_URL`, Anthropic SDKs) and OpenAI Chat Completions. See [CONNECTORS.md](CONNECTORS.md). The Gateway card's **Connect a harness** picker generates each setup with your address and key.
+
+## Gateway: use Cloak from any app
+
+Superharness is also an OpenAI-compatible endpoint. Apps send requests with a Cloak key. Every
+message, tool argument and attached spreadsheet is cloaked, the request goes to the upstream
+provider with the real API key, and the reply comes back decoded, including streamed replies.
+
+1. On the **Gateway** card, add a connection: the local LM Studio, your own OpenAI or Anthropic
+   key, or any OpenAI-compatible endpoint (OpenRouter, Groq, vLLM...). Admins can share a
+   connection with everyone; users add personal ones. API keys are encrypted on disk
+   (`CLOAK_GATEWAY_SECRET`, or a random `gateway.key` next to the vault) and never returned.
+2. Create a Cloak key (`ck_...`) for that connection. It is shown once; only its hash is stored.
+3. Point the app at the endpoint:
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8787/v1", api_key="ck_...")
+r = client.chat.completions.create(model="default", messages=[{"role": "user", "content": "Hello"}])
+```
+
+How requests are handled:
+
+- **Routes:** `POST /v1/chat/completions` and `GET /v1/models`, also under `/openai/v1`.
+- **Model:** `model: "default"` uses the connection's default model.
+- **Guardrails:** organisation and personal rules run before anything is sent.
+- **Vaults:** each key owner has their own vault.
+- **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
+  Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. PDF and Word files and uploaded
+  file ids are refused.
+- **Images and audio:** refused unless an admin creates a key that allows them, because they
+  can't be cloaked.
+
+## MCP server: Cloak inside Claude Desktop, Cursor and other agents
+
+`cloak-mcp` runs Cloak as a local MCP server over stdio. It has two jobs:
+
+- **File tools.** `cloak_file` reads a spreadsheet or text file from a folder you share and gives the model a version with fake names, emails, phones, IDs and amount ranges. `reveal_to_file` saves text the model wrote (a report, a letter, a CSV) to a local file with the real values put back. The real values are never sent to the model.
+- **Proxy mode.** Wrap any other MCP server (a database, CRM or file server). Its tools keep their names. Before each call, Cloak turns any fake values in the model's arguments back into real ones, so the wrapped server gets real data. Every result is checked by the guardrails (indirect prompt injection, secrets, exfiltration links) and cloaked before the model sees it. JSON rows are cloaked column by column, the same way as spreadsheets.
+
+```powershell
+npm run mcp -- --root ./data-to-share
+npm run mcp -- --root ./data-to-share --profile HIPAA,GDPR --audit audit.jsonl --deny-tools "delete_*" -- npx -y @modelcontextprotocol/server-postgres postgresql://localhost/crm
+node examples/mcp-demo.mjs   # what the model sees vs what the wrapped server gets
+```
+
+Claude Desktop (`claude_desktop_config.json`), after running `npm run build`:
+
+```json
+{
+  "mcpServers": {
+    "cloak": {
+      "command": "node",
+      "args": ["/path/to/cloak/dist/mcp-cli.js", "--root", "/path/to/your/data",
+               "--", "npx", "-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/crm"]
+    }
+  }
+}
+```
+
+Claude Code: `claude mcp add cloak -- node /path/to/cloak/dist/mcp-cli.js --root /path/to/your/data`
+
+Notes:
+
+| Topic | Behaviour |
+|---|---|
+| Vault | Encrypted at `~/.cloak/mcp/vault.enc`, separate from the web app's vault. Override with `--vault` or `CLOAK_MCP_VAULT`. The key comes from `CLOAK_MCP_PASSPHRASE`, or a random `vault.key` saved next to the vault. The same person always gets the same fake across files, tools and restarts. |
+| Shared folders | Only folders named with `--root`. Paths are resolved with symbolic links followed, so `..` or a link cannot reach outside them. `reveal_to_file` will not overwrite a file unless asked to. |
+| Guardrails | The built-in rules for the "data" scope. Use `--guardrails guardrails.json` (the web app's format) for your own rules, or `--no-guard` to turn them off. |
+| Not cloaked | Images, audio and binary resources from the wrapped server are withheld unless you pass `--allow-images`. Resource URIs are passed through unchanged. The wrapped server's resources and prompts are not proxied yet. |
+| Environment | The wrapped server inherits the environment, minus every `CLOAK_*` variable. |
+
+One-way by design: in chat the model's answers stay in fakes, because MCP has no step that decodes a reply before the user sees it. Use `reveal_to_file` for output with real values, or the gateway if your app needs replies decoded automatically.
+
+### Controls for organisations
+
+| Control | How |
+|---|---|
+| Compliance profiles | `--profile HIPAA,GDPR,PCI_DSS` (see below). Also settable for the whole process with `CLOAK_COMPLIANCE`. |
+| Audit log | `--audit audit.jsonl` writes one JSON line per tool call. Each line has the time, actor, tool, outcome, duration, counts of protected values by identifier type, guardrail findings, and for files the extension, size and a hash of the path. It never contains a value, a path or an argument. |
+| Tool policy | `--deny-tools "delete_*,drop_*"` hides tools and refuses calls to them. `--allow-tools "get_*,search"` lets through only the tools listed. Refused calls never reach the wrapped server. |
+| Read-only | `--read-only` exposes only the wrapped tools marked `readOnlyHint`, and removes `reveal_to_file`. |
+| Admin policy file | `--policy policy.json` (or `CLOAK_MCP_POLICY`) takes the same settings as JSON: `profiles`, `roots`, `allowTools`, `denyTools`, `readOnly`, `audit`, `guardrails`, `guard`, `allowImages`, `vault`. Profiles, denied tools and read-only always add up. With `"locked": true`, the policy's folders, allowed tools, guardrails, audit file and image setting also win over any flag. |
+| Compliance report | The `compliance_report` tool returns a value-free summary of what was protected this session: counts by identifier type, by regulation, and by HIPAA Safe Harbor category. |
+
+```json
+{ "locked": true, "profiles": ["HIPAA", "GDPR"], "roots": ["//fileserver/exports"],
+  "denyTools": ["delete_*", "drop_*"], "audit": "//fileserver/audit/cloak.jsonl" }
+```
+
+### Column decisions: let the user choose
+
+Cloak's rules classify most columns with confidence. For the rest (a short file, an odd header, a column of company or place names) the user can decide, and the decision is remembered:
+
+| Tool | What it does |
+|---|---|
+| `inspect_file` | Lists each column with the detected type, how sure Cloak is, how it will be handled, and the shape of its values (`Aaaaa Aaaaa`, `000-00-0000`). Real values are never returned. |
+| `ask_column_rules` | Asks the user directly with a form in their app (MCP elicitation): one choice per unsure column, either **Hide**, **Keep**, **Generalise** or **Remove**, plus "remember". The AI model never sees the form or the values. If the app cannot show forms, the model gets the list of columns to ask about in chat. |
+| `set_column_rules` | Records choices the user made in chat: `cloak` (optionally as a type, such as `PersonName`, `City` or `CompanyName`), `keep`, `generalise` (numbers to bands, dates to years) or `remove`. |
+
+- **Remembered per schema.** Decisions are saved by the set of column headers in `schemas.json` next to the vault (headers and decisions only), so next month's export with the same columns is handled the same way. They also apply to rows returned by a wrapped server.
+- **Safe by default.** Users can always tighten. Marking a confidently detected sensitive column `keep` is refused, and so is undoing what a compliance profile requires (`--allow-keep-sensitive` or `"allowKeepSensitive": true` in the policy permits it).
+- **Ask before cloaking.** `--ask-uncertain` (or `"askUncertain": true`) makes `cloak_file` ask before cloaking a file that has unsure columns and no saved decision. If the user declines, the safe default stays: unsure columns are scanned cell by cell and flagged in the result.
+
+### Local model as a second opinion
+
+`--classifier lmstudio:google/gemma-4-e4b` (or any OpenAI-compatible base URL) sends **only the unsure columns** to a local model. For each one it sends the header, the rules' guess, the shape of the values and their counts; with `--classifier-samples`, up to 5 sample values too, which is allowed only for an endpoint on this machine. The model can only tighten: a column it calls sensitive is cloaked as the type it names, and a column it calls safe keeps the rules' handling. A checksum-validated match, such as an IBAN or PAN, keeps its type whatever the model says. Answers use structured JSON output, so thinking models work too.
+
+Measured with `npx tsx scripts/eval-column-classifier.ts --model google/gemma-4-e4b` on 48 labelled columns (29 sensitive) in 6 synthetic files:
+
+| Metric | Rules | + local model (shapes) | + local model (samples) |
+|---|---|---|---|
+| Real sensitive values left after cloaking | 0 | 0 | 0 |
+| Sensitive columns with the right type | 86% | **93%** | **93%** |
+| Non-sensitive columns kept readable | 89% | 89% | 89% |
+| Model time (35 unsure columns, 6 files) | – | 9.3 s | 10.4 s |
+
+The model fixes types the rules get wrong: `PATIENT_NM` becomes a name instead of a generic token, and `EMP NO` an employee ID instead of a postcode. Correct types give realistic fakes, which helps answer quality. It adds about 1–2 s per file, and only for files that have unsure columns. It cannot loosen over-masked columns, such as a date column the rules took for an ID: that is what `set_column_rules` / `ask_column_rules` are for.
+
+## Identifiers and compliance profiles
+
+Cloak detects around 60 identifier types for 15 regulations. The catalogue lives in [src/identifiers.ts](src/identifiers.ts): adding an identifier means adding one entry there. Each entry has:
+
+- **A detector.** A pattern plus the scheme's own checksum (Luhn, mod 11, mod 97, ISO 7064 and others). Shapes that are not distinctive on their own also need a keyword just before the value: `BSN:`, `MRN`, `member ID`, `routing`.
+- **Column header aliases.**
+- **A format-preserving fake** that has a valid check digit. Where a scheme reserves numbers that are never issued, the fake uses them, so a fake can never be a real person's number: NHS `999…`, NINO `TN…`, SSN group `00`, ABA `0…`, French NIR department `99`, Italian codice fiscale municipality `Z…`.
+
+| Area | Identifiers |
+|---|---|
+| HIPAA (all 18 Safe Harbor categories) | Names; addresses, cities and ZIP codes; dates of birth, admission, discharge and death (cut to the year); ages over 89 (shown as `90+`); phone and fax numbers; email; SSN and ITIN; MRN; health plan, member and Medicare MBI numbers; account numbers; licence and certificate numbers; VIN and plates; device IDs (IMEI, MAC, serials); URLs; IP addresses (v4 and v6); biometric columns; other unique IDs. Also NPI and DEA numbers. |
+| GDPR / UK GDPR | German Steuer-ID, French NIR, Italian codice fiscale, Spanish DNI and NIE, Dutch BSN, Polish PESEL, Belgian national number, Swedish personnummer, Danish CPR, Finnish HETU, Irish PPSN, Portuguese NIF, EU/UK VAT numbers, IBAN, UK NINO, NHS number and UK postcodes. Online identifiers (UUID cookie, session and device IDs) and Article 9 special-category columns (religion, ethnicity, health, sexual orientation, union membership, biometric, genetic) are always suppressed. |
+| Americas | US SSN, ITIN, EIN, routing numbers, ZIP and ZIP+4, North American phone numbers; Canadian SIN and postal codes; Brazilian CPF and CNPJ; Mexican CURP and RFC. |
+| Asia-Pacific, Africa, Middle East | Australian TFN, Medicare and ABN; Chinese resident ID; Japanese My Number; Korean RRN; Singapore NRIC and FIN; South African ID; UAE Emirates ID. |
+| India (DPDP) | PAN, Aadhaar, GSTIN, IFSC, UPI, voter ID (EPIC), ABHA, driving licence. |
+| Payments (PCI DSS) | Card numbers, expiry dates and CVV / CVC. Security codes are always suppressed. |
+
+Every identifier is always detected. A profile adds what its regulation asks for on top:
+
+| Profile | Adds |
+|---|---|
+| `HIPAA` | Every date tied to a person is cut to the year, in date columns and in free text. US ZIP codes keep only their first 3 digits. |
+| `GDPR`, `UK_GDPR`, `CCPA` | UUID-shaped values are pseudonymised as online identifiers. This is off by default because most UUIDs are record keys. |
+| `PCI_DSS` | Card numbers and expiry dates are suppressed instead of swapped, so the vault never holds a real card number and stays out of PCI scope. |
+| `DPDP`, `LGPD`, `PIPEDA`, `APPI`, `PIPL`, `PIPA`, `PDPA_SG`, `POPIA`, `AU_PRIVACY`, `UAE_PDPL` | Tag findings for reports and audit logs. `LGPD`, `PIPL` and `POPIA` also suppress special-category data. |
+
+### Wider range of fake values
+
+Fakes are always drawn deterministically from pools, so the same person keeps the same fake. To widen the pools:
+
+- **Built-in locales.** `CLOAK_FAKE_LOCALES=in,us,gb,de,fr,es,it,nl,br,mx,jp,cn,kr,ar,za,au`, or `global` for all of them. The default `in` keeps the current Indian pools.
+- **More from a local model.** `npx tsx scripts/expand-fake-pools.ts --model <LM Studio model id> --locales de,br --per 60 --out data/fake-pools.json` asks the model only for invented names, streets, towns and company names. No real value is ever sent. The output is cleaned (letters only, deduplicated); then set `CLOAK_FAKE_POOLS=data/fake-pools.json`.
+
+A model is never asked to make up a fake for each value as it arrives. That would send the real value to the model, add a model call to every request, and break the "same person, same fake" rule that decoding depends on.
+
+## Rust Engine Side-by-Side
+
+```bash
+cargo test --manifest-path rust-engine/Cargo.toml
+cargo run --release --manifest-path rust-engine/Cargo.toml -- --bench
+cargo run --release --manifest-path rust-engine/Cargo.toml
+# Listens on http://127.0.0.1:8788
+```
+
+## Docker Deployment
+
+Local, on this machine only (port 8787 on loopback):
+
+```bash
+docker compose up --build -d
+```
+
+## Oracle Cloud Free Tier: hosted, metered test service
+
+[deploy/oracle](deploy/oracle) runs everything on one **Always Free Ampere A1** VM (ARM64, 4 OCPU, 24 GB RAM):
+
+| Service | Role |
+|---|---|
+| `caddy` | The only thing reachable from outside: HTTPS on 80/443 with automatic Let's Encrypt certificates. |
+| `cloak` | The web app, the OpenAI-compatible gateway (`/v1`), remote MCP (`/mcp`) and per-key metering. |
+| `ollama` | Small open models on the CPU. `llama3.2:3b` is the gateway's default chat model for testing and also the column classifier, `qwen2.5:1.5b` runs the injection guard, and `nomic-embed-text` provides embeddings. About 3.3 GB to download. |
+| `ollama-pull` | Runs once: downloads the models in `CHAT_MODEL`, `GUARD_MODEL`, `EMBED_MODEL` and `EXTRA_MODELS`, then exits. |
+
+**1. Create the VM.**
+- In the OCI console, go to Compute → Instances → Create: shape `VM.Standard.A1.Flex` with 4 OCPU and 24 GB, image Ubuntu 22.04 or 24.04 (aarch64), and add your SSH key.
+- In the VCN's security list, add ingress rules for TCP 80, TCP 443 and UDP 443 from `0.0.0.0/0`.
+
+**2. Install.** Copy this repository to the VM (`git clone` or `scp -r`), then:
+
+```bash
+cd Superharness/deploy/oracle
+sudo bash setup.sh                                # HTTPS at <public-ip>.sslip.io
+sudo bash setup.sh cloak.example.com you@example.com   # or your own domain (DNS A record -> VM public IP)
+```
+
+On any other Linux host that already has Docker, run `SKIP_INSTALL=1 bash setup.sh <domain>`: it skips installing Docker and the firewall rules.
+
+The script:
+- installs Docker from Ubuntu's repositories;
+- opens 80/443 in the VM's iptables (Oracle's Ubuntu images block them);
+- writes `.env` with fresh secrets and a one-time admin password (printed once);
+- builds and starts the stack, then pulls the models.
+
+**3. Use it.**
+- Sign in at `https://<domain>/` and change the admin password.
+- On the Gateway card, use the **Bundled local models (Ollama)** connection, which is created automatically, or add your own provider key. Then create a Cloak key for each tester.
+
+| Endpoint | How |
+|---|---|
+| `https://<domain>/v1` | OpenAI-compatible base URL. Use the Cloak key as the API key. |
+| `https://<domain>/mcp` | Remote MCP (Streamable HTTP). Send the header `Authorization: Bearer ck_...`. Each key owner has their own vault (the same fakes as in the gateway), file workspace and remembered column decisions. |
+| `https://<domain>/v1/workspace/files` | Upload (`curl -H "Authorization: Bearer ck_..." -F file=@data.xlsx`), list, download (`/files/<name>`, e.g. results from `reveal_to_file`) or delete files for `cloak_file`. |
+| `https://<domain>/v1/usage` | This key's usage this month, its quota and what is left. |
+
+Claude Code: `claude mcp add --transport http cloak https://<domain>/mcp --header "Authorization: Bearer ck_..."`
+
+**4. Check it.** Create a key for yourself on the Gateway card, then run the safe post-deploy check on the VM:
+
+```bash
+docker compose exec -e CLOAK_CHECK_KEY=ck_... cloak node scripts/post-deploy-check.mjs https://<domain>
+```
+
+From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node scripts/post-deploy-check.mjs https://<domain>`.
+
+- **What it needs:** only a normal key, not the admin password. It uses about 6 metered calls, sends only made-up sample data, deletes the files it uploads and never prints the key.
+- **What it checks:**
+  - HTTPS, the certificate, security headers and the HTTP-to-HTTPS redirect;
+  - that the API, MCP and workspace refuse requests without credentials;
+  - the key's quota and the models it can reach;
+  - a chat round trip with values cloaked and restored;
+  - remote MCP: upload, `cloak_file` with no real values, `reveal_to_file` and download, and clean-up;
+  - that metering counted the calls.
+- **Inside the container it also checks** the non-root user, a writable data folder, that the secrets are set, that `CLOAK_ADMIN_RESET` is off, free disk space, and that the bundled models are downloaded.
+- It exits with code 1 if anything fails, so it can run after every update or from a scheduler. `--no-chat` skips the chat call.
+
+**Metering**
+- Every chat request and every MCP tool call counts against the key's **monthly quota**, plus its per-minute rate limit.
+- Usage is recorded per month: calls, personal values protected and bytes received.
+- Keys that non-admin users create get at most `CLOAK_DEFAULT_MONTHLY_QUOTA` (default 1,000). Admins choose any quota when they create a key, or change it later with the **Quota** button on the Gateway card.
+- A key that runs out gets HTTP 429 (`insufficient_quota`) until the 1st of the next month.
+- `data/vault/mcp-audit.jsonl` keeps a value-free line per MCP call.
+
+**Tested locally** (the full stack on x86 with Docker; the ARM64 image built and started under emulation):
+
+| Check | Result |
+|---|---|
+| HTTPS through Caddy | 200, HSTS header present, HTTP redirects to HTTPS |
+| Gateway chat via `llama3.2:3b` | 3 values replaced and restored; about 7 s streamed, about 19 s non-streamed (first call includes model load) |
+| Remote MCP `cloak_file` on a 4-row patient file | Names, MRN and dates cloaked. The Insurer column was cloaked consistently by the classifier. Notes kept their words, with the doctor's name swapped. About 4–14 s. |
+| Injection guard via `qwen2.5:1.5b` | Paraphrased attack blocked (score 1.0); harmless question passed; about 2 s |
+| Metering | Chat and MCP calls, protected values and bytes counted; remaining quota correct |
+
+**Why the classifier uses the 3B chat model**
+- `qwen2.5:1.5b` either copied the hints back or marked every column sensitive.
+- `llama3.2:3b` got name, insurer and category columns right.
+- Columns averaging 3.5 or more words per value, such as notes, always keep the cell-by-cell scan, whatever the model says (unless it names a street address). Turning a whole free-text column into tokens would wipe its content, and a wrong "name" verdict would teach the owner's vault to swap ordinary words.
+
+**Production readiness** (43 checks against the full stack over HTTPS, all passing)
+
+| Area | What was verified |
+|---|---|
+| Transport and headers | HSTS, nosniff and no-referrer; no `X-Powered-By` or `Server` headers; HTTP redirects to HTTPS; the session cookie is `Secure`, `HttpOnly` and `SameSite=Strict`. |
+| Access control | API, MCP and workspace all refuse requests without a session or key. A foreign `Host` header never reaches the app. A cross-site `Origin` is refused. Five wrong passwords lock that account for a minute. The bad-key throttle is per real client IP (Caddy is the one trusted proxy), so a spoofed `X-Forwarded-For` doesn't bypass it. |
+| Tenant isolation | Users can't list, download or read each other's files, can't decode each other's fakes, and can't reuse another key's MCP session. |
+| Input safety | Path traversal is refused. Uploads over 50 MB are refused. Malformed requests return clean errors with no stack traces. Each key can hold at most 20 MCP sessions. |
+| Container and dependencies | Cloak runs as the unprivileged `node` user. `npm audit` reports 0 vulnerabilities (zod 4.6.7; uuid pinned to 11.1.1 via an override). Docker logs rotate at 10 MB × 3, and the audit log rotates at 20 MB. |
+| Reliability | 40 concurrent MCP calls with no errors or leaks (p50 0.8 s, p95 1.2 s on this PC). Metering stays exact under concurrency. A 20,000-row file is cloaked in about 11 s, with Cloak using about 210 MB of memory. After a restart, keys, usage (saved on shutdown) and fakes are unchanged. If Ollama is down, chat returns a clean 502 and MCP still cloaks files. |
+| Erasure | Deleting a user removes their keys, vault, saved column decisions and workspace files. |
+
+**Known limits before real customer data**
+- **Single VM.** Login sessions and MCP sessions live in memory, so a restart signs users out and clients reconnect. Stores are JSON files, fine for a pilot with tens of users, but there is no high availability or horizontal scaling.
+- **Backups are manual.** Copy `deploy/oracle/data/vault` and `.env` regularly; vaults cannot be opened without `CLOAK_VAULT_PASSPHRASE`.
+- **Pin `OLLAMA_IMAGE`** to a specific version for reproducible deploys. `latest` is the default.
+- **CPU models are slow.** Replies take seconds and a 3B model is weak at judging columns in short files; unsure columns are flagged for the user. Use a provider key or a GPU for real workloads.
+- **Admin sign-in is password-only.** There is no SSO or two-factor authentication.
+- **No external monitoring or alerting.** The container healthcheck and `/api/health` are the hooks to wire into one.
+- **Tested on x86.** The ARM64 image was only built and started under emulation, so run `scripts/post-deploy-check.mjs` on the real A1 VM after the first deploy.
+- **A forgotten admin password** is recovered with `CLOAK_ADMIN_RESET=true` for one restart (see `.env.example`).
+
+**What to expect from the free VM**
+- On 4 ARM cores, a 3B model answers at roughly 8–12 tokens per second and the 1.5B guard and classifier at about twice that. That's fine for testing; use a provider key on the Gateway card for production speed.
+- Only `CLOAK_DOMAIN` is accepted as a host name. The app, Ollama and the vault are never exposed directly.
+- Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
+- Updating: `git pull && docker compose up -d --build`.
+
+## Licence
+
+Cloak is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3 ([LICENSE](LICENSE)). If you run a modified version as a network service, the AGPL requires you to offer its source to your users: set `CLOAK_SOURCE_URL` to your repository and the app links to it ("Source code", `/source`).
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.

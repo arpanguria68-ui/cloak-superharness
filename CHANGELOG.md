@@ -1,0 +1,26 @@
+# Changelog
+
+## 0.2.0: first public release
+
+**Connect any harness**
+- Remote MCP over Streamable HTTP with OAuth 2.1: discovery, dynamic client registration, sign-in and consent, PKCE, refresh rotation and revocation. Cloak works as a custom connector in Claude.ai, Claude Desktop and ChatGPT; access tokens are metered Cloak keys.
+- Anthropic Messages API (`/v1/messages`), passed through natively to Anthropic and translated for other backends. Streaming, tools and token counting are included; thinking blocks are passed through untouched.
+- OpenAI-compatible gateway (`/v1/chat/completions`), with cloaked spreadsheet attachments.
+- Local MCP over stdio, with proxy mode for wrapping other MCP servers.
+- A "Connect a harness" picker for 17 harnesses, plus [CONNECTORS.md](CONNECTORS.md) and an MCP registry template.
+
+**Privacy**
+- About 60 identifier types for 15 regimes (HIPAA's 18 categories, GDPR / UK GDPR, CCPA, PCI DSS, DPDP, LGPD, PIPEDA, APPI, PIPL, PIPA, PDPA, POPIA, Australia, UAE), each with a checksum validator and a format-preserving fake.
+- Compliance profiles: HIPAA dates cut to the year, PCI card numbers suppressed, GDPR online identifiers.
+- Column decisions: `inspect_file`, `ask_column_rules` (an MCP elicitation form), `set_column_rules`, remembered per schema. "Keep" is refused for identifying columns.
+- An optional local-model second opinion for unsure columns (tighten-only, with safeguards against vault poisoning).
+- Guardrails: prompt injection (rules and optional local model), secrets, exfiltration links, invisible text.
+
+**Operations**
+- Per-key monthly quotas, rate limits, usage metering and a value-free audit log.
+- Per-account vaults, workspaces and erasure on user deletion; an admin vault reset.
+- Oracle Cloud Free Tier bundle (Caddy HTTPS, Cloak, Ollama small models), `setup.sh` and `scripts/post-deploy-check.mjs`.
+- Hardening: non-root container, `Secure` cookies behind the proxy, per-client throttles, MCP session caps, log rotation, graceful shutdown, 0 known dependency vulnerabilities.
+
+**Licence**
+- Cloak is now free software under the GNU AGPL-3.0.

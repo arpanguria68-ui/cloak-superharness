@@ -1,0 +1,40 @@
+services:
+  cloak-router:
+    build: .
+    container_name: cloak-superharness
+    ports:
+      # Loopback only. To expose remotely, put an authenticating reverse proxy in front
+      # and add its hostname to CLOAK_ALLOWED_HOSTS.
+      - "127.0.0.1:8787:8787"
+    environment:
+      - PORT=8787
+      - CLOAK_ALLOWED_HOSTS=${CLOAK_ALLOWED_HOSTS:-}
+      - CLOAK_ALLOWED_ORIGINS=${CLOAK_ALLOWED_ORIGINS:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LMSTUDIO_BASE_URL=${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
+      - LMSTUDIO_EMBED_MODEL=${LMSTUDIO_EMBED_MODEL:-text-embedding-nomic-embed-text-v1.5}
+      - LMSTUDIO_GUARD_MODEL=${LMSTUDIO_GUARD_MODEL:-google/gemma-4-e4b}
+      # Optional headless first run (otherwise the page asks for the first admin account)
+      - CLOAK_ADMIN_USER=${CLOAK_ADMIN_USER:-}
+      - CLOAK_ADMIN_PASSWORD=${CLOAK_ADMIN_PASSWORD:-}
+      - CLOAK_VAULT_PATH=/data/vault/vault.enc.json
+      # Gateway: encrypts stored upstream API keys. Blank = random key file /data/vault/gateway.key
+      - CLOAK_GATEWAY_SECRET=${CLOAK_GATEWAY_SECRET:-}
+      - CLOAK_VAULT_PASSPHRASE=${CLOAK_VAULT_PASSPHRASE:?Set CLOAK_VAULT_PASSPHRASE in .env}
+      # One-time passphrase rotation: set to the previous passphrase, start once, then remove
+      - CLOAK_VAULT_OLD_PASSPHRASE=${CLOAK_VAULT_OLD_PASSPHRASE:-}
+      - LANGSMITH_TRACING=${LANGSMITH_TRACING:-false}
+      - LANGSMITH_API_KEY=${LANGSMITH_API_KEY:-}
+      - LANGSMITH_PROJECT=${LANGSMITH_PROJECT:-cloak-superharness}
+      - LANGSMITH_ENDPOINT=${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}
+      - LANGFUSE_ENABLED=${LANGFUSE_ENABLED:-false}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/vault:/data/vault
+    restart: unless-stopped

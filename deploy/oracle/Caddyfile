@@ -1,0 +1,25 @@
+# Global options: compose passes "email you@example.com" here only when ACME_EMAIL is set
+{
+	{$ACME_EMAIL_LINE}
+}
+
+{$CLOAK_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+		-X-Powered-By
+	}
+
+	# Streamed chat replies and MCP (Server-Sent Events) must not be buffered
+	reverse_proxy cloak:8787 {
+		flush_interval -1
+	}
+
+	request_body {
+		max_size 100MB
+	}
+}

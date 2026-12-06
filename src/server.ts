@@ -1,0 +1,1224 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import cors from "cors";
+import express, { type NextFunction, type Request, type Response } from "express";
+import multer from "multer";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { BatchJobManager, DatasetStore } from "./batch.js";
+import { LoginThrottle, SESSION_COOKIE, SessionStore, UserStore, clearedSessionCookie, readCookie, sessionCookie, type SessionUser } from "./auth.js";
+import { CloakState, hmacKey } from "./cache.js";
+import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
+import { mountMcpHttp } from "./mcp-http.js";
+import { mountOAuth } from "./oauth.js";
+import { SchemaStore } from "./schema-store.js";
+import { CloakEngine } from "./cloak.js";
+import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
+import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
+import { getLangfuseEnvStatus, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
+import { getLangSmithEnvStatus, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
+import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
+import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
+import { MetricsStore } from "./metrics.js";
+import { GatewayStore } from "./gateway-store.js";
+import { mountGateway } from "./gateway.js";
+import { checkLmStudioHealth } from "./providers.js";
+import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
+import { runVariant1 } from "./variants/variant1.js";
+import { runVariant2 } from "./variants/variant2.js";
+import { runVariant3 } from "./variants/variant3.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const publicDir = path.resolve(__dirname, "..", "public");
+
+export const SAMPLE_CUSTOMERS_CSV = [
+  "CustomerId,Full Name,Email,Phone,StreetAddress,City,State,Postcode,DateOfBirth,PAN,Salary,CompanyName,Notes",
+  "CUST-1001,Aarav Sharma,aarav.sharma@acmecorp.in,+919876543210,14 MG Road,Bengaluru,Karnataka,560001,1990-04-12,ABCDE1234F,1250000,Acme Corp,Aarav Sharma requested urgent KYC review and UPI refund for aarav.sharma@acmecorp.in",
+  "CUST-1002,Priya Nair,priya.nair@fintechlabs.io,+919811223344,221 Linking Road,Mumbai,Maharashtra,400050,1988-11-03,PQRSX5678K,1840000,Fintech Labs,Escalated billing ticket; PAN PQRSX5678K verified on 45329",
+  "CUST-1003,Rohan Verma,rohan.verma@northstar.co,+919900112233,88 Park Street,Kolkata,West Bengal,700016,1994-07-19,LMNOP9012Q,920000,Northstar Pvt,Referred by Aarav Sharma; secondary contact +919900112233",
+  "CUST-1004,Ananya Iyer,ananya.iyer@cloudpeak.in,+919740556677,45 Anna Salai,Chennai,Tamil Nadu,600002,1992-01-25,RSTUV3456M,2150000,CloudPeak,API key rotated after leak check sk-proj-99887766554433221100",
+  "CUST-1005,Vikram Kulkarni,vikram.k@horizon.org,+919822334455,19 FC Road,Pune,Maharashtra,411004,1985-09-30,WXYZB7890C,1490000,Horizon Retail,Requested GSTIN update 27WXYZB7890C1Z5 for Q4 invoice",
+  "CUST-1006,Meera Patel,meera.patel@vertex.in,+919898123456,12 SG Highway,Ahmedabad,Gujarat,380015,1991-06-14,GHJKL4321D,1120000,Vertex Systems,Meera Patel confirmed address update near SG Highway"
+].join("\n");
+
+export const SAMPLE_ORDERS_CSV = [
+  "OrderId,CustomerId,OrderDate,AmountINR,Status,Notes",
+  "ORD-501,CUST-1001,2026-10-12,48500,Flagged,High value payout for Aarav Sharma",
+  "ORD-502,CUST-1002,2026-10-15,92000,Pending,Follow up with Priya Nair at priya.nair@fintechlabs.io",
+  "ORD-503,CUST-1003,2026-10-18,15400,Cleared,Standard order for Rohan Verma",
+  "ORD-504,CUST-1004,2026-10-20,124000,Flagged,Ananya Iyer account review",
+  "ORD-505,CUST-1005,2026-10-21,31000,Cleared,GSTIN 27WXYZB7890C1Z5 attached"
+].join("\n");
+
+function parseList(raw: string | string[] | undefined): string[] {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : raw.split(",");
+  return items.map((s) => s.trim()).filter(Boolean);
+}
+
+export function createApp(opts?: {
+  persistPath?: string;
+  persistPassphrase?: string;
+  salt?: string;
+  allowedHosts?: string | string[];
+  allowedOrigins?: string | string[];
+  guardrailsPath?: string | null;
+  /** Local-model injection classifier (tests inject a fake); defaults to LM Studio */
+  injectionClassifier?: InjectionClassifier;
+  /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
+  auth?: "required" | "off";
+  /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
+  usersPath?: string | null;
+  /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or CLOAK_GATEWAY_PATH */
+  gatewayPath?: string | null;
+  /** encrypts upstream API keys at rest; default CLOAK_GATEWAY_SECRET, else a key file next to the gateway file */
+  gatewaySecret?: string;
+  /** remote MCP at /mcp (default on) */
+  mcpHttp?: boolean;
+  /** where each key owner's MCP files live; default <vault dir>/workspaces, or CLOAK_WORKSPACE_DIR */
+  workspaceDir?: string;
+  /** local model for unsure columns in remote MCP; default from CLOAK_CLASSIFIER_URL */
+  columnClassifier?: ColumnClassifier;
+}) {
+  const app = express();
+  app.disable("x-powered-by");
+  // Behind a reverse proxy (Caddy in deploy/oracle): trust exactly that many hops, so req.ip is the real
+  // client (per-client throttles) and req.secure reflects HTTPS (Secure session cookie)
+  if (process.env.CLOAK_TRUST_PROXY) {
+    const hops = Number(process.env.CLOAK_TRUST_PROXY);
+    app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.CLOAK_TRUST_PROXY);
+  }
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
+
+  const state = new CloakState({
+    salt: opts?.salt,
+    persistPath: opts?.persistPath ?? process.env.CLOAK_VAULT_PATH,
+    persistPassphrase: opts?.persistPassphrase ?? process.env.CLOAK_VAULT_PASSPHRASE,
+    persistOldPassphrase: process.env.CLOAK_VAULT_OLD_PASSPHRASE || undefined
+  });
+  const datasetStore = new DatasetStore();
+  const batchManager = new BatchJobManager();
+  const metricsStore = new MetricsStore(200);
+  // Guardrail rules persist next to the vault (Docker: /data/vault/guardrails.json); memory-only otherwise
+  const vaultPath = opts?.persistPath ?? process.env.CLOAK_VAULT_PATH;
+  const guardStore = new GuardrailStore(
+    opts?.guardrailsPath === null
+      ? undefined
+      : opts?.guardrailsPath ?? process.env.CLOAK_GUARDRAILS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "guardrails.json") : undefined)
+  );
+  const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
+  const isModelRule = (r: GuardRule) => r.enabled && r.kind === "builtin" && r.detector === "llm_injection";
+  // LM Studio loads a model on first use (can take minutes); start it early so the first request isn't the one that waits
+  const warmModels = (rules: GuardRule[]) => {
+    if (opts?.injectionClassifier) return;
+    for (const r of rules.filter(isModelRule)) warmGuardModel(r.model);
+  };
+  warmModels(guardStore.getRules());
+
+  // Accounts: admins manage users and organisation guardrails; users add personal rules on top
+  const authOff = opts?.auth === "off";
+  const userStore = new UserStore(
+    opts?.usersPath === null
+      ? undefined
+      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined)
+  );
+  // Headless first run: create the admin from the environment instead of the setup screen
+  if (!authOff && userStore.count() === 0 && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
+    userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
+    console.log(`[cloak] Created admin "${process.env.CLOAK_ADMIN_USER}" from CLOAK_ADMIN_USER`);
+  }
+  // Operator recovery: CLOAK_ADMIN_RESET=true applies CLOAK_ADMIN_PASSWORD to that admin at startup
+  // (or creates it). For a forgotten password: set both, restart once, then remove CLOAK_ADMIN_RESET.
+  if (!authOff && /^(1|true|yes)$/i.test(process.env.CLOAK_ADMIN_RESET ?? "") && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
+    const existing = userStore.findByName(process.env.CLOAK_ADMIN_USER);
+    if (existing && existing.role === "admin") {
+      userStore.setPassword(existing.id, process.env.CLOAK_ADMIN_PASSWORD);
+      console.warn(`[cloak] CLOAK_ADMIN_RESET: password for admin "${existing.username}" set from CLOAK_ADMIN_PASSWORD. Remove CLOAK_ADMIN_RESET now.`);
+    } else if (!existing) {
+      userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
+      console.warn(`[cloak] CLOAK_ADMIN_RESET: created admin "${process.env.CLOAK_ADMIN_USER}". Remove CLOAK_ADMIN_RESET now.`);
+    } else {
+      console.warn(`[cloak] CLOAK_ADMIN_RESET ignored: "${existing.username}" is not an admin.`);
+    }
+  }
+  // Gateway: upstream connections (real API keys, encrypted) and internal keys apps call us with
+  const gatewayStore = new GatewayStore(
+    opts?.gatewayPath === null
+      ? undefined
+      : opts?.gatewayPath ?? process.env.CLOAK_GATEWAY_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "gateway.json") : undefined),
+    opts?.gatewaySecret ?? process.env.CLOAK_GATEWAY_SECRET
+  );
+  // Bundled models (e.g. Ollama on the same server): registered once as an organisation connection
+  if (process.env.CLOAK_BOOTSTRAP_LLM_URL && process.env.CLOAK_BOOTSTRAP_LLM_MODEL) {
+    try {
+      gatewayStore.ensureOrgConnection({
+        name: process.env.CLOAK_BOOTSTRAP_LLM_NAME || "Bundled local models",
+        kind: "custom",
+        baseUrl: process.env.CLOAK_BOOTSTRAP_LLM_URL,
+        defaultModel: process.env.CLOAK_BOOTSTRAP_LLM_MODEL
+      });
+    } catch (err) {
+      console.warn(`[cloak] Could not register the bundled model connection: ${(err as Error).message}`);
+    }
+  }
+
+  // Per-owner vaults shared by the gateway and remote MCP (same fakes in both), persisted next to the main vault
+  const dataDir = vaultPath ? path.dirname(vaultPath) : undefined;
+  const vaultPass = opts?.persistPassphrase ?? process.env.CLOAK_VAULT_PASSPHRASE;
+  const safeOwner = (o: string) => o.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "_";
+  const ownerVaults = new Map<string, CloakState>();
+  const ownerVault = (owner: string) => {
+    let st = ownerVaults.get(owner);
+    if (!st) {
+      const file = dataDir && vaultPass ? path.join(dataDir, "owners", safeOwner(owner), "vault.enc") : undefined;
+      if (file) fs.mkdirSync(path.dirname(file), { recursive: true });
+      st = new CloakState({ salt: hmacKey(state.vault.salt, `gateway:${owner}`), ...(file ? { persistPath: file, persistPassphrase: vaultPass } : {}) });
+      ownerVaults.set(owner, st);
+    }
+    return st;
+  };
+  const ownerSchemas = new Map<string, SchemaStore>();
+  const schemaStoreFor = (owner: string) => {
+    let st = ownerSchemas.get(owner);
+    if (!st) {
+      st = new SchemaStore(dataDir ? path.join(dataDir, "owners", safeOwner(owner), "schemas.json") : undefined);
+      ownerSchemas.set(owner, st);
+    }
+    return st;
+  };
+  const workspaceRoot = opts?.workspaceDir ?? process.env.CLOAK_WORKSPACE_DIR ?? (dataDir ? path.join(dataDir, "workspaces") : path.join(os.tmpdir(), "cloak-workspaces"));
+  const columnClassifier =
+    opts?.columnClassifier ??
+    (process.env.CLOAK_CLASSIFIER_URL
+      ? openAiColumnClassifier({ baseUrl: process.env.CLOAK_CLASSIFIER_URL, model: process.env.CLOAK_CLASSIFIER_MODEL || DEFAULT_GUARD_MODEL, apiKey: process.env.CLOAK_CLASSIFIER_KEY })
+      : undefined);
+
+  const sessions = new SessionStore();
+  const throttle = new LoginThrottle();
+  const LOCAL_ADMIN: SessionUser = { id: "local", username: "local", role: "admin" };
+  const userOf = (res: Response): SessionUser => res.locals.user as SessionUser;
+  const requireAdmin = (_req: Request, res: Response, next: NextFunction) => {
+    if (userOf(res)?.role !== "admin") {
+      res.status(403).json({ error: "Only an admin can do this." });
+      return;
+    }
+    next();
+  };
+  const sessionUser = (req: Request): SessionUser | undefined => {
+    const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+    const user = userStore.get(sessions.userId(token) ?? "");
+    return user ? { id: user.id, username: user.username, role: user.role } : undefined;
+  };
+  const startSession = (req: Request, res: Response, userId: string) => {
+    res.setHeader("Set-Cookie", sessionCookie(sessions.create(userId), req.secure));
+  };
+
+  const resolveRequestTables = async (body: {
+    datasetId?: string;
+    tables?: SheetTable[];
+    rawText?: string;
+    secondaryRawText?: string;
+    filename?: string;
+  }): Promise<SheetTable[]> => {
+    if (body.tables && body.tables.length > 0) return body.tables;
+    if (body.datasetId) {
+      const ds = datasetStore.get(body.datasetId);
+      if (ds && ds.tables.length > 0) return ds.tables;
+    }
+    const tables = await ingestAnyInput(body.rawText || SAMPLE_CUSTOMERS_CSV, body.filename || "data.csv");
+    if (body.secondaryRawText && body.secondaryRawText.trim()) {
+      const extra = await ingestAnyInput(body.secondaryRawText, "orders.csv");
+      tables.push(...extra);
+    }
+    return tables;
+  };
+
+  // This server holds the real<->fake vault and returns decoded (real) data, so it must not be
+  // reachable from arbitrary websites. Only loopback hosts and explicitly allowed hosts/origins pass.
+  const allowedHosts = new Set([
+    "localhost",
+    "127.0.0.1",
+    "[::1]",
+    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase())
+  ]);
+  const allowedOrigins = parseList(opts?.allowedOrigins ?? process.env.CLOAK_ALLOWED_ORIGINS);
+
+  app.use((req, res, next) => {
+    // Host check blocks DNS-rebinding attacks (attacker domain resolving to 127.0.0.1)
+    const hostHeader = (req.headers.host ?? "").toLowerCase();
+    const hostname = hostHeader.startsWith("[") ? hostHeader.slice(0, hostHeader.indexOf("]") + 1) : hostHeader.split(":")[0];
+    if (!allowedHosts.has(hostname)) {
+      res.status(403).json({ error: `Host '${hostname}' not allowed. Add it to CLOAK_ALLOWED_HOSTS.` });
+      return;
+    }
+    // Origin check blocks cross-site reads and CSRF from other websites open in the same browser
+    const origin = req.headers.origin;
+    if (origin && !allowedOrigins.includes(origin)) {
+      let sameOrigin = false;
+      try {
+        sameOrigin = new URL(origin).host.toLowerCase() === hostHeader;
+      } catch {
+        sameOrigin = false;
+      }
+      if (!sameOrigin) {
+        res.status(403).json({ error: `Origin '${origin}' not allowed. Add it to CLOAK_ALLOWED_ORIGINS.` });
+        return;
+      }
+    }
+    next();
+  });
+  if (allowedOrigins.length > 0) {
+    app.use(cors({ origin: allowedOrigins }));
+  }
+  app.use(express.json({ limit: "100mb" }));
+  app.use(express.static(publicDir));
+
+  // OpenAI-compatible endpoint for any app: /v1/chat/completions, /v1/models (internal key auth)
+  mountGateway(app, {
+    store: gatewayStore,
+    baseSalt: () => state.vault.salt,
+    rulesFor: (userId) => guardStore.effectiveRules(userId),
+    classify,
+    ownerExists: (userId) => authOff || !!userStore.get(userId),
+    vaultFor: ownerVault
+  });
+
+  // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys
+  mountOAuth(app, {
+    store: gatewayStore,
+    currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
+    filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
+  });
+
+  // Remote MCP (Streamable HTTP) at /mcp with the same keys, metered per tool call; files at /v1/workspace/files
+  const mcpHttp =
+    opts?.mcpHttp === false
+      ? undefined
+      : mountMcpHttp(app, {
+          store: gatewayStore,
+          vaultFor: ownerVault,
+          rulesFor: (userId) => guardStore.effectiveRules(userId),
+          ownerExists: (userId) => authOff || !!userStore.get(userId),
+          workspaceDir: (owner) => path.join(workspaceRoot, safeOwner(owner)),
+          schemaStoreFor,
+          classifier: columnClassifier,
+          auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
+          version: "0.2.0",
+          workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
+        });
+
+  app.get("/api/auth/me", (req, res) => {
+    const user = authOff ? LOCAL_ADMIN : sessionUser(req);
+    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null });
+  });
+
+  // First run only: the first account is the admin
+  app.post("/api/auth/setup", (req, res) => {
+    if (authOff || userStore.count() > 0) {
+      res.status(409).json({ error: "Setup is already complete. Sign in instead." });
+      return;
+    }
+    try {
+      const body = req.body as { username?: unknown; password?: unknown };
+      const user = userStore.create({ username: body.username, password: body.password, role: "admin" });
+      startSession(req, res, user.id);
+      res.json({ user: { id: user.id, username: user.username, role: user.role } });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post("/api/auth/login", (req, res) => {
+    const body = req.body as { username?: unknown; password?: unknown };
+    const username = typeof body.username === "string" ? body.username.trim().slice(0, 64) : "";
+    const password = typeof body.password === "string" ? body.password.slice(0, 200) : "";
+    const wait = throttle.lockedFor(username);
+    if (wait > 0) {
+      res.status(429).json({ error: `Too many failed attempts. Try again in ${wait} s.` });
+      return;
+    }
+    const user = username && password ? userStore.authenticate(username, password) : undefined;
+    if (!user) {
+      throttle.fail(username);
+      res.status(401).json({ error: "Wrong username or password." });
+      return;
+    }
+    throttle.succeed(username);
+    startSession(req, res, user.id);
+    res.json({ user: { id: user.id, username: user.username, role: user.role } });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    sessions.revoke(readCookie(req.headers.cookie, SESSION_COOKIE));
+    res.setHeader("Set-Cookie", clearedSessionCookie());
+    res.json({ ok: true });
+  });
+
+  // Everything else under /api needs a signed-in user
+  app.use("/api", (req, res, next) => {
+    const user = authOff ? LOCAL_ADMIN : sessionUser(req);
+    if (!user) {
+      res.status(401).json({ error: "Sign in required." });
+      return;
+    }
+    res.locals.user = user;
+    next();
+  });
+
+  app.post("/api/auth/password", (req, res) => {
+    const me = userOf(res);
+    const body = req.body as { current?: unknown; next?: unknown };
+    const stored = userStore.get(me.id);
+    if (!stored || typeof body.current !== "string" || !userStore.authenticate(stored.username, body.current)) {
+      res.status(400).json({ error: "Current password is wrong." });
+      return;
+    }
+    try {
+      userStore.setPassword(me.id, body.next);
+      sessions.revokeUser(me.id, readCookie(req.headers.cookie, SESSION_COOKIE));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get("/api/users", requireAdmin, (_req, res) => {
+    res.json({ users: userStore.list(), persisted: userStore.persisted });
+  });
+
+  app.post("/api/users", requireAdmin, (req, res) => {
+    try {
+      const body = req.body as { username?: unknown; password?: unknown; role?: unknown };
+      res.json({ user: userStore.create(body) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Reset one account's gateway / MCP vault (e.g. after a wrong column verdict taught it to swap an ordinary
+  // word). Its earlier fakes no longer decode afterwards; the account's keys, files and settings are kept.
+  app.post("/api/users/:id/vault/reset", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    if (!authOff && !userStore.get(id)) {
+      res.status(404).json({ error: "User not found." });
+      return;
+    }
+    ownerVaults.delete(id);
+    if (dataDir) fs.rmSync(path.join(dataDir, "owners", safeOwner(id), "vault.enc"), { force: true });
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/users/:id", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    if (id === userOf(res).id) {
+      res.status(400).json({ error: "You can't delete your own account." });
+      return;
+    }
+    try {
+      userStore.delete(id);
+      sessions.revokeUser(id);
+      guardStore.deleteUserRules(id);
+      gatewayStore.deleteUser(id);
+      // Right to erasure: the user's vault, saved column decisions and workspace files go too
+      ownerVaults.delete(id);
+      ownerSchemas.delete(id);
+      for (const dir of [dataDir ? path.join(dataDir, "owners", safeOwner(id)) : undefined, path.join(workspaceRoot, safeOwner(id))]) {
+        if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post("/api/users/:id/password", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    try {
+      userStore.setPassword(id, (req.body as { password?: unknown }).password);
+      sessions.revokeUser(id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // ---------- gateway management (signed-in users) ----------
+  app.get("/api/gateway", (req, res) => {
+    const me = userOf(res);
+    const host = req.headers.host ?? "localhost:8787";
+    res.json({
+      baseUrl: `${req.protocol}://${host}/v1`,
+      persisted: gatewayStore.persisted,
+      connections: gatewayStore.listConnections(me),
+      keys: gatewayStore.listKeys(me)
+    });
+  });
+
+  app.post("/api/gateway/connections", (req, res) => {
+    try {
+      res.json({ connection: gatewayStore.addConnection(userOf(res), (req.body ?? {}) as Record<string, unknown>) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete("/api/gateway/connections/:id", (req, res) => {
+    try {
+      gatewayStore.deleteConnection(userOf(res), String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(404).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post("/api/gateway/keys", (req, res) => {
+    try {
+      const { key, secret } = gatewayStore.createKey(userOf(res), (req.body ?? {}) as Record<string, unknown>);
+      res.setHeader("cache-control", "no-store");
+      res.json({ key, secret });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.patch("/api/gateway/keys/:id", (req, res) => {
+    try {
+      res.json({ key: gatewayStore.setQuota(userOf(res), String(req.params.id), (req.body ?? {}).monthlyQuota) });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete("/api/gateway/keys/:id", (req, res) => {
+    try {
+      gatewayStore.revokeKey(userOf(res), String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(404).json({ error: (err as Error).message });
+    }
+  });
+
+  // AGPL-3.0 section 13: users interacting over the network are offered the corresponding source.
+  // Set CLOAK_SOURCE_URL to the public repository of the version you run (with your changes, if any).
+  app.get("/source", (_req, res) => {
+    const url = process.env.CLOAK_SOURCE_URL;
+    if (url && /^https:\/\//.test(url)) res.redirect(302, url);
+    else res.type("text/plain").send("Cloak is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see CLOAK_SOURCE_URL.");
+  });
+  app.get("/LICENSE", (_req, res) => res.sendFile(path.join(publicDir, "..", "LICENSE")));
+
+  app.get("/api/health", async (_req, res) => {
+    const lm = await checkLmStudioHealth();
+    res.json({
+      ok: true,
+      vaultSize: state.vault.size(),
+      vaultEpoch: state.vault.epoch,
+      promptCacheSize: state.promptCache.size(),
+      answerCacheSize: state.answerCache.size(),
+      lmStudio: lm,
+      langsmith: getLangSmithEnvStatus(),
+      langfuse: getLangfuseEnvStatus()
+    });
+  });
+
+  app.get("/api/sample", (_req, res) => {
+    res.json({
+      customersCsv: SAMPLE_CUSTOMERS_CSV,
+      ordersCsv: SAMPLE_ORDERS_CSV
+    });
+  });
+
+  app.post("/api/ingest", upload.single("file"), async (req, res) => {
+    try {
+      let tables: SheetTable[] = [];
+      let filename = "pasted.csv";
+      if (req.file) {
+        filename = req.file.originalname;
+        tables = await ingestAnyInput(req.file.buffer, req.file.originalname);
+      } else if (typeof req.body?.rawText === "string") {
+        filename = req.body.filename || "pasted.csv";
+        tables = await ingestAnyInput(req.body.rawText, filename);
+      } else {
+        res.status(400).json({ error: "Provide a file upload or rawText body" });
+        return;
+      }
+
+      const stored = datasetStore.put(tables, filename);
+      const summary = tables.map((t) => ({
+        sheetName: t.sheetName,
+        headers: t.headers,
+        rowCount: t.rows.length
+      }));
+      const previewTables = tables.map((t) => ({
+        sheetName: t.sheetName,
+        headers: t.headers,
+        rows: t.rows.slice(0, 200)
+      }));
+
+      res.json({
+        datasetId: stored.id,
+        totalRows: stored.totalRows,
+        summary,
+        previewTables,
+        tables: stored.totalRows <= 2000 ? tables : undefined
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/cloak", async (req, res) => {
+    try {
+      const { datasetId, rawText, filename, tables: suppliedTables, enableHybridSemantic, exportFormat, batchSize } = req.body as {
+        datasetId?: string;
+        rawText?: string;
+        filename?: string;
+        tables?: SheetTable[];
+        enableHybridSemantic?: boolean;
+        exportFormat?: "json" | "csv" | "xlsx" | "payload";
+        batchSize?: number;
+      };
+
+      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename });
+
+      const engine = new CloakEngine(state);
+      const results = [];
+      for (const t of tables) {
+        results.push(await engine.cloakTable(t, { enableHybridSemantic: Boolean(enableHybridSemantic), chunkSize: batchSize }));
+      }
+
+      if (exportFormat === "payload") {
+        const outPayload =
+          results.length === 1
+            ? results[0].payload
+            : {
+                version: 1,
+                multiSheet: true,
+                vaultEpoch: state.vault.epoch,
+                sheets: results.map((r) => ({ sheetName: r.sheetName, payload: r.payload }))
+              };
+        res.setHeader("content-type", "application/json; charset=utf-8");
+        res.setHeader("content-disposition", 'attachment; filename="cloaked-payload.json"');
+        res.send(JSON.stringify(outPayload, null, 2));
+        return;
+      }
+
+      if (exportFormat === "csv" && results[0]) {
+        const csv = serializeToCsv(
+          results[0].columns.map((c) => c.name),
+          results[0].cloakedRows
+        );
+        res.setHeader("content-type", "text/csv; charset=utf-8");
+        res.setHeader("content-disposition", 'attachment; filename="cloaked-output.csv"');
+        res.send(csv);
+        return;
+      }
+
+      if (exportFormat === "xlsx") {
+        const buf = await writeXlsxBuffer(
+          results.map((r) => ({
+            sheetName: `${r.sheetName}_Cloaked`,
+            headers: r.columns.map((c) => c.name),
+            rows: r.cloakedRows
+          }))
+        );
+        res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        res.setHeader("content-disposition", 'attachment; filename="cloaked-output.xlsx"');
+        res.send(buf);
+        return;
+      }
+
+      res.json({
+        results,
+        auditJson: state.audit.toJson(state.vault),
+        vaultSize: state.vault.size(),
+        vaultEpoch: state.vault.epoch
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  const handleVariant = async (variant: VariantId, req: express.Request, res: express.Response) => {
+    try {
+      const {
+        query,
+        datasetId,
+        rawText,
+        secondaryRawText,
+        filename,
+        tables: suppliedTables,
+        provider,
+        langsmith,
+        langfuse,
+        topK
+      } = req.body as {
+        query: string;
+        datasetId?: string;
+        rawText?: string;
+        secondaryRawText?: string;
+        filename?: string;
+        tables?: SheetTable[];
+        provider?: ProviderConfig;
+        langsmith?: LangSmithConfig;
+        langfuse?: LangfuseConfig;
+        topK?: number;
+      };
+
+      if (!query || !query.trim()) {
+        res.status(400).json({ error: "query is required" });
+        return;
+      }
+
+      const tables = await resolveRequestTables({
+        datasetId,
+        tables: suppliedTables,
+        rawText,
+        secondaryRawText,
+        filename: filename || "customers.csv"
+      });
+
+      // Guardrails pre-flight: query + every data cell, before anything is cloaked or sent
+      const rules = guardStore.effectiveRules(userOf(res).id);
+      // Pattern rules first; the local-model pass only runs when they didn't already block
+      const pre = await applyModelGuards(guardRequest(query, tables, rules), rules, { classify });
+      if (pre.report.blocked) {
+        metricsStore.recordBlocked(variant, pre.report);
+        const rule = rules.find((r) => r.name === pre.report.blockedBy);
+        res.status(422).json({
+          error: `Blocked by guardrail "${pre.report.blockedBy}"${rule?.message ? `: ${rule.message}` : ""}`,
+          guardrails: pre.report
+        });
+        return;
+      }
+
+      const providerCfg: ProviderConfig = provider ?? {
+        provider: "mock",
+        model: "cloak-echo-sim-v1"
+      };
+
+      const trace =
+        variant === "v1"
+          ? await runVariant1(pre.tables, pre.query, providerCfg, state, { topK })
+          : variant === "v2"
+          ? await runVariant2(pre.tables, pre.query, providerCfg, state, { topK })
+          : await runVariant3(pre.tables, pre.query, providerCfg, state, { topK });
+
+      // Guardrails post-flight on what the user will see
+      const post = guardResponse(trace.restoredResponse, rules);
+      trace.restoredResponse = post.text;
+      trace.guardrails = mergeReports(pre.report, post.report);
+
+      // Value-free evaluation metrics (egress leak check, restore/citation fidelity, latency...)
+      trace.metrics = metricsStore.record(trace, pre.tables, state);
+
+      const traceMeta = {
+        vaultEpoch: state.vault.epoch,
+        vaultSize: state.vault.size(),
+        sheetCount: tables.length,
+        rowCount: tables.reduce((s, t) => s + t.rows.length, 0)
+      };
+
+      const [lsReport, lfReport] = await Promise.all([
+        tracePipelineWithLangSmith(trace, { ...traceMeta, cfg: langsmith }),
+        tracePipelineWithLangfuse(trace, { ...traceMeta, cfg: langfuse })
+      ]);
+      trace.langsmith = lsReport;
+      trace.langfuse = lfReport;
+
+      res.json({
+        trace,
+        vaultSize: state.vault.size(),
+        vaultEpoch: state.vault.epoch
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  app.post("/api/v1/chat", (req, res) => handleVariant("v1", req, res));
+  app.post("/api/v2/chat", (req, res) => handleVariant("v2", req, res));
+  app.post("/api/v3/chat", (req, res) => handleVariant("v3", req, res));
+
+  app.post("/api/decode", async (req, res) => {
+    try {
+      const { token, text, payload, payloads, allowHybridFuzzy, exportFormat } = req.body as {
+        token?: string;
+        text?: string;
+        payload?: Parameters<typeof decodePayload>[0];
+        payloads?: Array<{ sheetName?: string; payload: Parameters<typeof decodePayload>[0] }>;
+        allowHybridFuzzy?: boolean;
+        exportFormat?: "json" | "csv" | "xlsx";
+      };
+      if (payloads && payloads.length > 0) {
+        const decodedSheets = payloads.map((entry, idx) => ({
+          sheetName: entry.sheetName || `Sheet${idx + 1}`,
+          decoded: decodePayload(entry.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }),
+          headers: entry.payload.columns.map((c) => c.name)
+        }));
+        const failed = decodedSheets.find((s) => !s.decoded.ok);
+        if (failed) {
+          res.status(400).json({ ok: false, error: failed.decoded.error || "Payload decode failed" });
+          return;
+        }
+        if (exportFormat === "csv" && decodedSheets[0]) {
+          const csv = serializeToCsv(decodedSheets[0].headers, decodedSheets[0].decoded.rows);
+          res.setHeader("content-type", "text/csv; charset=utf-8");
+          res.setHeader("content-disposition", 'attachment; filename="decoded-output.csv"');
+          res.send(csv);
+          return;
+        }
+        if (exportFormat === "xlsx") {
+          const buf = await writeXlsxBuffer(
+            decodedSheets.map((s) => ({
+              sheetName: `${s.sheetName}_Decoded`,
+              headers: s.headers,
+              rows: s.decoded.rows
+            }))
+          );
+          res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+          res.setHeader("content-disposition", 'attachment; filename="decoded-output.xlsx"');
+          res.send(buf);
+          return;
+        }
+        res.json({ ok: true, sheets: decodedSheets });
+        return;
+      }
+      if (payload) {
+        const decoded = decodePayload(payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
+        if (!decoded.ok) {
+          res.status(400).json(decoded);
+          return;
+        }
+        const headers = payload.columns.map((c) => c.name);
+        if (exportFormat === "csv") {
+          const csv = serializeToCsv(headers, decoded.rows);
+          res.setHeader("content-type", "text/csv; charset=utf-8");
+          res.setHeader("content-disposition", 'attachment; filename="decoded-output.csv"');
+          res.send(csv);
+          return;
+        }
+        if (exportFormat === "xlsx") {
+          const buf = await writeXlsxBuffer([{ sheetName: "Decoded", headers, rows: decoded.rows }]);
+          res.setHeader("content-type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+          res.setHeader("content-disposition", 'attachment; filename="decoded-output.xlsx"');
+          res.send(buf);
+          return;
+        }
+        res.json(decoded);
+        return;
+      }
+      if (text !== undefined) {
+        res.json(decodeAnswer(text, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
+        return;
+      }
+      if (token !== undefined) {
+        res.json(decodeValue(token, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
+        return;
+      }
+      res.status(400).json({ error: "Provide token, text, payload, or payloads" });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/roundtrip", async (req, res) => {
+    try {
+      const {
+        datasetId,
+        rawText,
+        secondaryRawText,
+        filename,
+        tables: suppliedTables,
+        enableHybridSemantic,
+        allowHybridFuzzy,
+        langsmith,
+        langfuse,
+        sampleLimit,
+        batchSize
+      } = req.body as {
+        datasetId?: string;
+        rawText?: string;
+        secondaryRawText?: string;
+        filename?: string;
+        tables?: SheetTable[];
+        enableHybridSemantic?: boolean;
+        allowHybridFuzzy?: boolean;
+        langsmith?: LangSmithConfig;
+        langfuse?: LangfuseConfig;
+        sampleLimit?: number;
+        batchSize?: number;
+      };
+
+      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename });
+
+      const engine = new CloakEngine(state);
+      const previewCap = Math.max(1, Math.min(25, sampleLimit ?? 8));
+      const sheets = [];
+
+      for (const tbl of tables) {
+        const t0 = performance.now();
+        const cloaked = await engine.cloakTable(tbl, {
+          enableHybridSemantic: Boolean(enableHybridSemantic),
+          chunkSize: batchSize
+        });
+        const t1 = performance.now();
+        const decoded = decodePayload(cloaked.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
+        const t2 = performance.now();
+
+        const handlingByCol = new Map(cloaked.payload.columns.map((c) => [c.name, c.handling]));
+        const profileByCol = new Map(cloaked.columns.map((c) => [c.name, c]));
+        let exactMatchCells = 0;
+        let oneWayCells = 0;
+        let mismatchedCells = 0;
+        const mismatchSamples: Array<{ rowIndex: number; column: string; original: unknown; cloaked: unknown; decoded: unknown }> = [];
+        const colStatsMap = new Map<
+          string,
+          { cloakedCells: number; exactMatchCells: number; oneWayCells: number; mismatchedCells: number }
+        >();
+        for (const h of tbl.headers) {
+          colStatsMap.set(h, { cloakedCells: 0, exactMatchCells: 0, oneWayCells: 0, mismatchedCells: 0 });
+        }
+
+        for (let r = 0; r < tbl.rows.length; r++) {
+          const origRow = tbl.rows[r];
+          const decRow = decoded.rows[r] ?? {};
+          const clkRow = cloaked.cloakedRows[r] ?? {};
+          for (const h of tbl.headers) {
+            const handling = handlingByCol.get(h);
+            const st = colStatsMap.get(h)!;
+            const origNorm = origRow[h] === null || origRow[h] === undefined ? "" : String(origRow[h]).trim();
+            const clkNorm = clkRow[h] === null || clkRow[h] === undefined ? "" : String(clkRow[h]).trim();
+            const decNorm = decRow[h] === null || decRow[h] === undefined ? "" : String(decRow[h]).trim();
+            if (origNorm !== clkNorm) st.cloakedCells++;
+            if (
+              handling === "generalise" ||
+              handling === "suppress" ||
+              clkNorm.includes("[SUPPRESSED]") ||
+              clkNorm.startsWith("[GENERALISED")
+            ) {
+              oneWayCells++;
+              st.oneWayCells++;
+              continue;
+            }
+            if (origNorm === decNorm) {
+              exactMatchCells++;
+              st.exactMatchCells++;
+            } else {
+              mismatchedCells++;
+              st.mismatchedCells++;
+              if (mismatchSamples.length < 10) {
+                mismatchSamples.push({
+                  rowIndex: r,
+                  column: h,
+                  original: origRow[h],
+                  cloaked: clkRow[h],
+                  decoded: decRow[h]
+                });
+              }
+            }
+          }
+        }
+
+        const perColumnStats = tbl.headers.map((h) => {
+          const p = profileByCol.get(h);
+          const st = colStatsMap.get(h)!;
+          return {
+            name: h,
+            concept: p?.concept ?? "FreeText",
+            method: p?.method ?? "none",
+            confidence: p?.confidence ?? 0,
+            handling: handlingByCol.get(h) ?? "passthrough",
+            action: p?.action ?? "ignore",
+            ...st
+          };
+        });
+
+        const sampleDiffs = tbl.rows.slice(0, previewCap).map((origRow, idx) => ({
+          rowIndex: idx,
+          original: origRow,
+          cloaked: cloaked.cloakedRows[idx],
+          decoded: decoded.rows[idx]
+        }));
+
+        sheets.push({
+          sheetName: tbl.sheetName,
+          rowCount: tbl.rows.length,
+          chunkCount: cloaked.chunkCount,
+          encodeMs: Number((t1 - t0).toFixed(2)),
+          decodeMs: Number((t2 - t1).toFixed(2)),
+          vaultEpoch: cloaked.payload.vaultEpoch,
+          integrity: cloaked.payload.integrity,
+          integrityOk: decoded.ok,
+          sourceDigestBefore: decoded.sourceDigestExpected,
+          sourceDigestAfter: decoded.sourceDigestActual,
+          sourceIntegrityMatch: decoded.sourceIntegrityMatch,
+          restoredCells: decoded.restoredCount,
+          exactMatchCells,
+          oneWayCells,
+          mismatchedCells,
+          perColumnStats,
+          unknownTokens: decoded.unknownTokens.slice(0, 20),
+          residualWarnings: decoded.residualWarnings.slice(0, 20),
+          columns: cloaked.columns,
+          payload: cloaked.payload,
+          sampleDiffs,
+          mismatchSamples
+        });
+      }
+
+      const [lsReport, lfReport] = await Promise.all([
+        traceRoundtripWithLangSmith(
+          {
+            vaultEpoch: state.vault.epoch,
+            vaultSize: state.vault.size(),
+            sheets
+          },
+          langsmith
+        ),
+        traceRoundtripWithLangfuse(
+          {
+            vaultEpoch: state.vault.epoch,
+            vaultSize: state.vault.size(),
+            sheets
+          },
+          langfuse
+        )
+      ]);
+
+      res.json({
+        ok: true,
+        vaultSize: state.vault.size(),
+        vaultEpoch: state.vault.epoch,
+        auditSummary: state.audit.aggregated(),
+        langsmith: lsReport,
+        langfuse: lfReport,
+        sheets
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/batch/start", async (req, res) => {
+    try {
+      const {
+        datasetId,
+        rawText,
+        secondaryRawText,
+        filename,
+        tables: suppliedTables,
+        batchSize,
+        enableHybridSemantic,
+        allowHybridFuzzy,
+        langsmith,
+        langfuse,
+        sampleLimit
+      } = req.body as {
+        datasetId?: string;
+        rawText?: string;
+        secondaryRawText?: string;
+        filename?: string;
+        tables?: SheetTable[];
+        batchSize?: number;
+        enableHybridSemantic?: boolean;
+        allowHybridFuzzy?: boolean;
+        langsmith?: LangSmithConfig;
+        langfuse?: LangfuseConfig;
+        sampleLimit?: number;
+      };
+
+      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename });
+      const status = batchManager.startJob({
+        tables,
+        state,
+        batchSize,
+        enableHybridSemantic,
+        allowHybridFuzzy,
+        langsmith,
+        langfuse,
+        sampleLimit
+      });
+      res.status(202).json(status);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get("/api/batch/:jobId", (req, res) => {
+    const status = batchManager.getStatus(req.params.jobId);
+    if (!status) {
+      res.status(404).json({ error: `Batch job ${req.params.jobId} not found` });
+      return;
+    }
+    res.json(status);
+  });
+
+  app.get("/api/batch/:jobId/download", async (req, res) => {
+    try {
+      const fmt = String(req.query.format || "xlsx") as
+        | "csv"
+        | "xlsx"
+        | "payload"
+        | "decoded-csv"
+        | "decoded-xlsx"
+        | "proof";
+      const allowed = new Set(["csv", "xlsx", "payload", "decoded-csv", "decoded-xlsx", "proof"]);
+      if (!allowed.has(fmt)) {
+        res.status(400).json({ error: "Unsupported format. Use csv, xlsx, payload, decoded-csv, decoded-xlsx, or proof." });
+        return;
+      }
+      const artifact = await batchManager.exportArtifact(req.params.jobId, fmt);
+      res.setHeader("content-type", artifact.contentType);
+      res.setHeader("content-disposition", `attachment; filename="${artifact.filename}"`);
+      res.send(artifact.body);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(msg.includes("not found") ? 404 : 400).json({ error: msg });
+    }
+  });
+
+  app.get("/api/guardrails", (_req, res) => {
+    const me = userOf(res);
+    res.json({
+      rules: guardStore.getRules(),
+      userRules: guardStore.getUserRules(me.id),
+      canEditGlobal: me.role === "admin",
+      detectors: DETECTORS,
+      persisted: guardStore.persisted
+    });
+  });
+
+  // Personal rules: any signed-in user, applied to their own requests only
+  app.put("/api/guardrails/mine", (req, res) => {
+    const { rules, errors } = guardStore.saveUserRules(userOf(res).id, (req.body as { rules?: unknown })?.rules);
+    if (errors.length > 0) {
+      res.status(400).json({ error: "Invalid guardrail rules", errors });
+      return;
+    }
+    res.json({ userRules: rules, persisted: guardStore.persisted });
+  });
+
+  app.put("/api/guardrails", requireAdmin, (req, res) => {
+    const { rules, errors } = guardStore.save((req.body as { rules?: unknown })?.rules);
+    if (errors.length > 0) {
+      res.status(400).json({ error: "Invalid guardrail rules", errors });
+      return;
+    }
+    warmModels(rules);
+    res.json({ rules, persisted: guardStore.persisted });
+  });
+
+  app.get("/api/guardrails/model-status", async (_req, res) => {
+    res.json(await guardModelStatus());
+  });
+
+  app.post("/api/guardrails/reset", requireAdmin, (_req, res) => {
+    res.json({ rules: guardStore.reset(), persisted: guardStore.persisted });
+  });
+
+  // Dry run: evaluate text against the saved rules, or against draft rules from the designer
+  app.post("/api/guardrails/test", async (req, res) => {
+    const body = req.body as { text?: unknown; scope?: unknown; rules?: unknown; userRules?: unknown };
+    const text = typeof body.text === "string" ? body.text.slice(0, 100_000) : "";
+    const scope: GuardScope = body.scope === "data" || body.scope === "response" ? body.scope : "query";
+    const me = userOf(res);
+    // Draft organisation rules only count for admins; everyone can try a draft of their own rules
+    let orgRules = guardStore.getRules();
+    if (body.rules !== undefined && me.role === "admin") {
+      const draft = validateRules(body.rules);
+      if (draft.errors.length > 0) {
+        res.status(400).json({ error: "Invalid guardrail rules", errors: draft.errors });
+        return;
+      }
+      orgRules = draft.rules;
+    }
+    let mine = guardStore.getUserRules(me.id);
+    if (body.userRules !== undefined) {
+      const draft = validateUserRules(body.userRules);
+      if (draft.errors.length > 0) {
+        res.status(400).json({ error: "Invalid guardrail rules", errors: draft.errors });
+        return;
+      }
+      mine = draft.rules;
+    }
+    const rules = [...orgRules, ...mine];
+    const ev = evaluateText(text, scope, rules);
+    let { blocked, findings, text: out } = ev;
+    let blockedBy = ev.blockedBy?.name;
+    const modelChecks: Array<{ ruleName: string; model: string; score?: number; ms: number; error?: string }> = [];
+    if (!blocked && out.trim() && scope !== "response") {
+      for (const rule of rules.filter((r) => isModelRule(r) && r.scopes.includes(scope))) {
+        const r = await modelCheckText(out, scope, rule, classify);
+        modelChecks.push({ ruleName: rule.name, model: rule.model || "default", score: r.finding?.score, ms: r.ms, error: r.error });
+        if (r.finding) findings = [...findings, r.finding];
+        if (r.text !== undefined) out = r.text;
+        if (r.block) {
+          blocked = true;
+          blockedBy = rule.name;
+          break;
+        }
+      }
+    }
+    res.json({ scope, blocked, blockedBy, findings, text: out, modelChecks });
+  });
+
+  app.get("/api/metrics", (req, res) => {
+    const limit = Number(req.query.limit) || 50;
+    res.json(metricsStore.snapshot(limit));
+  });
+
+  app.post("/api/metrics/clear", requireAdmin, (_req, res) => {
+    metricsStore.clear();
+    res.json({ ok: true });
+  });
+
+  app.get("/api/vault", (_req, res) => {
+    res.json({
+      epoch: state.vault.epoch,
+      size: state.vault.size(),
+      promptCacheSize: state.promptCache.size(),
+      answerCacheSize: state.answerCache.size(),
+      // Never expose real values over HTTP — only the synthetic side of each mapping
+      records: state.vault.allRecords().map(({ fake, concept, handling }) => ({ fake, concept, handling })),
+      auditSummary: state.audit.aggregated()
+    });
+  });
+
+  app.post("/api/vault/clear", requireAdmin, (_req, res) => {
+    state.clearAll();
+    res.json({ ok: true, epoch: state.vault.epoch, size: 0 });
+  });
+
+  // Dedicated variant routes serving the SPA directly at /v1, /v2, /v3
+  app.get(["/v1", "/v2", "/v3"], (_req, res) => {
+    res.sendFile(path.join(publicDir, "index.html"));
+  });
+
+  return { app, state, gatewayStore, mcpHttp };
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  const port = Number(process.env.PORT || 8787);
+  // Loopback only by default; Docker sets HOST=0.0.0.0 inside the container
+  const host = process.env.HOST || "127.0.0.1";
+  const { app, gatewayStore, mcpHttp } = createApp();
+  const server = app.listen(port, host, () => {
+    console.log(`Cloak Superharness listening on http://${host}:${port} (variants: /v1, /v2, /v3)`);
+  });
+  // Graceful stop (docker stop / restart): save usage counters, close MCP sessions, finish open requests
+  let stopping = false;
+  const shutdown = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`[cloak] ${signal}: saving state and shutting down`);
+    gatewayStore.flush();
+    void mcpHttp?.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 8000).unref();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+}

@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { profileEnabled } from "./compliance.js";
+import { IDENTIFIER_PATTERNS } from "./identifiers.js";
+import { RegexHit } from "./types.js";
+
+export function luhnCheck(raw: string): boolean {
+  const digits = raw.replace(/[\s-]/g, "");
+  if (!/^\d{13,19}$/.test(digits)) return false;
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i--) {
+    let n = Number(digits[i]);
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return sum % 10 === 0;
+}
+
+export function ibanMod97Check(raw: string): boolean {
+  const clean = raw.replace(/\s+/g, "").toUpperCase();
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(clean)) return false;
+  const rearranged = clean.slice(4) + clean.slice(0, 4);
+  let remainder = 0;
+  for (const ch of rearranged) {
+    const code = ch.charCodeAt(0);
+    const expanded = code >= 65 && code <= 90 ? String(code - 55) : ch;
+    for (const d of expanded) {
+      remainder = (remainder * 10 + Number(d)) % 97;
+    }
+  }
+  return remainder === 1;
+}
+
+/**
+ * Convert an Excel 1900-system serial date number into ISO YYYY-MM-DD.
+ * Accounts for Excel's intentional 1900 leap-year bug (serial 60 = 1900-02-29).
+ */
+export function excelSerialToIso(serial: number): string | null {
+  if (!Number.isFinite(serial) || serial < 1 || serial > 2958465) return null;
+  const wholeDays = Math.floor(serial);
+  // Serial 60 in Excel is fake 1900-02-29; for days > 60 subtract 1 extra day from 1899-12-30 epoch
+  const adjusted = wholeDays > 60 ? wholeDays - 1 : wholeDays;
+  const epochUtc = Date.UTC(1899, 11, 31);
+  const ms = epochUtc + adjusted * 86400000;
+  const dt = new Date(ms);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function isLikelyExcelSerialDate(val: unknown): boolean {
+  if (typeof val !== "number" || !Number.isFinite(val)) return false;
+  // Dates roughly between 1950 (18264) and 2050 (54789)
+  return val >= 18000 && val <= 60000;
+}
+
+interface PatternSpec {
+  concept: string;
+  regex: RegExp;
+  baseConfidence: number;
+  validator?: (m: string) => boolean;
+  downgradeConfidence?: number;
+  /** Capture group holding the sensitive part (e.g. only the password in a connection string).
+   *  The regex must carry the `d` flag so group offsets are available. */
+  group?: number;
+  /** required keyword just before the match (see identifiers.ts) */
+  context?: RegExp;
+  /** only active while one of these compliance profiles is on */
+  profiles?: string[];
+}
+
+/** Extra credential formats. Concept "Secret" is tier 4 / suppress, so cloaking drops them. */
+export const SECRET_PATTERNS: PatternSpec[] = [
+  { concept: "Secret", baseConfidence: 0.995, regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]{16,}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----/g },
+  { concept: "Secret", baseConfidence: 0.98, regex: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g }, // JWT
+  { concept: "Secret", baseConfidence: 0.99, regex: /\b(?:github_pat_[A-Za-z0-9_]{22,}|gh[ousr]_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36}|GOCSPX-[A-Za-z0-9_-]{20,}|xapp-[A-Za-z0-9-]{20,})\b/g },
+  { concept: "Secret", baseConfidence: 0.99, regex: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{20,}/g },
+  // Only the credential part of these is sensitive
+  { concept: "Secret", baseConfidence: 0.99, group: 1, regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver):\/\/[^\s:@\/]+:([^\s@\/]{3,})@/dg },
+  { concept: "Secret", baseConfidence: 0.99, group: 1, regex: /\b(?:AccountKey|SharedAccessKey|sig)=([A-Za-z0-9+\/%]{30,}={0,2})/dg },
+  { concept: "Secret", baseConfidence: 0.97, group: 1, regex: /\bBearer\s+([A-Za-z0-9._~+\/-]{20,}=*)/dg },
+  {
+    concept: "Secret",
+    baseConfidence: 0.96,
+    group: 1,
+    regex: /\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["']?([^\s"',;]{6,})/dgi
+  }
+];
+
+const PATTERNS: PatternSpec[] = [
+  ...SECRET_PATTERNS,
+  {
+    concept: "Secret",
+    regex: /\b(?:sk-(?:proj-|live-|test-|ant-api\d+-)?[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
+    baseConfidence: 0.99
+  },
+  {
+    concept: "Email",
+    regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    baseConfidence: 0.97
+  },
+  {
+    concept: "Url",
+    regex: /\bhttps?:\/\/[^\s"'<>]+/g,
+    baseConfidence: 0.95
+  },
+  {
+    concept: "GSTIN",
+    regex: /\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b/g,
+    baseConfidence: 0.96
+  },
+  {
+    concept: "PAN",
+    regex: /\b[A-Z]{5}\d{4}[A-Z]\b/g,
+    baseConfidence: 0.94
+  },
+  {
+    concept: "IFSC",
+    regex: /\b[A-Z]{4}0[A-Z0-9]{6}\b/g,
+    baseConfidence: 0.93
+  },
+  {
+    concept: "IBAN",
+    regex: /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g,
+    baseConfidence: 0.96,
+    validator: ibanMod97Check,
+    downgradeConfidence: 0.45
+  },
+  {
+    concept: "CardNumber",
+    regex: /\b(?:\d[ -]?){13,19}\b/g,
+    baseConfidence: 0.95,
+    validator: luhnCheck,
+    downgradeConfidence: 0.42
+  },
+  {
+    concept: "Aadhaar",
+    regex: /\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b/g,
+    baseConfidence: 0.88
+  },
+  {
+    concept: "Phone",
+    regex: /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g,
+    baseConfidence: 0.91
+  },
+  {
+    concept: "UPI",
+    regex: /\b[A-Za-z0-9._-]{2,}@(?:okicici|okaxis|oksbi|okhdfcbank|ybl|paytm|upi|ibl|axl)\b/gi,
+    baseConfidence: 0.95
+  },
+  {
+    concept: "VehicleNumber",
+    regex: /\b[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{1,3}[\s-]?\d{4}\b/g,
+    baseConfidence: 0.85
+  },
+  {
+    concept: "IpAddress",
+    regex: /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b/g,
+    baseConfidence: 0.92
+  },
+  {
+    concept: "Passport",
+    regex: /\b[A-Z][1-9]\d{6,7}\b/g,
+    baseConfidence: 0.72
+  },
+  {
+    concept: "Postcode",
+    regex: /\b[1-9]\d{5}\b/g,
+    baseConfidence: 0.55
+  },
+  ...IDENTIFIER_PATTERNS.map((p) => ({ concept: p.concept, regex: p.regex, baseConfidence: p.confidence, validator: p.validator, context: p.context, group: p.group, profiles: p.profiles }))
+];
+
+const CONTEXT_WINDOW = 48;
+const anywhereCache = new Map<RegExp, RegExp>();
+/** The context keyword without its end anchor, to test a whole text once */
+function contextAnywhere(ctx: RegExp): RegExp {
+  let rx = anywhereCache.get(ctx);
+  if (!rx) {
+    rx = new RegExp(ctx.source.replace(/\$\)?$/, (m) => (m === "$)" ? ")" : "")), ctx.flags.replace("g", ""));
+    anywhereCache.set(ctx, rx);
+  }
+  return rx;
+}
+/** Catalogue identifiers: a failed checksum means "not this identifier", never a low-confidence hit */
+const IDENTIFIER_SPECS = new Set(PATTERNS.slice(PATTERNS.length - IDENTIFIER_PATTERNS.length));
+
+export function detectRegexHits(text: string): RegexHit[] {
+  if (!text || typeof text !== "string") return [];
+  const rawHits: RegexHit[] = [];
+
+  for (const spec of PATTERNS) {
+    if (spec.profiles && !profileEnabled(spec.profiles)) continue;
+    // keyword-gated detectors: skip the scan entirely when the keyword is nowhere in the text
+    if (spec.context && !contextAnywhere(spec.context).test(text)) continue;
+    spec.regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = spec.regex.exec(text)) !== null) {
+      const groupIdx = spec.group !== undefined ? (m as RegExpExecArray & { indices?: Array<[number, number] | undefined> }).indices?.[spec.group] : undefined;
+      if (spec.group !== undefined && !groupIdx) continue;
+      const matched = (groupIdx ? text.slice(groupIdx[0], groupIdx[1]) : m[0]).trim();
+      if (!matched) continue;
+      if (spec.context) {
+        const at = groupIdx ? groupIdx[0] : m.index;
+        if (!spec.context.test(text.slice(Math.max(0, at - CONTEXT_WINDOW), at))) continue;
+      }
+      const valid = spec.validator ? spec.validator(matched) : true;
+      if (!valid && IDENTIFIER_SPECS.has(spec)) continue;
+      const confidence = valid ? spec.baseConfidence : (spec.downgradeConfidence ?? 0.4);
+      // Avoid downgrading random short numbers into false-positive cards if Luhn fails & has spaces
+      if (spec.concept === "CardNumber" && !valid && matched.replace(/[\s-]/g, "").length !== 16) {
+        continue;
+      }
+      // Span must cover the trimmed match only: patterns like CardNumber can swallow a trailing
+      // space, and replacing it would glue the fake to the next word (breaking decode).
+      const start = groupIdx ? groupIdx[0] : m.index + (m[0].length - m[0].trimStart().length);
+      rawHits.push({
+        concept: spec.concept,
+        match: matched,
+        start,
+        end: start + matched.length,
+        confidence,
+        validated: valid,
+        ...(spec.context ? { contextual: true } : {})
+      });
+    }
+  }
+
+  // Resolve overlapping matches: prefer higher confidence, then longer match
+  rawHits.sort((a, b) => {
+    if (b.confidence !== a.confidence) return b.confidence - a.confidence;
+    return (b.end - b.start) - (a.end - a.start);
+  });
+
+  const resolved: RegexHit[] = [];
+  for (const hit of rawHits) {
+    const overlaps = resolved.some((r) => !(hit.end <= r.start || hit.start >= r.end));
+    if (!overlaps) resolved.push(hit);
+  }
+  return resolved.sort((a, b) => a.start - b.start);
+}
+
+export function detectPrimaryConceptForValue(val: string): RegexHit | null {
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const hits = detectRegexHits(trimmed);
+  if (hits.length === 0) return null;
+  const full = hits.find((h) => h.match === trimmed);
+  if (full) return full;
+  // A keyword-gated hit inside a longer cell ("DOB 03/15/1934 seen on ...") marks free text, not the column type
+  const partial = hits.filter((h) => !h.contextual);
+  if (partial.length === 0) return null;
+  hits.length = 0;
+  hits.push(...partial);
+  hits.sort((a, b) => b.confidence - a.confidence);
+  return hits[0];
+}

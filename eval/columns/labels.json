@@ -1,0 +1,68 @@
+{
+  "note": "Expected treatment per column of the synthetic fixtures. sensitive: values identify or describe a person and must be cloaked. types: acceptable detected types for a sensitive column. text: free-text columns (scanned cell by cell), not scored.",
+  "files": {
+    "golden/customers.csv": {
+      "CustomerId": { "sensitive": true, "types": ["CustomerId"] },
+      "Full Name": { "sensitive": true, "types": ["PersonName"] },
+      "Email": { "sensitive": true, "types": ["Email"] },
+      "Phone": { "sensitive": true, "types": ["Phone"] },
+      "City": { "sensitive": true, "types": ["City", "StreetAddress", "QuasiIdentifier"] },
+      "State": { "sensitive": false },
+      "DateOfBirth": { "sensitive": true, "types": ["DateOfBirth"] },
+      "PAN": { "sensitive": true, "types": ["PAN"] },
+      "AccountNumber": { "sensitive": true, "types": ["BankAccount"] },
+      "IFSC": { "sensitive": true, "types": ["IFSC"] },
+      "Segment": { "sensitive": false },
+      "RiskRating": { "sensitive": false },
+      "KYCStatus": { "sensitive": false },
+      "RelationshipManager": { "sensitive": false },
+      "Notes": { "text": true }
+    },
+    "golden/transactions.csv": {
+      "TxnId": { "sensitive": false },
+      "CustomerId": { "sensitive": true, "types": ["CustomerId"] },
+      "TxnDate": { "sensitive": false },
+      "AmountINR": { "sensitive": false },
+      "Channel": { "sensitive": false },
+      "Status": { "sensitive": false },
+      "Notes": { "text": true }
+    },
+    "robustness/hospital_patients.csv": {
+      "PATIENT_NM": { "sensitive": true, "types": ["PersonName"] },
+      "MRN": { "sensitive": true, "types": ["HealthId", "CustomerId", "QuasiIdentifier"] },
+      "dob": { "sensitive": true, "types": ["DateOfBirth"] },
+      "Ward": { "sensitive": false },
+      "Diagnosis": { "sensitive": true, "types": ["Diagnosis"] },
+      "Attending": { "sensitive": true, "types": ["PersonName", "QuasiIdentifier"] },
+      "Insurer": { "sensitive": true, "types": ["CompanyName", "QuasiIdentifier", "HealthPlanId"] },
+      "Hometown": { "sensitive": true, "types": ["City", "StreetAddress", "QuasiIdentifier"] },
+      "Notes": { "text": true }
+    },
+    "robustness/hospital_visits.csv": {
+      "MRN": { "sensitive": true, "types": ["HealthId", "CustomerId", "QuasiIdentifier"] },
+      "VisitDate": { "sensitive": false },
+      "BillAmount": { "sensitive": false },
+      "Dept": { "sensitive": false }
+    },
+    "robustness/ecommerce_orders.csv": {
+      "buyer": { "sensitive": true, "types": ["PersonName"] },
+      "contact": { "sensitive": true, "types": ["Email"] },
+      "ship_to": { "sensitive": true, "types": ["StreetAddress"] },
+      "order_total": { "sensitive": false },
+      "sku": { "sensitive": false },
+      "status": { "sensitive": false },
+      "Column7": { "sensitive": true, "types": ["Phone"] },
+      "store": { "sensitive": false }
+    },
+    "robustness/hr_staff.csv": {
+      "EMP NO": { "sensitive": true, "types": ["EmployeeId", "CustomerId", "QuasiIdentifier"] },
+      "FULLNAME": { "sensitive": true, "types": ["PersonName"] },
+      "MANAGER": { "sensitive": true, "types": ["PersonName", "QuasiIdentifier"] },
+      "DEPT": { "sensitive": false },
+      "SITE": { "sensitive": true, "types": ["City", "StreetAddress", "QuasiIdentifier"] },
+      "NATIONAL ID": { "sensitive": true, "types": ["UK_NINO"] },
+      "IBAN": { "sensitive": true, "types": ["IBAN"] },
+      "SALARY": { "sensitive": true, "types": ["Salary"] }
+    }
+  }
+}

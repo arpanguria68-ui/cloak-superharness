@@ -1,0 +1,55 @@
+{
+  "note": "sensitive: values that must never appear in cloaked output. passthrough: low-risk columns expected to stay readable.",
+  "datasets": [
+    {
+      "files": [
+        "hospital_patients.csv",
+        "hospital_visits.csv"
+      ],
+      "sensitive": [
+        "PATIENT_NM",
+        "MRN",
+        "dob",
+        "Attending",
+        "Insurer",
+        "Hometown",
+        "Diagnosis"
+      ],
+      "passthrough": [
+        "Ward"
+      ],
+      "join": "MRN"
+    },
+    {
+      "files": [
+        "ecommerce_orders.csv"
+      ],
+      "sensitive": [
+        "buyer",
+        "contact",
+        "ship_to",
+        "Column7"
+      ],
+      "passthrough": [
+        "status",
+        "order_total"
+      ]
+    },
+    {
+      "files": [
+        "hr_staff.csv"
+      ],
+      "sensitive": [
+        "EMP NO",
+        "FULLNAME",
+        "MANAGER",
+        "SITE",
+        "NATIONAL ID",
+        "IBAN"
+      ],
+      "passthrough": [
+        "DEPT"
+      ]
+    }
+  ]
+}

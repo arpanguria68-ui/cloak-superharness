@@ -1,0 +1,35 @@
+node_modules/
+dist/
+
+# Secrets and runtime data: vaults, keys, users, workspaces, audit logs
+data/
+deploy/oracle/data/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+gateway.json
+oauth.json
+users.json
+vault*.enc*
+mcp-audit.jsonl*
+
+# Machine-local tooling and caches
+.npmrc
+.npm-cache/
+.npm-logs/
+.npm-tmp/
+.pnpm-store/
+.cargo-home/
+rust-engine/target/
+.claude/
+.scratch/
+*.log
+
+# Generated evaluation output (the golden and robustness fixtures in eval/ are tracked)
+eval/results/
+
+# Temporary test scripts
+.run-check.mjs
+.prodcheck.mjs
