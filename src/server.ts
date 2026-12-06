@@ -20,6 +20,7 @@ import { getLangfuseEnvStatus, tracePipelineWithLangfuse, traceRoundtripWithLang
 import { getLangSmithEnvStatus, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
+import { makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector } from "./text-model.js";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
@@ -66,6 +67,8 @@ export function createApp(opts?: {
   guardrailsPath?: string | null;
   /** Local-model injection classifier (tests inject a fake); defaults to LM Studio */
   injectionClassifier?: InjectionClassifier;
+  /** custom model for personal data in typed prompts (tests inject one); default from CLOAK_TEXT_MODEL_URL */
+  textDetector?: TextDetector;
   /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
   auth?: "required" | "off";
   /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
@@ -108,6 +111,14 @@ export function createApp(opts?: {
       : opts?.guardrailsPath ?? process.env.CLOAK_GUARDRAILS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "guardrails.json") : undefined)
   );
   const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
+  // Optional custom model for personal data in typed text (gateway + Anthropic API): adds to the rules
+  const textModelCfg = opts?.textDetector ? undefined : textModelFromEnv();
+  const textModel = opts?.textDetector
+    ? textModelSeeder(opts.textDetector)
+    : textModelCfg
+      ? textModelSeeder(makeTextDetector(textModelCfg), { required: textModelCfg.required })
+      : undefined;
+  if (textModelCfg) console.log(`[cloak] Text model for prompts: ${textModelCfg.kind} at ${new URL(textModelCfg.baseUrl).host}${textModelCfg.model ? ` (${textModelCfg.model})` : ""}${textModelCfg.required ? ", required" : ""}`);
   const isModelRule = (r: GuardRule) => r.enabled && r.kind === "builtin" && r.detector === "llm_injection";
   // LM Studio loads a model on first use (can take minutes); start it early so the first request isn't the one that waits
   const warmModels = (rules: GuardRule[]) => {
@@ -281,7 +292,8 @@ export function createApp(opts?: {
     rulesFor: (userId) => guardStore.effectiveRules(userId),
     classify,
     ownerExists: (userId) => authOff || !!userStore.get(userId),
-    vaultFor: ownerVault
+    vaultFor: ownerVault,
+    textModel
   });
 
   // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys

@@ -2279,3 +2279,124 @@ test("47. A fake is never someone's real value: not one already in the vault, no
   const out = res.cloakedRows.map((r: Record<string, unknown>) => r["Full Name"]);
   assert.ok(!out.includes(first), `fake ${first} reused although it is a real name in the table`);
 });
+
+test("48. Custom text model: spans the rules miss are cloaked; it can only add, never unmask; formats, locality, failure", async () => {
+  const { conceptForLabel, isPrivateEndpoint, makeTextDetector, spansFromResponse, textModelSeeder } = await import("../src/text-model.js");
+  const text = "Reconcile the loan for zoë ångström-lindqvist who works at Nordvik Sågverk AB. Email her at zoe.al@example.se.";
+  // rules alone miss the lower-case accented name and the company
+  const plain = (await encodeText(text, new CloakState({ salt: "tm-salt" }))).cloaked;
+  assert.ok(plain.includes("ångström-lindqvist") && plain.includes("Nordvik Sågverk AB"));
+
+  const state = new CloakState({ salt: "tm-salt" });
+  const seed = textModelSeeder(async () => [
+    { text: "zoë ångström-lindqvist", label: "PERSON" },
+    { text: "Nordvik Sågverk AB", label: "ORG" },
+    { text: "Someone Not In Text", label: "PERSON" }, // not in the text: ignored
+    { text: "__CLK_RX_1__", label: "OTHER" }, // placeholder: ignored
+    { text: "customer", label: "PERSON" } // common word: ignored
+  ]);
+  const run = await seed([text], state);
+  assert.equal(run.added, 2);
+  const out = (await encodeText(text, state)).cloaked;
+  for (const s of ["ångström", "Nordvik", "zoe.al@example.se"]) assert.ok(!out.includes(s), `${s} left in: ${out}`);
+  assert.ok(!out.includes("Someone"));
+  // tighten-only: a model that returns nothing never un-cloaks what the rules catch
+  const st2 = new CloakState({ salt: "tm-salt" });
+  await textModelSeeder(async () => [])([text], st2);
+  assert.ok(!(await encodeText(text, st2)).cloaked.includes("zoe.al@example.se"));
+
+  // label mapping: only replaced types; unknown labels still cloaked
+  assert.equal(conceptForLabel("PERSON"), "PersonName");
+  assert.equal(conceptForLabel("organization"), "CompanyName");
+  assert.equal(conceptForLabel("US_SSN"), "NationalId");
+  assert.equal(conceptForLabel("DOB"), "QuasiIdentifier"); // a generalised type would leave the value in the prompt
+  assert.equal(conceptForLabel("something odd"), "QuasiIdentifier");
+
+  // NER service formats: Presidio offsets, GLiNER/spaCy entities, plain spans
+  const t = "Call Ola Nordmann on 22 33 44 55";
+  assert.deepEqual(spansFromResponse(t, [{ entity_type: "PERSON", start: 5, end: 17, score: 0.9 }, { entity_type: "PHONE_NUMBER", start: 20, end: 31, score: 0.2 }], 0.4), [{ text: "Ola Nordmann", label: "PERSON" }]);
+  assert.deepEqual(spansFromResponse(t, { entities: [{ label: "person", start: 5, end: 17 }] }), [{ text: "Ola Nordmann", label: "person" }]);
+  assert.deepEqual(spansFromResponse(t, { entities: [{ text: "Ola Nordmann", label: "PER" }] }), [{ text: "Ola Nordmann", label: "PER" }]);
+
+  // locality: prompts go to this model before they are cloaked, so a public host is refused
+  assert.ok(isPrivateEndpoint("http://localhost:11434/v1") && isPrivateEndpoint("http://ollama:11434/v1") && isPrivateEndpoint("http://192.168.1.20:8000/analyze"));
+  assert.ok(!isPrivateEndpoint("https://api.example.com/v1"));
+  assert.throws(() => makeTextDetector({ kind: "llm", baseUrl: "https://api.example.com/v1" }), /not on this machine/);
+  assert.doesNotThrow(() => makeTextDetector({ kind: "llm", baseUrl: "https://api.example.com/v1", allowRemote: true }));
+
+  // a failing model: rules still run, or the request is refused when the model is required
+  const broken = async () => {
+    throw new Error("connection refused");
+  };
+  assert.deepEqual(await textModelSeeder(broken)([text], new CloakState({ salt: "x" })), { added: 0, failed: 1 });
+  await assert.rejects(textModelSeeder(broken, { required: true })([text], new CloakState({ salt: "x" })), /could not check/);
+
+  // real HTTP: an OpenAI-compatible model answering with JSON, and an NER service with offsets
+  const srv = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/v1/chat/completions") {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ entities: [{ text: "Ola Nordmann", label: "PERSON" }] }) } }] }));
+      } else {
+        const { text: body } = JSON.parse(raw);
+        const i = body.indexOf("Ola Nordmann");
+        res.end(JSON.stringify([{ entity_type: "PERSON", start: i, end: i + 12, score: 0.95 }]));
+      }
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const p = (srv.address() as { port: number }).port;
+  try {
+    assert.deepEqual(await makeTextDetector({ kind: "llm", baseUrl: `http://127.0.0.1:${p}/v1`, model: "m" })(t), [{ text: "Ola Nordmann", label: "PERSON" }]);
+    assert.deepEqual(await makeTextDetector({ kind: "ner", baseUrl: `http://127.0.0.1:${p}/analyze` })(t), [{ text: "Ola Nordmann", label: "PERSON" }]);
+  } finally {
+    srv.close();
+  }
+});
+
+test("49. Gateway with a custom text model: typed names the rules miss never reach the provider; replies decode", async () => {
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      received.push(raw);
+      const body = JSON.parse(raw);
+      const last = body.messages.filter((m: { role: string }) => m.role === "user").pop();
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "c1", object: "chat.completion", model: body.model, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `Noted: ${last.content}` } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+  let calls = 0;
+  const detector = async (text: string) => {
+    calls++;
+    return ["Oluwaseun Adebayo-Okafor", "bjørn"].filter((n) => text.includes(n)).map((n) => ({ text: n, label: "PERSON" }));
+  };
+  const { app } = createApp({ auth: "off", salt: "tm-gw-salt", gatewayPath: null, guardrailsPath: null, textDetector: detector });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const json = (url: string, body: unknown, key?: string) =>
+    fetch(`${base}${url}`, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await json("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${upPort}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+    const key = (await (await json("/api/gateway/keys", { name: "t", connectionId: con.connection.id })).json()).secret;
+    const question = "My neighbour Oluwaseun Adebayo-Okafor wants to open an account; ask bjørn to call him.";
+    const r = await json("/v1/chat/completions", { messages: [{ role: "user", content: question }] }, key);
+    const j = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(j));
+    for (const s of ["Oluwaseun", "Adebayo", "bjørn"]) assert.ok(!received.at(-1)!.includes(s), `provider saw ${s}`);
+    assert.equal(j.choices[0].message.content, `Noted: ${question}`);
+    // a second turn resends the history: the model isn't asked about the same text again
+    const before = calls;
+    await json("/v1/chat/completions", { messages: [{ role: "user", content: question }, { role: "assistant", content: "Sure." }, { role: "user", content: "Thanks" }] }, key);
+    assert.ok(calls - before <= 2, `model re-ran on cached text (${calls - before} calls)`);
+    assert.ok(!received.at(-1)!.includes("Oluwaseun"));
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
