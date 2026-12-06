@@ -186,7 +186,7 @@ export function decodeText(
   const residualWarnings: string[] = [];
   const remainingHits = detectRegexHits(out);
   for (const h of remainingHits) {
-    if (h.match.toLowerCase().includes("@example.")) {
+    if (/@(example\.|(mail|inbox)\.test\b|corp\.invalid\b)/i.test(h.match)) {
       residualWarnings.push(`Unrestored synthetic email artifact detected: ${h.match}`);
     }
   }

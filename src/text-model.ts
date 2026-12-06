@@ -238,7 +238,7 @@ export interface TextModelRun {
  * that follows replaces those values with consistent fakes everywhere they appear. Results are
  * cached per text (a chat resends its whole history every turn).
  */
-export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number }) {
+export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number; onError?: (e: Error) => void }) {
   const cache = new Map<string, TextSpan[]>();
   const max = opts?.cacheSize ?? 2000;
   return async (texts: string[], state: CloakState): Promise<TextModelRun> => {
@@ -253,6 +253,7 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
             spans = await detect(text);
           } catch (e) {
             run.failed++;
+            opts?.onError?.(e as Error);
             if (opts?.required) throw new Error(`The text model could not check this request (${(e as Error).message}); it was not sent.`);
             return;
           }
