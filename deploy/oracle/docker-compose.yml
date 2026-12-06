@@ -48,7 +48,7 @@ services:
       # One proxy hop (Caddy): real client IPs for throttles, Secure cookies over HTTPS
       - CLOAK_TRUST_PROXY=1
       # AGPL-3.0: link shown to users as "Source code" (your public repository of what you run)
-      - CLOAK_SOURCE_URL=${CLOAK_SOURCE_URL:-}
+      - CLOAK_SOURCE_URL=${CLOAK_SOURCE_URL:-https://github.com/arpanguria68-ui/cloak-superharness}
       - CLOAK_VAULT_PATH=/data/vault/vault.enc.json
       - CLOAK_VAULT_PASSPHRASE=${CLOAK_VAULT_PASSPHRASE:?Set CLOAK_VAULT_PASSPHRASE in .env}
       - CLOAK_GATEWAY_SECRET=${CLOAK_GATEWAY_SECRET:?Set CLOAK_GATEWAY_SECRET in .env}

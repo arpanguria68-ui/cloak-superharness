@@ -502,7 +502,8 @@ export function createApp(opts?: {
   // AGPL-3.0 section 13: users interacting over the network are offered the corresponding source.
   // Set CLOAK_SOURCE_URL to the public repository of the version you run (with your changes, if any).
   app.get("/source", (_req, res) => {
-    const url = process.env.CLOAK_SOURCE_URL;
+    // unmodified Cloak: the upstream repository; set CLOAK_SOURCE_URL when you run a modified version
+    const url = process.env.CLOAK_SOURCE_URL || "https://github.com/arpanguria68-ui/cloak-superharness";
     if (url && /^https:\/\//.test(url)) res.redirect(302, url);
     else res.type("text/plain").send("Cloak is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see CLOAK_SOURCE_URL.");
   });

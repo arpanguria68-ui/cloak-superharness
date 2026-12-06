@@ -307,6 +307,9 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 ## Licence
 
+Source: https://github.com/arpanguria68-ui/cloak-superharness
+
+
 Cloak is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3 ([LICENSE](LICENSE)). If you run a modified version as a network service, the AGPL requires you to offer its source to your users: set `CLOAK_SOURCE_URL` to your repository and the app links to it ("Source code", `/source`).
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
