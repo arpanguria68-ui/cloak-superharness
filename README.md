@@ -54,6 +54,46 @@ How requests are handled:
 - **Images and audio:** refused unless an admin creates a key that allows them, because they
   can't be cloaked.
 
+### Custom model for typed prompts
+
+The rules (patterns, checksums, name scanner) catch structured data and most names. A typed
+prompt can still hold things only a model notices: a lower-case or accented name ("zoë
+ångström-lindqvist"), a nickname, a small company, a home town. Plug in your own model and it
+checks every message first. Whatever it finds is added to the vault, then cloaked everywhere it
+appears with consistent fakes. It applies to the OpenAI-compatible gateway and the Anthropic
+Messages API.
+
+```bash
+# any OpenAI-compatible chat model: Ollama, LM Studio, vLLM, your fine-tune
+CLOAK_TEXT_MODEL_URL=http://localhost:11434/v1
+CLOAK_TEXT_MODEL=llama3.2:3b
+
+# or your own NER service (Presidio analyzer, GLiNER, spaCy...): POST {"text": ...}
+CLOAK_TEXT_MODEL_KIND=ner
+CLOAK_TEXT_MODEL_URL=http://localhost:5002/analyze
+CLOAK_TEXT_MODEL_MIN_SCORE=0.4
+```
+
+- **Adds, never removes.** The model can only add values to cloak. Each span must appear
+  word for word in the message; anything else is ignored, so a confused or manipulated model can
+  only over-mask.
+- **Stays local.** The model sees the message before it is cloaked, so it must run on this
+  machine or a private network (localhost, a Docker service name, 10/8, 172.16/12, 192.168/16).
+  Set `CLOAK_TEXT_MODEL_ALLOW_REMOTE=1` only for a host you trust with raw prompts.
+- **If it fails:** the rules still cloak the request. Set `CLOAK_TEXT_MODEL_REQUIRED=1` to
+  refuse requests (HTTP 503) instead.
+- **Fast enough for chat:** results are cached per message, so the history a chat resends each
+  turn isn't checked again. Long texts are split into chunks of about 6,000 characters.
+  `CLOAK_TEXT_MODEL_TIMEOUT_MS` defaults to 20000.
+- **Formats accepted:** OpenAI-compatible JSON answers (including reasoning models that answer
+  in `reasoning_content`), Presidio `[{entity_type,start,end,score}]`, `{entities:[{label,start,end}]}`
+  and `{entities:[{text,label}]}`. Labels map to Cloak types (PERSON → name, ORG → company,
+  ID/SSN/passport → national ID); unknown labels are still cloaked.
+
+Measured with Qwen 3.5 9B in LM Studio: it found every name, company, city and passport number
+the rules missed in the test prompts, in 1 to 2 seconds per message, and found nothing in a
+prompt with no personal data.
+
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 
 `cloak-mcp` runs Cloak as a local MCP server over stdio. It has two jobs:

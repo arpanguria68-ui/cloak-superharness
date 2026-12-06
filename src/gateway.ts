@@ -11,6 +11,7 @@ import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
+import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import type { SheetTable } from "./types.js";
 
@@ -32,6 +33,8 @@ export interface GatewayDeps {
   onRequest?: (info: { keyId: string; owner: string; replaced: number; blocked?: string; ms: number; stream: boolean }) => void;
   /** shared per-owner vaults (so the gateway and remote MCP use the same fakes); default: in-memory here */
   vaultFor?: (owner: string) => CloakState;
+  /** optional custom model for personal data in typed text (adds to the rules, never removes) */
+  textModel?: TextModelSeeder;
 }
 
 type ContentPart = {
@@ -345,8 +348,16 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         if (r.content !== dataSlots[i].get()) dataSlots[i].set(String(r.content ?? ""));
       });
 
-      // 3. Cloak: every text slot (system prompts and earlier replies too), then attached sheets
+      // 3. Cloak: every text slot (system prompts and earlier replies too), then attached sheets.
+      //    A custom text model, if set up, first adds what the rules can't see (seeded in the vault)
       let replaced = 0;
+      if (deps.textModel) {
+        try {
+          replaced += (await deps.textModel(slots.map((s) => s.get()), state)).added;
+        } catch (e) {
+          throw new GatewayError(503, (e as Error).message, "text_model_unavailable", "text_model_unavailable");
+        }
+      }
       for (const s of slots) {
         const text = s.get();
         if (!text.trim()) continue;
@@ -552,6 +563,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     vaultFor,
     rulesFor: deps.rulesFor,
     classify: deps.classify,
+    textModel: deps.textModel,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder
   });

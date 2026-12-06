@@ -7,6 +7,7 @@ import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
+import type { TextModelSeeder } from "./text-model.js";
 import type { SheetTable } from "./types.js";
 
 /**
@@ -34,6 +35,8 @@ export interface AnthropicCtx {
   vaultFor: (owner: string) => CloakState;
   rulesFor: (owner: string) => GuardRule[];
   classify: InjectionClassifier;
+  /** optional custom model for personal data in typed text */
+  textModel?: TextModelSeeder;
   /** gateway error class (status, message, type, code) */
   makeError: (status: number, message: string, type?: string, code?: string) => Error & { status: number };
   StreamDecoder: new (state: CloakState, holdback: number, decode: (s: string) => string) => { push(s: string): string; flush(): string };
@@ -285,6 +288,13 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       if (r.content !== dataSlots[i].get()) dataSlots[i].set(String(r.content ?? ""));
     });
     let replaced = 0;
+    if (ctx.textModel) {
+      try {
+        replaced += (await ctx.textModel(slots.map((s) => s.get()), state)).added;
+      } catch (e) {
+        throw makeError(503, (e as Error).message, "api_error", "text_model_unavailable");
+      }
+    }
     for (const s of slots) {
       const text = s.get();
       if (!text.trim()) continue;
