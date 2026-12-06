@@ -16,6 +16,17 @@ if [ -z "${CLOAK_VAULT_PASSPHRASE:-}" ]; then
   export CLOAK_VAULT_PASSPHRASE
 fi
 [ -f dist/server.js ] || npm run build
+# Local models set up by .devcontainer/models.sh: serve them and point Cloak at them (secrets still win)
+if [ -f data/models.env ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in '' | \#*) continue ;; esac
+    [ -n "${!k:-}" ] || export "$k=$v"
+  done <data/models.env
+  if command -v ollama >/dev/null 2>&1 && ! curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then
+    nohup ollama serve >/tmp/ollama.log 2>&1 &
+  fi
+  echo "Cloak: local models from data/models.env (${CLOAK_TEXT_MODEL:-?}, embeddings ${LMSTUDIO_EMBED_MODEL:-?})"
+fi
 if [ -n "${CODESPACE_NAME:-}" ]; then
   echo "Cloak: open https://${CODESPACE_NAME}-${PORT:-8787}.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev} (private: only you, signed in to GitHub)"
 fi

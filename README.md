@@ -323,9 +323,11 @@ Limits:
   the Oracle bundle below.
 - **Hours count against your plan's monthly Codespaces quota.** A 2-core machine uses two core-hours
   per hour.
-- **Codespaces machines have no GPU.** Local models (Ollama, llama.cpp) run on CPU, so choose a
-  4-core or larger machine and a small model (for example `llama3.2:3b`). Better, point the gateway
-  and the decision model at a provider or at a model server on your own network.
+- **Codespaces machines have no GPU.** Local models run on CPU, so choose a 4-core or larger
+  machine and a small model. `bash .devcontainer/models.sh` installs Ollama, pulls `qwen2.5:1.5b`
+  and `nomic-embed-text` (about 1.3 GB) and writes `data/models.env`; after a restart of the
+  `cloak` terminal, the workbench (LM Studio provider), V2 embeddings, the injection guard, the text
+  model and the column classifier use them. For speed, point the gateway at a provider instead.
 
 ## Oracle Cloud Free Tier: hosted, metered test service
 
