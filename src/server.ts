@@ -69,6 +69,17 @@ export function codespacesHost(env = process.env): string | undefined {
   return `${name}-${Number(env.PORT || 8787)}.${domain}`.toLowerCase();
 }
 
+/**
+ * The address apps and connectors should use: CLOAK_PUBLIC_URL, else the Codespaces forwarded address
+ * (its proxy sends Host: localhost, so the request can't tell us), else undefined (use the request's Host).
+ */
+export function publicUrl(env = process.env): string | undefined {
+  const set = env.CLOAK_PUBLIC_URL?.trim();
+  if (set) return set.replace(/\/+$/, "");
+  const cs = codespacesHost(env);
+  return cs ? `https://${cs}` : undefined;
+}
+
 export function createApp(opts?: {
   persistPath?: string;
   persistPassphrase?: string;
@@ -315,6 +326,7 @@ export function createApp(opts?: {
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
+    publicUrl: publicUrl(),
     filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
   });
 
@@ -332,6 +344,7 @@ export function createApp(opts?: {
           classifier: columnClassifier,
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
+          publicUrl: publicUrl(),
           workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
         });
 
@@ -475,7 +488,7 @@ export function createApp(opts?: {
     const me = userOf(res);
     const host = req.headers.host ?? "localhost:8787";
     res.json({
-      baseUrl: `${req.protocol}://${host}/v1`,
+      baseUrl: `${publicUrl() ?? `${req.protocol}://${host}`}/v1`,
       persisted: gatewayStore.persisted,
       connections: gatewayStore.listConnections(me),
       keys: gatewayStore.listKeys(me)

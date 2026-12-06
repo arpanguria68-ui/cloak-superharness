@@ -2544,7 +2544,11 @@ test("51. cloak-chat harness: typed names (rules + decision model) and file valu
 });
 
 test("52. GitHub Codespaces: only this codespace's forwarded address is allowed, behind one trusted proxy", async () => {
-  const { codespacesHost } = await import("../src/server.js");
+  const { codespacesHost, publicUrl } = await import("../src/server.js");
+  const cs = { CODESPACE_NAME: "fuzzy-space-abc123", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" };
+  assert.equal(publicUrl(cs), "https://fuzzy-space-abc123-8787.app.github.dev");
+  assert.equal(publicUrl({ ...cs, CLOAK_PUBLIC_URL: "https://cloak.example.org/" }), "https://cloak.example.org"); // explicit setting wins
+  assert.equal(publicUrl({}), undefined);
   assert.equal(codespacesHost({ CODESPACE_NAME: "fuzzy-space-abc123", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), "fuzzy-space-abc123-8787.app.github.dev");
   assert.equal(codespacesHost({ CODESPACE_NAME: "x", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev", PORT: "9000" }), "x-9000.app.github.dev");
   assert.equal(codespacesHost({}), undefined);
@@ -2563,6 +2567,19 @@ test("52. GitHub Codespaces: only this codespace's forwarded address is allowed,
       assert.notEqual(await get("fuzzy-space-abc123-8787.app.github.dev"), 403);
       assert.equal(await get("other-space-8787.app.github.dev"), 403); // another codespace's address
       assert.equal(await get("evil.example.com"), 403);
+      // the forwarding proxy sends Host: localhost:8787, yet apps and connectors must be shown the codespace address
+      const json = (p: string) =>
+        new Promise<Record<string, unknown>>((resolve, reject) =>
+          http.get({ port, path: p, headers: { host: "localhost:8787" } }, (r) => {
+            let b = "";
+            r.on("data", (c) => (b += c));
+            r.on("end", () => { try { resolve(JSON.parse(b)); } catch (e) { reject(e); } });
+          })
+        );
+      const want = "https://fuzzy-space-abc123-8787.app.github.dev";
+      assert.equal((await json("/api/gateway")).baseUrl, `${want}/v1`);
+      assert.equal((await json("/.well-known/oauth-authorization-server")).issuer, want);
+      assert.equal((await json("/.well-known/oauth-protected-resource")).resource, `${want}/mcp`);
     } finally {
       server.close();
     }

@@ -298,6 +298,8 @@ main**. When the codespace opens:
 - The port is **private**: only you, signed in to GitHub, can reach it.
 - Cloak allows its own forwarded address (`<codespace>-8787.app.github.dev`) and no other, and
   trusts the Codespaces HTTPS proxy, so login cookies are `Secure`.
+- The Gateway page, the connector URLs and OAuth sign-in use that forwarded address (the proxy
+  hides it from the request). Set `CLOAK_PUBLIC_URL` to use another one.
 - Data stays in `data/` inside the codespace (git-ignored). The vault passphrase comes from the
   `CLOAK_VAULT_PASSPHRASE` Codespaces secret. Without it, a random one is made once and kept next
   to the vault.

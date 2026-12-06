@@ -35,6 +35,8 @@ export interface McpHttpDeps {
   /** value-free audit log (JSON lines) */
   auditFile?: string;
   version: string;
+  /** public address for the sign-in hint (default CLOAK_PUBLIC_URL, else the request's Host) */
+  publicUrl?: string;
   /** bytes per owner workspace (default 500 MB) */
   workspaceQuota?: number;
   /** idle MCP sessions are closed after this many ms (default 30 min) */
@@ -97,7 +99,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     // 401 tells OAuth-capable clients (Claude.ai, ChatGPT, ...) where to sign in
     if (err.status === 401 && res.req) {
       const req = res.req as Request;
-      const o = (process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+      const o = (deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
       res.setHeader("WWW-Authenticate", `Bearer realm="cloak", resource_metadata="${o}/.well-known/oauth-protected-resource"`);
     }
     return res.status(err.status).json({ jsonrpc: "2.0", error: { code: err.code, message: err.message }, id });
