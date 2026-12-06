@@ -58,6 +58,28 @@ function parseList(raw: string | string[] | undefined): string[] {
   return items.map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * The forwarded address of this server when it runs in GitHub Codespaces
+ * (<codespace>-<port>.app.github.dev), from the variables Codespaces sets; undefined elsewhere.
+ */
+export function codespacesHost(env = process.env): string | undefined {
+  const name = env.CODESPACE_NAME?.trim();
+  const domain = env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN?.trim();
+  if (!name || !domain || !/^[a-z0-9-]+$/i.test(name) || !/^[a-z0-9.-]+$/i.test(domain)) return undefined;
+  return `${name}-${Number(env.PORT || 8787)}.${domain}`.toLowerCase();
+}
+
+/**
+ * The address apps and connectors should use: CLOAK_PUBLIC_URL, else the Codespaces forwarded address
+ * (its proxy sends Host: localhost, so the request can't tell us), else undefined (use the request's Host).
+ */
+export function publicUrl(env = process.env): string | undefined {
+  const set = env.CLOAK_PUBLIC_URL?.trim();
+  if (set) return set.replace(/\/+$/, "");
+  const cs = codespacesHost(env);
+  return cs ? `https://${cs}` : undefined;
+}
+
 export function createApp(opts?: {
   persistPath?: string;
   persistPassphrase?: string;
@@ -91,6 +113,8 @@ export function createApp(opts?: {
   if (process.env.CLOAK_TRUST_PROXY) {
     const hops = Number(process.env.CLOAK_TRUST_PROXY);
     app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.CLOAK_TRUST_PROXY);
+  } else if (codespacesHost()) {
+    app.set("trust proxy", 1); // GitHub Codespaces port forwarding: one HTTPS proxy in front
   }
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
@@ -251,7 +275,9 @@ export function createApp(opts?: {
     "localhost",
     "127.0.0.1",
     "[::1]",
-    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase())
+    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase()),
+    // In GitHub Codespaces: this codespace's own forwarded address, and only that one
+    ...(codespacesHost() ? [codespacesHost()!] : [])
   ]);
   const allowedOrigins = parseList(opts?.allowedOrigins ?? process.env.CLOAK_ALLOWED_ORIGINS);
 
@@ -300,6 +326,7 @@ export function createApp(opts?: {
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
+    publicUrl: publicUrl(),
     filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
   });
 
@@ -317,6 +344,7 @@ export function createApp(opts?: {
           classifier: columnClassifier,
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
+          publicUrl: publicUrl(),
           workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
         });
 
@@ -460,7 +488,7 @@ export function createApp(opts?: {
     const me = userOf(res);
     const host = req.headers.host ?? "localhost:8787";
     res.json({
-      baseUrl: `${req.protocol}://${host}/v1`,
+      baseUrl: `${publicUrl() ?? `${req.protocol}://${host}`}/v1`,
       persisted: gatewayStore.persisted,
       connections: gatewayStore.listConnections(me),
       keys: gatewayStore.listKeys(me)
