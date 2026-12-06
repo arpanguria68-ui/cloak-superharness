@@ -295,6 +295,8 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   const rules = opts.rules ?? DEFAULT_RULES;
   const dataRules = rules.filter((r) => r.enabled && r.scopes.includes("data"));
   const roots = (opts.roots ?? []).map((r) => fs.realpathSync(path.resolve(r)));
+  // as given and as resolved (a root reached through a link or junction is accepted both ways)
+  const anyRoots = [...roots, ...(opts.roots ?? []).map((r) => path.resolve(r))];
   const engine = new CloakEngine(state);
   const stats = { files: 0, reveals: 0, proxiedCalls: 0, argsRestored: 0, guardFindings: 0, denied: 0 };
   /** distinct values protected per identifier type, summed over calls (for compliance_report) */
@@ -326,6 +328,9 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   function resolveExisting(p: string): string {
     if (roots.length === 0) throw new ToolError("No folders are shared with Cloak. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
+    // Refuse paths outside the shared folders before touching the disk, so the answer never says
+    // whether a file outside them exists
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloak.");
     let real: string;
     try {
       real = fs.realpathSync(abs);
@@ -339,6 +344,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   function resolveTarget(p: string): string {
     if (roots.length === 0) throw new ToolError("No folders are shared with Cloak. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloak.");
     let dir: string;
     try {
       dir = fs.realpathSync(path.dirname(abs));

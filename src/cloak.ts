@@ -83,6 +83,14 @@ export class CloakEngine {
     const stateCol = columns.find((c) => c.concept === "State")?.name;
     const companyCol = columns.find((c) => c.concept === "CompanyName")?.name;
 
+    // A fake for row 1 must not be the real value of row 7 (or of any other cloaked cell)
+    const hidden = columns.filter((c) => c.handling !== "passthrough").map((c) => c.name);
+    this.state.vault.reserveReals(
+      (function* () {
+        for (const row of table.rows) for (const h of hidden) if (typeof row[h] === "string") yield row[h] as string;
+      })()
+    );
+
     this.state.vault.beginBatch();
     try {
       for await (const chunk of streamArrowChunks(table.headers, table.rows, effectiveChunkSize)) {

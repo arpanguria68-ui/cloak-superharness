@@ -1,0 +1,13 @@
+CustomerId,Full Name,Email,Phone,PAN,Aadhaar,City,Segment,Balance,KYCStatus,RiskRating
+C-3001,Aarav Sharma,aarav.sharma@sunmail.in,+919649052196,ABQPA1000F,2100 1000 2000,Mumbai,Gold,487546,Verified,Low
+C-3002,Diya Iyer,diya.iyer@acmecorp.in,+918859795853,BHXPC1731H,3137 1113 2271,Pune,Platinum,633374,Pending,High
+C-3003,Kabir Mehta,kabir.mehta@quickpost.in,+919785898990,CNSPE2462J,4174 1226 2542,Bengaluru,Silver,617268,Verified,Medium
+C-3004,Ishita Nair,ishita.nair@sunmail.in,+919785925534,DFZPG3193K,5211 1339 2813,Chennai,Gold,85273,Pending,Low
+C-3005,Rohan Reddy,rohan.reddy@quickpost.in,+919688843481,ELUPI3924L,6248 1452 3084,Hyderabad,Platinum,539942,Verified,High
+C-3006,Meera Kulkarni,meera.kulkarni@acmecorp.in,+919718359617,FCBPK4655M,7285 1565 3355,Kolkata,Silver,91277,Pending,Medium
+C-3007,Vikram Banerjee,vikram.banerjee@sunmail.in,+919695628843,GJWPM5386N,8322 1678 3626,Delhi,Gold,62880,Verified,Low
+C-3008,Ananya Chopra,ananya.chopra@quickpost.in,+919852754310,HPRPO6117P,9359 1791 3897,Kochi,Platinum,394473,Pending,High
+C-3009,Arjun Gupta,arjun.gupta@acmecorp.in,+919720129285,JGYPQ6848Q,2396 1904 4168,Mumbai,Silver,873376,Verified,Medium
+C-3010,Sneha Pillai,sneha.pillai@acmecorp.in,+918865203226,KMTPS7579R,3433 2017 4439,Pune,Gold,727128,Pending,Low
+C-3011,Karan Desai,karan.desai@acmecorp.in,+919654594298,LDAPU8310S,4470 2130 4710,Bengaluru,Platinum,216766,Verified,High
+C-3012,Pooja Joshi,pooja.joshi@quickpost.in,+919734981019,MKVPW9041T,5507 2243 4981,Chennai,Silver,246558,Pending,Medium

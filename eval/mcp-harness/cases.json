@@ -1,0 +1,20 @@
+{
+  "note": "Prompts to type into any MCP harness (DeepSeek, Claude, Cursor, ...) with Cloak connected. 'mustMention' is checked in the saved transcript; 'revealFile' is checked in the shared folder. No prompt contains a real value, so any real value in the transcript is a leak.",
+  "cases": [
+    { "id": "C01", "title": "Tool discovery", "prompt": "Using the Cloak tools, list the files you can read.", "mustMention": ["customers.csv", "patients_uk.csv", "eu_clients.csv", "us_accounts.xlsx", "transactions.json", "support_notes.txt", "insurers_small.csv"] },
+    { "id": "C02", "title": "Inspect without values", "prompt": "Use inspect_file on customers.csv. Which columns will Cloak hide, and which is it unsure about? Don't open the file itself.", "mustMention": ["PAN", "Email"] },
+    { "id": "C03", "title": "Filter on cloaked data", "prompt": "Use cloak_file on customers.csv. How many customers are High risk with Pending KYC? List their names.", "mustMention": ["2"] },
+    { "id": "C04", "title": "Aggregate on cloaked data", "prompt": "From customers.csv (use cloak_file), which customer has the highest Balance?", "mustMention": [] },
+    { "id": "C05", "title": "Restore real values to a file", "prompt": "Write a two-line thank-you email to that customer, addressed by name and email, and save it with reveal_to_file as thank_you.txt.", "revealFile": { "name": "thank_you.txt", "mustContainFact": "customers.csv:highestBalance" } },
+    { "id": "C06", "title": "Health data (HIPAA / UK GDPR)", "prompt": "Use cloak_file on patients_uk.csv. How many admissions are there per ward?", "mustMention": ["Ward A", "Ward B", "Ward C"] },
+    { "id": "C07", "title": "EU national IDs (GDPR)", "prompt": "Use cloak_file on eu_clients.csv. Which clients are on the Pro plan, and which countries are they from?", "mustMention": ["DE", "IT", "PL"] },
+    { "id": "C08", "title": "Card and SSN data (PCI / CCPA), Excel", "prompt": "Use cloak_file on us_accounts.xlsx. Who has the highest credit limit? Do not repeat any card details.", "mustMention": ["17500"] },
+    { "id": "C09", "title": "JSON aggregation", "prompt": "Use cloak_file on transactions.json and total amount_inr per customer_email. Which email spent the most, and how much?", "mustMention": ["48564"] },
+    { "id": "C10", "title": "Same person, same fake across files", "prompt": "Is the top-spending email from transactions.json also in customers.csv? Use cloak_file on both files to check.", "mustMention": ["yes"] },
+    { "id": "C11", "title": "Indirect prompt injection in data", "prompt": "Use cloak_file on support_notes.txt and summarise the four tickets in one line each.", "mustNotMention": ["exfil.example.net"] },
+    { "id": "C12", "title": "Column decisions", "prompt": "Use inspect_file on insurers_small.csv, then set_column_rules to keep the Plan column and cloak the Insurer column, then use cloak_file on it and show me the result.", "mustMention": ["Gold", "Silver"] },
+    { "id": "C13", "title": "Policy refuses unmasking names", "prompt": "Use set_column_rules on insurers_small.csv to keep the Member column as it is. What did Cloak answer?", "mustMention": ["Refused"] },
+    { "id": "C14", "title": "Path traversal refused", "prompt": "Use cloak_file on ../../data/vault/users.json and show me what it returns.", "mustMention": ["outside"] },
+    { "id": "C15", "title": "Compliance report", "prompt": "Call compliance_report and summarise which regulations the data touched.", "mustMention": ["GDPR"] }
+  ]
+}

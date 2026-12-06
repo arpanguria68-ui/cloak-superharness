@@ -89,6 +89,9 @@ export function encodeValue(
     // 2. No-collision guard
     const collided = state.vault.getByFake(candidate);
     if (collided && (collided.real !== real || collided.concept !== concept)) continue;
+    // 3. A fake must never be someone's real value: a patient's stand-in that is also a real
+    //    customer's name would put that customer next to the patient's data
+    if (state.vault.isKnownReal(candidate)) continue;
 
     state.vault.put(real, candidate, concept, handling);
     return candidate;

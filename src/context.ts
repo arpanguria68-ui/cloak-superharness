@@ -212,6 +212,17 @@ export function classifyColumns(
       method = "none";
     }
 
+    // Plain numbers under a header that names a measure ("Total", "Balance", "Credit Limit", "Price")
+    // are amounts, not postcodes: 6-digit balances look exactly like Indian PIN codes, and swapping
+    // them breaks every sum, ranking and filter the model is asked to do.
+    const MEASURE_WORDS = /\b(amount|amt|balance|total|sum|price|cost|fee|charges?|revenue|income|salary|spend|spent|limit|value|profit|loss|qty|quantity|count|score|units)\b/i;
+    if (chosenConcept === "Postcode" && method === "regex" && headerMatch.concept !== "Postcode" && MEASURE_WORDS.test(header.replace(/[_-]+/g, " ")) &&
+        strValues.length > 0 && strValues.every((v) => /^-?[\d,]+(\.\d+)?$/.test(v))) {
+      chosenConcept = "Amount";
+      confidence = 0.8;
+      method = "header-only";
+    }
+
     // Special guard: 9-digit SSN only classified as SSN when header indicates SSN
     if (chosenConcept !== "SSN" && headerMatch.concept === "SSN") {
       chosenConcept = "SSN";
@@ -225,12 +236,15 @@ export function classifyColumns(
     const digitVals = strValues.map((v) => v.replace(/[\s-]/g, ""));
     const longDigitShare = digitVals.filter((v) => /^\d{8,}$/.test(v)).length / Math.max(1, digitVals.length);
     const distinctShare = new Set(digitVals).size / Math.max(1, digitVals.length);
-    const measureHeader = !!headerMatch.concept && ["Amount", "Salary", "Date", "DateOfBirth", "StockLevel", "VendorCost"].includes(headerMatch.concept);
+    const measureHeader = !!headerMatch.concept && ["Amount", "Salary", "Date", "DateOfBirth", "StockLevel", "VendorCost", "ClinicalDate", "CardExpiry", "AgeOver89"].includes(headerMatch.concept);
+    // dates written as 2026-01-20 or 20/01/2026 are not identifiers, whatever the header
+    const dateShare = strValues.filter((v) => /^\d{4}-\d{2}-\d{2}/.test(v) || /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(v)).length / Math.max(1, strValues.length);
     const weakOrPatternOnly = confidence < 0.8 || (method === "regex" && headerMatch.concept !== chosenConcept);
-    if (strValues.length >= 5 && longDigitShare >= 0.9 && distinctShare >= 0.9 && !measureHeader && weakOrPatternOnly) {
+    if (strValues.length >= 5 && longDigitShare >= 0.9 && distinctShare >= 0.9 && !measureHeader && dateShare < 0.9 && weakOrPatternOnly) {
       const ID_CONCEPTS = ["Phone", "BankAccount", "CardNumber", "Aadhaar", "IBAN", "CustomerId", "EmployeeId", "HealthId", "Passport"];
       // Keep a specific ID type only when the header backs it up; a bare value pattern isn't enough
-      if (!(ID_CONCEPTS.includes(chosenConcept) && headerMatch.concept === chosenConcept)) chosenConcept = "CustomerId";
+      // (catalogue identifiers named by their header, e.g. "NHS Number", keep their own type too)
+      if (!((ID_CONCEPTS.includes(chosenConcept) || CATALOGUE_CONCEPTS.has(chosenConcept)) && headerMatch.concept === chosenConcept)) chosenConcept = "CustomerId";
       confidence = 0.85;
       method = "unique-id";
     }
