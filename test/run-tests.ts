@@ -2249,3 +2249,33 @@ test("45. Vault poisoning: one-word 'name' verdicts are refused, and an admin ca
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("46. Measure columns are amounts, not postcodes: 6-digit balances and totals stay readable for sums and ranking", async () => {
+  const { classifyColumns } = await import("../src/context.js");
+  const vals = ["873376", "412905", "155320", "640118", "298774", "507661", "731002", "120458"];
+  const rows = vals.map((v, i) => ({ Balance: v, "Txn Total": vals[(i + 3) % vals.length], Credit_Limit: vals[(i + 5) % vals.length], PIN: vals[(i + 1) % vals.length] }));
+  const cols = Object.fromEntries(classifyColumns(["Balance", "Txn Total", "Credit_Limit", "PIN"], rows).map((c) => [c.name, c]));
+  for (const h of ["Balance", "Txn Total", "Credit_Limit"]) {
+    assert.equal(cols[h].concept, "Amount", `${h} typed as ${cols[h].concept}`);
+    assert.equal(cols[h].handling, "passthrough");
+  }
+  // the same values under a header that does not name a measure are still treated as possible PIN codes
+  assert.notEqual(cols.PIN.concept, "Amount");
+});
+
+test("47. A fake is never someone's real value: not one already in the vault, not one later in the same table", async () => {
+  // what fake would "Priya Sharma" get?
+  const probe = new CloakState({ salt: "collide-salt" });
+  const first = String(encodeValue("Priya Sharma", "PersonName", probe));
+  // now make that fake a real customer, seen first: Priya's fake must be something else
+  const state = new CloakState({ salt: "collide-salt" });
+  encodeValue(first, "PersonName", state);
+  const second = String(encodeValue("Priya Sharma", "PersonName", state));
+  assert.notEqual(second, first);
+  // same inside one table: the real name in a later row is reserved before row 1 gets its fake
+  const t = new CloakState({ salt: "collide-salt" });
+  const engine = new CloakEngine(t);
+  const res = await engine.cloakTable({ headers: ["Full Name", "Email"], rows: [{ "Full Name": "Priya Sharma", Email: "p.sharma@example.com" }, { "Full Name": first, Email: "x.y@example.com" }] });
+  const out = res.cloakedRows.map((r: Record<string, unknown>) => r["Full Name"]);
+  assert.ok(!out.includes(first), `fake ${first} reused although it is a real name in the table`);
+});

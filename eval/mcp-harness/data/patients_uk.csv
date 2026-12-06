@@ -1,0 +1,9 @@
+Patient,NHS Number,NINO,DOB,Postcode,Admission Date,Ward,Diagnosis,GP
+Oliver Ashworth,400 100 0008,AB386038D,1950-01-10,SW1A 1AA,2026-01-20,Ward A,Asthma,Dr. Ingrid Yilmaz
+Amelia Pemberton,437 107 9199,CE850657C,1954-02-11,M1 1AE,2026-02-21,Ward B,Migraine,Dr. Rafael Eriksen
+Harry Fairbairn,474 115 8381,GH174651C,1958-03-12,LS1 4AP,2026-03-22,Ward C,Type 2 diabetes,Dr. Helen Okafor
+Isla Hartley,511 123 7577,JK419063B,1962-04-13,B33 8TH,2026-04-23,Ward A,Hypertension,Dr. Ingrid Yilmaz
+George Whitmore,548 131 6765,LM984746C,1966-05-14,CR2 6XH,2026-05-24,Ward B,Asthma,Dr. Rafael Eriksen
+Poppy Blakemore,585 139 5958,NP546122B,1970-06-15,EH1 1YZ,2026-06-25,Ward C,Migraine,Dr. Helen Okafor
+Alfie Carrington,622 147 5147,RS685952C,1974-07-16,BS1 5TR,2026-07-26,Ward A,Type 2 diabetes,Dr. Ingrid Yilmaz
+Freya Lockwood,659 155 4335,WX359791D,1978-08-17,NE1 7RU,2026-08-27,Ward B,Hypertension,Dr. Rafael Eriksen

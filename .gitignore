@@ -33,3 +33,6 @@ eval/results/
 # Temporary test scripts
 .run-check.mjs
 .prodcheck.mjs
+eval/mcp-harness/runs/
+# Synthetic dataset of the MCP test kit (made-up values, safe to commit)
+!eval/mcp-harness/data/

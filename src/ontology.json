@@ -173,7 +173,15 @@
         "fee",
         "charges",
         "total amount",
-        "value inr"
+        "value inr",
+        "balance",
+        "account balance",
+        "current balance",
+        "closing balance",
+        "opening balance",
+        "available balance",
+        "outstanding balance",
+        "ledger balance"
       ]
     },
     "PAN": {

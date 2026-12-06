@@ -58,6 +58,8 @@ export class Vault {
   public salt: string;
   public epoch: string;
   private realToRecord = new Map<string, VaultRecord>();
+  /** Every real value in the vault, any type (lower-cased): a fake must never be one of them */
+  private realValues = new Set<string>();
   private fakeToRecord = new Map<string, VaultRecord>();
   private normalizedFakeIndex = new Map<string, VaultRecord[]>();
   private compactFakeIndex = new Map<string, VaultRecord[]>();
@@ -122,6 +124,19 @@ export class Vault {
 
   getByReal(concept: string, real: string): VaultRecord | undefined {
     return this.realToRecord.get(this.realKey(concept, real));
+  }
+
+  /** Mark values about to be cloaked as real, so no fake chosen earlier in the same table can equal them */
+  reserveReals(values: Iterable<string>): void {
+    for (const v of values) {
+      const k = v.trim().toLowerCase();
+      if (k.length >= 3) this.realValues.add(k);
+    }
+  }
+
+  /** True when this text is a real value already in the vault (of any type) */
+  isKnownReal(value: string): boolean {
+    return this.realValues.has(value.trim().toLowerCase());
   }
 
   hasFake(fake: string): boolean {
@@ -244,6 +259,7 @@ export class Vault {
 
     const record: VaultRecord = { real, fake, concept, handling };
     this.realToRecord.set(rKey, record);
+    this.realValues.add(real.trim().toLowerCase());
     this.fakeToRecord.set(fake, record);
 
     const norm = normalizeTokenForLookup(fake);
@@ -323,6 +339,7 @@ export class Vault {
 
   clear(): void {
     this.realToRecord.clear();
+    this.realValues.clear();
     this.fakeToRecord.clear();
     this.normalizedFakeIndex.clear();
     this.compactFakeIndex.clear();
@@ -446,6 +463,7 @@ export class Vault {
     this.salt = parsed.salt;
     this.epoch = parsed.epoch;
     this.realToRecord.clear();
+    this.realValues.clear();
     this.fakeToRecord.clear();
     this.normalizedFakeIndex.clear();
     this.compactFakeIndex.clear();
@@ -459,6 +477,7 @@ export class Vault {
     for (const r of parsed.records) {
       const rKey = this.realKey(r.concept, r.real);
       this.realToRecord.set(rKey, r);
+      this.realValues.add(r.real.trim().toLowerCase());
       this.fakeToRecord.set(r.fake, r);
       const norm = normalizeTokenForLookup(r.fake);
       const normArr = this.normalizedFakeIndex.get(norm) ?? [];
