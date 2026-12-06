@@ -288,6 +288,43 @@ Local, on this machine only (port 8787 on loopback):
 docker compose up --build -d
 ```
 
+## GitHub Codespaces: try it in the browser
+
+The repository has a dev container. On GitHub, choose **Code > Codespaces > Create codespace on
+main**. When the codespace opens:
+
+- Dependencies are installed and the project is built.
+- Cloak starts in a terminal (`.devcontainer/start.sh`) and port 8787 opens in your browser.
+- The port is **private**: only you, signed in to GitHub, can reach it.
+- Cloak allows its own forwarded address (`<codespace>-8787.app.github.dev`) and no other, and
+  trusts the Codespaces HTTPS proxy, so login cookies are `Secure`.
+- Data stays in `data/` inside the codespace (git-ignored). The vault passphrase comes from the
+  `CLOAK_VAULT_PASSPHRASE` Codespaces secret. Without it, a random one is made once and kept next
+  to the vault.
+
+Optional Codespaces secrets (GitHub > Settings > Codespaces > Secrets): `CLOAK_ADMIN_USER`,
+`CLOAK_ADMIN_PASSWORD`, `CLOAK_VAULT_PASSPHRASE`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_API_KEY`.
+
+Ways to use it:
+
+| From | How |
+|---|---|
+| Your browser | The forwarded URL. GitHub sign-in protects it. |
+| Apps on your PC (gateway, Claude Code) | `gh codespace ports forward 8787:8787`, then use `http://localhost:8787/v1` with a `ck_` key |
+| MCP over stdio | Run `node dist/mcp-cli.js` or `node dist/chat-cli.js` in the codespace terminal |
+| Claude.ai or ChatGPT connectors | These need a **public** port, so the server is reachable from the internet and only Cloak's own login, OAuth and keys protect it. Use it for short tests only. |
+
+Limits:
+
+- **Codespaces is for development, not hosting.** A codespace stops after a period of inactivity
+  (30 minutes by default) and is deleted after a period unused. For a service that stays up, use
+  the Oracle bundle below.
+- **Hours count against your plan's monthly Codespaces quota.** A 2-core machine uses two core-hours
+  per hour.
+- **Codespaces machines have no GPU.** Local models (Ollama, llama.cpp) run on CPU, so choose a
+  4-core or larger machine and a small model (for example `llama3.2:3b`). Better, point the gateway
+  and the decision model at a provider or at a model server on your own network.
+
 ## Oracle Cloud Free Tier: hosted, metered test service
 
 [deploy/oracle](deploy/oracle) runs everything on one **Always Free Ampere A1** VM (ARM64, 4 OCPU, 24 GB RAM):

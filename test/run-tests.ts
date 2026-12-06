@@ -2542,3 +2542,32 @@ test("51. cloak-chat harness: typed names (rules + decision model) and file valu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("52. GitHub Codespaces: only this codespace's forwarded address is allowed, behind one trusted proxy", async () => {
+  const { codespacesHost } = await import("../src/server.js");
+  assert.equal(codespacesHost({ CODESPACE_NAME: "fuzzy-space-abc123", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), "fuzzy-space-abc123-8787.app.github.dev");
+  assert.equal(codespacesHost({ CODESPACE_NAME: "x", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev", PORT: "9000" }), "x-9000.app.github.dev");
+  assert.equal(codespacesHost({}), undefined);
+  assert.equal(codespacesHost({ CODESPACE_NAME: "bad name/..", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), undefined);
+
+  const saved = { n: process.env.CODESPACE_NAME, d: process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN };
+  process.env.CODESPACE_NAME = "fuzzy-space-abc123";
+  process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN = "app.github.dev";
+  try {
+    const { app } = createApp({ auth: "off", gatewayPath: null, guardrailsPath: null, usersPath: null });
+    assert.equal(app.get("trust proxy"), 1);
+    const server = app.listen(0);
+    const port = (server.address() as { port: number }).port;
+    const get = (host: string) => new Promise<number>((resolve) => http.get({ port, path: "/api/health", headers: { host } }, (r) => { r.resume(); resolve(r.statusCode ?? 0); }));
+    try {
+      assert.notEqual(await get("fuzzy-space-abc123-8787.app.github.dev"), 403);
+      assert.equal(await get("other-space-8787.app.github.dev"), 403); // another codespace's address
+      assert.equal(await get("evil.example.com"), 403);
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (saved.n === undefined) delete process.env.CODESPACE_NAME; else process.env.CODESPACE_NAME = saved.n;
+    if (saved.d === undefined) delete process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN; else process.env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN = saved.d;
+  }
+});

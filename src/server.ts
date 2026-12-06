@@ -58,6 +58,17 @@ function parseList(raw: string | string[] | undefined): string[] {
   return items.map((s) => s.trim()).filter(Boolean);
 }
 
+/**
+ * The forwarded address of this server when it runs in GitHub Codespaces
+ * (<codespace>-<port>.app.github.dev), from the variables Codespaces sets; undefined elsewhere.
+ */
+export function codespacesHost(env = process.env): string | undefined {
+  const name = env.CODESPACE_NAME?.trim();
+  const domain = env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN?.trim();
+  if (!name || !domain || !/^[a-z0-9-]+$/i.test(name) || !/^[a-z0-9.-]+$/i.test(domain)) return undefined;
+  return `${name}-${Number(env.PORT || 8787)}.${domain}`.toLowerCase();
+}
+
 export function createApp(opts?: {
   persistPath?: string;
   persistPassphrase?: string;
@@ -91,6 +102,8 @@ export function createApp(opts?: {
   if (process.env.CLOAK_TRUST_PROXY) {
     const hops = Number(process.env.CLOAK_TRUST_PROXY);
     app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.CLOAK_TRUST_PROXY);
+  } else if (codespacesHost()) {
+    app.set("trust proxy", 1); // GitHub Codespaces port forwarding: one HTTPS proxy in front
   }
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
@@ -251,7 +264,9 @@ export function createApp(opts?: {
     "localhost",
     "127.0.0.1",
     "[::1]",
-    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase())
+    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase()),
+    // In GitHub Codespaces: this codespace's own forwarded address, and only that one
+    ...(codespacesHost() ? [codespacesHost()!] : [])
   ]);
   const allowedOrigins = parseList(opts?.allowedOrigins ?? process.env.CLOAK_ALLOWED_ORIGINS);
 

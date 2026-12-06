@@ -1,0 +1,27 @@
+// GitHub Codespaces / VS Code Dev Containers for Cloak.
+// Opens with dependencies installed and the build done; the server starts in a terminal on attach.
+// The forwarded port is private (only you, signed in to GitHub). See README, "GitHub Codespaces".
+{
+  "name": "Cloak Superharness",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "hostRequirements": { "cpus": 2, "memory": "8gb", "storage": "32gb" },
+  "postCreateCommand": "npm ci && npm run build",
+  "postAttachCommand": { "cloak": "bash .devcontainer/start.sh" },
+  "forwardPorts": [8787],
+  "portsAttributes": {
+    "8787": { "label": "Cloak", "onAutoForward": "openBrowser" }
+  },
+  // Codespaces secrets you may set (github.com > Settings > Codespaces > Secrets); all optional
+  "secrets": {
+    "CLOAK_ADMIN_USER": { "description": "First admin account, created on first start (otherwise the page asks)" },
+    "CLOAK_ADMIN_PASSWORD": { "description": "Password for CLOAK_ADMIN_USER" },
+    "CLOAK_VAULT_PASSPHRASE": { "description": "Encrypts the vault at rest (at least 16 characters)" },
+    "OPENAI_API_KEY": { "description": "Provider key for the gateway's default connection" },
+    "OPENAI_BASE_URL": { "description": "Provider endpoint, e.g. https://api.deepseek.com/v1" },
+    "LLM_API_KEY": { "description": "Provider key for cloak-chat and eval/mcp-harness/run-agent.mjs" }
+  },
+  "customizations": {
+    "codespaces": { "openFiles": ["README.md"] },
+    "vscode": { "extensions": ["dbaeumer.vscode-eslint"] }
+  }
+}
