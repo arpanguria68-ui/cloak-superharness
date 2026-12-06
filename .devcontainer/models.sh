@@ -18,6 +18,11 @@ EMBED_MODEL="${CLOAK_LOCAL_EMBED_MODEL:-nomic-embed-text}"
 OLLAMA="http://127.0.0.1:11434"
 
 if ! command -v ollama >/dev/null 2>&1; then
+  # The Ollama installer unpacks a .tar.zst archive; the devcontainer image has no zstd
+  if ! command -v zstd >/dev/null 2>&1; then
+    echo "Installing zstd (needed by the Ollama installer) ..."
+    sudo apt-get update -qq && sudo apt-get install -y -qq zstd
+  fi
   echo "Installing Ollama from https://ollama.com/install.sh ..."
   curl -fsSL https://ollama.com/install.sh | sh
 fi
