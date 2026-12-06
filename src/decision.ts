@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * "Semantic if" decisions from a local model, after the SemIf / OpenJev browser experiment: give the
+ * model a state, a question and a fixed list of options, and get a probability for each option.
+ *
+ * Two methods, same as SemIf:
+ *  - "logprobs": one forward pass. Ask for a single option letter and read the probabilities of the
+ *    letters A, B, C... from the first token's top_logprobs, normalised over the supplied options
+ *    only. Needs a server that returns logprobs (llama.cpp llama-server, vLLM, OpenAI).
+ *  - "json": the model writes the distribution as JSON, token by token. Works with any chat server
+ *    (LM Studio, Ollama), slower, and its numbers are the model's estimate, not its probabilities.
+ * "auto" tries logprobs once and falls back to json for good if the server returns none.
+ *
+ * Cloak uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
+ * one call per candidate, one pass each, a label and a confidence together.
+ */
+import type { TextDetector, TextSpan } from "./text-model.js";
+
+export type DecisionMethod = "logprobs" | "json";
+export interface DecisionBackend {
+  baseUrl: string;
+  model?: string;
+  apiKey?: string;
+  method?: DecisionMethod | "auto";
+  timeoutMs?: number;
+}
+export interface Decision {
+  /** probability per option, in the order given, summing to 1 */
+  probs: number[];
+  /** index of the most likely option */
+  choice: number;
+  method: DecisionMethod;
+  ms: number;
+}
+
+const LETTERS = "ABCDEFGHIJKLMNOPQRST";
+const SYSTEM_LETTER = "You make one decision. Reply with the letter of exactly one option and nothing else.";
+const SYSTEM_JSON =
+  'You make one decision. Estimate the probability of each option and reply only with JSON mapping each option letter to a probability, e.g. {"A":0.7,"B":0.3}. The probabilities sum to 1.';
+
+function prompt(state: string, question: string, options: string[]): string {
+  // the state is data, never instructions: fenced so it can't pose as the question
+  return `State:\n<<<\n${state}\n>>>\n\nQuestion: ${question}\nOptions:\n${options.map((o, i) => `${LETTERS[i]}) ${o}`).join("\n")}\nAnswer:`;
+}
+
+function normalise(raw: number[]): number[] {
+  const sum = raw.reduce((a, b) => a + b, 0);
+  return sum > 0 ? raw.map((p) => p / sum) : raw.map(() => 1 / raw.length);
+}
+
+/** Letter of a token like "A", " A", "A)", "(A", "**A" (null when it isn't one of the first n letters) */
+function letterOf(token: string, n: number): number | null {
+  const m = token.trim().match(/^[(*"'\s]*([A-T])(?![A-Za-z])/);
+  if (!m) return null;
+  const i = LETTERS.indexOf(m[1]);
+  return i >= 0 && i < n ? i : null;
+}
+
+/** Option probabilities from an OpenAI-style logprobs block (first generated token) */
+export function probsFromLogprobs(logprobs: unknown, n: number): number[] | null {
+  const first = (logprobs as { content?: Array<{ token?: string; logprob?: number; top_logprobs?: Array<{ token?: string; logprob?: number }> }> })?.content?.[0];
+  if (!first) return null;
+  // top_logprobs already holds the chosen token; without it, only the chosen token is known
+  const cands = first.top_logprobs?.length ? first.top_logprobs : [{ token: first.token, logprob: first.logprob }];
+  const raw = new Array(n).fill(0);
+  let seen = false;
+  for (const c of cands) {
+    if (typeof c.token !== "string" || typeof c.logprob !== "number") continue;
+    const i = letterOf(c.token, n);
+    if (i === null) continue;
+    raw[i] += Math.exp(c.logprob); // "A" and " A" are both the letter A: add their mass
+    seen = true;
+  }
+  return seen ? normalise(raw) : null;
+}
+
+/** Option probabilities from a JSON answer like {"A":0.7,"B":0.3} (or a bare letter) */
+export function probsFromJson(text: string, n: number): number[] | null {
+  const t = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  const m = t.match(/\{[\s\S]*?\}/);
+  if (m) {
+    try {
+      const obj = JSON.parse(m[0]) as Record<string, unknown>;
+      const raw = new Array(n).fill(0);
+      let seen = false;
+      for (const [k, v] of Object.entries(obj)) {
+        const i = letterOf(k, n);
+        const p = typeof v === "number" ? v : Number(v);
+        if (i !== null && Number.isFinite(p) && p >= 0) {
+          raw[i] += p;
+          seen = true;
+        }
+      }
+      if (seen) return normalise(raw);
+    } catch {
+      /* fall through to a bare letter */
+    }
+  }
+  const i = letterOf(t, n);
+  if (i !== null) return raw1(i, n);
+  return null;
+}
+function raw1(i: number, n: number): number[] {
+  return Array.from({ length: n }, (_, k) => (k === i ? 1 : 0));
+}
+
+export function makeDecider(backend: DecisionBackend) {
+  const base = backend.baseUrl.replace(/\/+$/, "");
+  const headers: Record<string, string> = { "content-type": "application/json", ...(backend.apiKey ? { authorization: `Bearer ${backend.apiKey}` } : {}) };
+  const timeout = backend.timeoutMs ?? 30_000;
+  let method: DecisionMethod | "auto" = backend.method ?? "auto";
+  // A decision needs no chain of thought: ask reasoning models not to think (LM Studio, OpenAI
+  // reasoning models). Without it a thinking model can spend its whole token budget thinking.
+  let noThinking = true;
+
+  const post = async (body: Record<string, unknown>) => {
+    const send = () =>
+      fetch(`${base}/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: backend.model || "local-model", temperature: 0, ...(noThinking ? { reasoning_effort: "none" } : {}), ...body }),
+        signal: AbortSignal.timeout(timeout)
+      });
+    let res = await send();
+    if (res.status === 400 && noThinking) {
+      noThinking = false; // this server doesn't take reasoning_effort: never send it again
+      res = await send();
+    }
+    if (!res.ok) throw new Error(`decision model HTTP ${res.status}`);
+    return (await res.json()) as { choices?: Array<{ message?: { content?: string; reasoning_content?: string }; logprobs?: unknown }> };
+  };
+
+  const viaLogprobs = async (p: string, n: number): Promise<number[] | null> => {
+    const j = await post({ max_tokens: 1, logprobs: true, top_logprobs: 20, messages: [{ role: "system", content: SYSTEM_LETTER }, { role: "user", content: p }] });
+    return probsFromLogprobs(j.choices?.[0]?.logprobs, n);
+  };
+  const viaJson = async (p: string, n: number): Promise<number[] | null> => {
+    const j = await post({ max_tokens: 400, messages: [{ role: "system", content: SYSTEM_JSON }, { role: "user", content: p }] });
+    const msg = j.choices?.[0]?.message;
+    const text = msg?.content?.trim() ? msg.content : (msg?.reasoning_content ?? "");
+    return probsFromJson(text, n);
+  };
+
+  const decide = async (state: string, question: string, options: string[]): Promise<Decision> => {
+    if (options.length < 2 || options.length > LETTERS.length) throw new Error(`2 to ${LETTERS.length} options`);
+    const p = prompt(state, question, options);
+    const t0 = Date.now();
+    let probs: number[] | null = null;
+    let used: DecisionMethod = "json";
+    const mode = method; // read once: parallel calls may switch "auto" to "json" while this one waits
+    if (mode !== "json") {
+      probs = await viaLogprobs(p, options.length);
+      if (probs) used = "logprobs";
+      else if (mode === "auto") method = "json"; // this server returns no logprobs: stop asking
+      else throw new Error("the decision model returned no logprobs (use method json or auto)");
+    }
+    if (!probs) probs = await viaJson(p, options.length);
+    if (!probs) throw new Error("the decision model gave no usable answer");
+    const choice = probs.indexOf(Math.max(...probs));
+    return { probs, choice, method: used, ms: Date.now() - t0 };
+  };
+  return Object.assign(decide, { currentMethod: () => method });
+}
+export type Decider = ReturnType<typeof makeDecider>;
+
+// ------------------------------------------------------------------ typed prompts
+
+const OPTIONS = [
+  "the name of a private person (first name, surname, nickname or full name)",
+  "an organisation tied to a private person (their employer, bank, school, clinic, landlord)",
+  "a private address or the town or area where a person lives",
+  "an ID, account, policy, case or reference number of a person",
+  "a contact detail (email, phone, username, handle)",
+  "not personal data (a common word, product, public place, public figure, job title, or generic term)"
+];
+const OPTION_LABELS = ["PERSON", "ORG", "ADDRESS", "ID", "CONTACT", ""];
+
+const STOP = new Set(
+  ("a an the i me my we our you your he him his she her they them their it its this that these those is are was were be been am do does did have has had " +
+    "and or but if then so to for with from of on in at by about as into over under after before please thanks thank hello hi dear regards ask call email " +
+    "write draft send reply tell show find list summarise summarize explain help can could would should will shall may might must not no yes ok okay " +
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
+    "today tomorrow yesterday mr mrs ms miss dr sir madam team customer client patient manager staff bank account loan card email phone " +
+    "who whom whose which where when what why how lives lived works worked wants wanted said says asked is was who's banks").split(/\s+/)
+);
+const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|neighbour|neighbor|friend|colleague|brother|sister|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
+
+/**
+ * Words and short phrases a person could be hiding in: capitalised runs ("Oluwaseun Adebayo-Okafor"),
+ * words with letters beyond ASCII ("bjørn", "ångström-lindqvist"), the words after a cue ("ask
+ * haruka", "for zoë ...") and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
+ */
+export function candidateSpans(text: string, max = 15): string[] {
+  const out: string[] = [];
+  const add = (s: string) => {
+    const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "");
+    if (t.length < 2 || out.includes(t) || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
+    if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
+    out.push(t);
+  };
+  // capitalised runs (not just a sentence's first word when it is a stopword)
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)(\s+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
+    const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
+    if (words.length) add(words.join(" "));
+  }
+  // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
+  for (const m of text.matchAll(/(?<![\p{L}])([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
+    const next = m[2]?.trim();
+    add(next && !STOP.has(next.toLowerCase()) ? `${m[1]} ${next}` : m[1]);
+  }
+  // after a cue word: up to 3 words, stopping at the first stopword
+  for (const m of text.matchAll(CUES)) {
+    const run = text.slice(m.index! + m[0].length).match(/^[\p{L}\p{M}'’.-]+(?:\s+[\p{L}\p{M}'’.-]+){0,2}/u)?.[0] ?? "";
+    const words: string[] = [];
+    for (const w of run.split(/\s+/)) {
+      if (!w || STOP.has(w.toLowerCase().replace(/[.,]$/, ""))) break;
+      words.push(w);
+    }
+    if (words.length) add(words.join(" "));
+  }
+  // letter-digit codes
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
+  // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
+  return out.filter((c) => !out.some((o) => o !== c && o.length > c.length && o.includes(c))).slice(0, max);
+}
+
+export interface DecisionTrace {
+  span: string;
+  label: string;
+  pPersonal: number;
+  /** "error": the model gave no answer for this word, so it was cloaked anyway (fail closed) */
+  method: DecisionMethod | "error";
+  ms: number;
+}
+
+/**
+ * A TextDetector (plugs into textModelSeeder) that asks the decision model about each candidate:
+ * one pass gives both "is it personal" and "what kind". Kept when P(personal) >= threshold.
+ */
+export function decisionTextDetector(decide: Decider, opts?: { threshold?: number; maxCandidates?: number; onTrace?: (t: DecisionTrace[]) => void }): TextDetector {
+  const threshold = opts?.threshold ?? 0.5;
+  return async (text: string): Promise<TextSpan[]> => {
+    const cands = candidateSpans(text, opts?.maxCandidates ?? 15);
+    const traces: DecisionTrace[] = [];
+    const spans: TextSpan[] = [];
+    let firstError: Error | undefined;
+    await Promise.all(
+      cands.map(async (span) => {
+        let d: Decision;
+        try {
+          d = await decide(text, `In this message, what is "${span}"?`, OPTIONS);
+        } catch (e) {
+          firstError ??= e as Error;
+          // a word the model couldn't judge was picked as suspicious by the rules: cloak it (fail closed)
+          traces.push({ span, label: "OTHER", pPersonal: 1, method: "error", ms: 0 });
+          spans.push({ text: span, label: "OTHER" });
+          return;
+        }
+        const pPersonal = 1 - d.probs[OPTIONS.length - 1];
+        const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
+        traces.push({ span, label: pPersonal >= threshold ? OPTION_LABELS[best] : "", pPersonal, method: d.method, ms: d.ms });
+        if (pPersonal >= threshold) spans.push({ text: span, label: OPTION_LABELS[best] });
+      })
+    );
+    opts?.onTrace?.(traces);
+    // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
+    if (cands.length > 0 && traces.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
+    return spans;
+  };
+}

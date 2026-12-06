@@ -55,6 +55,10 @@ const COMPANIES = [
 const POOLS = resolvePools({ first: FIRST_NAMES, last: LAST_NAMES, streets: STREETS, companies: COMPANIES, cities: CITIES_BY_STATE.DEFAULT });
 
 const RESERVED_EMAIL_DOMAINS = ["example.com", "example.in", "example.org"];
+// For real addresses already on an example.* domain (test data, demos): a fake there would share
+// "example" with the real value, fail the no-overlap check every time and end as an opaque TOK-
+// token. Other RFC 2606 / 6761 reserved names instead.
+const ALT_EMAIL_DOMAINS = ["mail.test", "inbox.test", "corp.invalid"];
 
 function seededHashBytes(seed: string, attempt = 0): Buffer {
   return crypto.createHash("sha256").update(`${seed}::attempt=${attempt}`).digest();
@@ -151,7 +155,9 @@ export function generateFakeForConcept(
       return `${first} ${last}-${String(seededInt(b, 12, 900) + 100)}`;
     }
     case "Email": {
-      const domain = RESERVED_EMAIL_DOMAINS[seededInt(b, 10, RESERVED_EMAIL_DOMAINS.length)];
+      const realDomain = (ctx.realValue.split("@")[1] ?? "").toLowerCase();
+      const domains = realDomain.includes("example") ? ALT_EMAIL_DOMAINS : RESERVED_EMAIL_DOMAINS;
+      const domain = domains[seededInt(b, 10, domains.length)];
       const tag = attempt === 0 ? "" : `.${seededInt(b, 14, 999)}`;
       return `${first.toLowerCase()}.${last.toLowerCase()}${tag}@${domain}`;
     }

@@ -94,6 +94,62 @@ Measured with Qwen 3.5 9B in LM Studio: it found every name, company, city and p
 the rules missed in the test prompts, in 1 to 2 seconds per message, and found nothing in a
 prompt with no personal data.
 
+## Terminal chat: cloak-chat
+
+`cloak-chat` is a chat harness for the terminal with Cloak built in. No server is needed:
+
+- **Your messages are cloaked on your machine.** Cloak's rules run first. Then an optional local
+  decision model judges each word the rules left alone.
+- **Files go through Cloak's own MCP tools,** run in the same process on the same vault, so the
+  fakes in your messages match the fakes in your files.
+- **Replies come back with the real values restored.** The provider only ever sees stand-ins.
+
+```bash
+npm run build
+LLM_API_KEY=... node dist/chat-cli.js --base-url https://api.deepseek.com --model deepseek-chat   --decision-url http://localhost:1234/v1 --decision-model qwen/qwen3.5-9b --root ./exports
+```
+
+Inside the chat:
+
+| Command | What it shows |
+|---|---|
+| `/cloaked` | Your last message and the reply exactly as the provider saw them |
+| `/why` | Each word the decision model judged: P(personal), kind, method and time |
+| `/tools` | The Cloak tools the model can use |
+| `/stats` | Totals and the decision method in use |
+| `/reset` | Starts a new conversation; the vault and its fakes stay |
+
+Use `--prompt` (repeatable) and `--transcript out.md` to run it without typing, for example in tests.
+
+**The decision model works like SemIf / OpenJev.** It is asked one question per word, with a fixed
+list of options: a person's name, an organisation tied to a person, an address or town, an ID, a
+contact detail, or not personal data. It answers with a probability for each option, so one pass
+gives both "is it personal" and "what kind".
+
+- **Which words it is asked about:** capitalised runs, words with letters beyond ASCII ("bjørn",
+  "ångström-lindqvist"), the words after cues such as "ask", "for", "neighbour" or "mrs.", and
+  letter-digit codes.
+- **How it answers (`--decision-method`):**
+  - `logprobs` reads the option probabilities in one step. It needs a server that returns them
+    (llama.cpp `llama-server`, vLLM, OpenAI).
+  - `json` has the model write the probabilities as JSON. It works on any chat server.
+  - `auto` (the default) tries `logprobs` once, then switches to `json` for good if the server
+    returns none.
+  Reasoning models are asked not to think (`reasoning_effort: "none"`). Without that, a thinking
+  model in LM Studio used up its token budget thinking and returned no answer.
+- **If it fails on one word,** that word is cloaked anyway. If the model gives no answers at all,
+  the message is cloaked by the rules only, and the chat says so.
+- **It must be local.** The decision model reads your message before it is cloaked, so it must run
+  on this machine or a private network. Pass `--allow-remote-decision` only for a host you trust.
+
+Measured with Qwen 3.5 9B in LM Studio (JSON method: LM Studio returns no logprobs), on three
+synthetic prompts:
+- The decision model cloaked every name, bank, town and passport number the rules missed
+  ("Oluwaseun Adebayo-Okafor", "bjørn", "haruka watanabe-sato", "Kestrel Savings", "Kyoto",
+  "TR4471920").
+- It kept the ordinary words ("open", "Use", "Keep", "Pending KYC").
+- Each word took 0.4 to 1.9 seconds. The words of one message are judged in parallel.
+
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 
 `cloak-mcp` runs Cloak as a local MCP server over stdio. It has two jobs:

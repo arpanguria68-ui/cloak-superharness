@@ -2400,3 +2400,145 @@ test("49. Gateway with a custom text model: typed names the rules miss never rea
     upstream.close();
   }
 });
+
+test("50. SemIf-style decisions: option probabilities from logprobs or JSON, auto fallback, candidate words", async () => {
+  const { candidateSpans, decisionTextDetector, makeDecider, probsFromJson, probsFromLogprobs } = await import("../src/decision.js");
+  // logprobs: " A" and "A" are the same option; letters beyond the options and other tokens are ignored
+  const lp = { content: [{ token: "A", logprob: Math.log(0.5), top_logprobs: [{ token: "A", logprob: Math.log(0.5) }, { token: " A", logprob: Math.log(0.1) }, { token: "B", logprob: Math.log(0.2) }, { token: "Z", logprob: Math.log(0.1) }, { token: "The", logprob: Math.log(0.1) }] }] };
+  const p = probsFromLogprobs(lp, 3)!;
+  assert.ok(Math.abs(p[0] - 0.75) < 1e-9 && Math.abs(p[1] - 0.25) < 1e-9 && p[2] === 0);
+  assert.equal(probsFromLogprobs(null, 3), null);
+  assert.deepEqual(probsFromJson('<think>hmm</think>{"A":0.2,"B":0.6,"C":0.2}', 3), [0.2, 0.6, 0.2]);
+  assert.deepEqual(probsFromJson("B", 2), [0, 1]);
+  assert.equal(probsFromJson("no idea", 2), null);
+
+  // candidate words: names the rules miss, codes; fragments merged; nothing in a plain business prompt
+  assert.deepEqual(candidateSpans("Reconcile the loan for zoë ångström-lindqvist who works at Nordvik Sågverk AB, member KX-77-AB."), ["Reconcile", "Nordvik Sågverk AB", "zoë ångström-lindqvist", "KX-77-AB"]);
+  assert.deepEqual(candidateSpans("My neighbour Oluwaseun Adebayo-Okafor lives by Lake Tiber; ask bjørn to call him."), ["Oluwaseun Adebayo-Okafor", "Lake Tiber", "bjørn"]);
+  assert.deepEqual(candidateSpans("Summarise Q3 revenue trends for the retail segment and list three risks."), []);
+
+  // a mock server: with logprobs (llama-server style) or without (LM Studio style)
+  let withLogprobs = true;
+  const bodies: Array<Record<string, unknown>> = [];
+  const srv = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      bodies.push(body);
+      res.setHeader("content-type", "application/json");
+      if (body.logprobs && withLogprobs) {
+        res.end(JSON.stringify({ choices: [{ message: { content: "B" }, logprobs: { content: [{ token: "B", logprob: Math.log(0.8), top_logprobs: [{ token: "B", logprob: Math.log(0.8) }, { token: "A", logprob: Math.log(0.2) }] }] } }] }));
+      } else if (body.logprobs) {
+        res.end(JSON.stringify({ choices: [{ message: { content: "" }, logprobs: null }] }));
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { content: "", reasoning_content: '{"A":0.1,"B":0.9}' } }] }));
+      }
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/v1`;
+  try {
+    const d1 = await makeDecider({ baseUrl: url, model: "m" })("state", "q?", ["yes", "no"]);
+    assert.equal(d1.method, "logprobs");
+    assert.equal(d1.choice, 1);
+    assert.ok(Math.abs(d1.probs[1] - 0.8) < 1e-9);
+    assert.equal(bodies.at(-1)!.max_tokens, 1);
+    withLogprobs = false;
+    const auto = makeDecider({ baseUrl: url, model: "m" });
+    const d2 = await auto("state", "q?", ["yes", "no"]);
+    assert.equal(d2.method, "json");
+    assert.deepEqual(d2.probs, [0.1, 0.9]);
+    assert.equal(auto.currentMethod(), "json"); // stops asking for logprobs
+    const n = bodies.length;
+    await auto("state", "q?", ["yes", "no"]);
+    assert.equal(bodies.length, n + 1);
+    await assert.rejects(makeDecider({ baseUrl: url, model: "m", method: "logprobs" })("s", "q?", ["a", "b"]), /no logprobs/);
+  } finally {
+    srv.close();
+  }
+
+  // detector: personal when P(not personal) is low; label from the most likely kind
+  const fake = Object.assign(async (_s: string, q: string, options: string[]) => {
+    const span = q.match(/"(.+)"/)![1];
+    const probs = options.map((_, i) => (span === "bjørn" ? (i === 0 ? 0.9 : 0.02) : i === options.length - 1 ? 0.95 : 0.01));
+    return { probs, choice: probs.indexOf(Math.max(...probs)), method: "logprobs" as const, ms: 1 };
+  }, { currentMethod: () => "logprobs" as const });
+  let traces: unknown[] = [];
+  const spans = await decisionTextDetector(fake, { onTrace: (t) => (traces = t) })("ask bjørn about Lake Tiber");
+  assert.deepEqual(spans, [{ text: "bjørn", label: "PERSON" }]);
+  assert.equal(traces.length, 2);
+  // a word the model can't judge is cloaked anyway (fail closed); a model that answers nothing is reported
+  const flaky = Object.assign(async (s: string, q: string, o: string[]) => {
+    if (q.includes("bjørn")) throw new Error("timeout");
+    return fake(s, q, o);
+  }, { currentMethod: () => "json" as const });
+  assert.deepEqual(await decisionTextDetector(flaky)("ask bjørn about Lake Tiber"), [{ text: "bjørn", label: "OTHER" }]);
+  const down = Object.assign(async () => {
+    throw new Error("connection refused");
+  }, { currentMethod: () => "json" as const });
+  await assert.rejects(decisionTextDetector(down)("ask bjørn about Lake Tiber"), /connection refused/);
+});
+
+test("51. cloak-chat harness: typed names (rules + decision model) and file values never reach the provider; replies show real values", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { createChatSession } = await import("../src/chat-cli.js");
+  const { makeDecider } = await import("../src/decision.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-chat-"));
+  fs.writeFileSync(path.join(dir, "clients.csv"), "Full Name,Email,Balance\nMeera Pillai,meera.pillai@example.in,52000\nDev Anand Rao,dev.rao@example.in,91000\n");
+
+  // decision server: logprobs, "personal" (A) for one lower-case name only
+  const decision = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      const q = body.messages[1].content as string;
+      const personal = /what is "haruka watanabe-sato"/.test(q);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: personal ? "A" : "F" }, logprobs: { content: [{ token: personal ? "A" : "F", logprob: Math.log(0.9), top_logprobs: [{ token: "A", logprob: Math.log(personal ? 0.9 : 0.05) }, { token: "F", logprob: Math.log(personal ? 0.05 : 0.9) }] }] } }] }));
+    });
+  });
+  // provider: first asks for the file, then answers using what it saw
+  const seen: string[] = [];
+  const provider = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      seen.push(raw);
+      const body = JSON.parse(raw);
+      const last = body.messages.at(-1);
+      res.setHeader("content-type", "application/json");
+      if (last.role === "user") {
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "cloak_file", arguments: JSON.stringify({ path: "clients.csv" }) } }] } }] }));
+      } else {
+        const user = body.messages.filter((m: { role: string }) => m.role === "user").at(-1).content as string;
+        const firstRow = String(last.content).split("\n").find((l: string) => l.includes("@")) ?? `NO ROW IN: ${String(last.content).slice(0, 300)}`;
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: `You asked: ${user}\nTop row: ${firstRow.split(",")[0]}` } }] }));
+      }
+    });
+  });
+  await new Promise<void>((r) => decision.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => provider.listen(0, "127.0.0.1", () => r()));
+  const dUrl = `http://127.0.0.1:${(decision.address() as { port: number }).port}/v1`;
+  const pUrl = `http://127.0.0.1:${(provider.address() as { port: number }).port}/v1`;
+  const session = await createChatSession({ state: new CloakState({ salt: "chat-salt" }), baseUrl: pUrl, model: "m", roots: [dir], decider: makeDecider({ baseUrl: dUrl, model: "d" }) });
+  try {
+    const question = "Write to mrs. haruka watanabe-sato (haruka.ws@example.jp) about clients.csv";
+    const r = await session.send(question);
+    const all = seen.join("\n");
+    for (const s of ["haruka", "watanabe", "haruka.ws@example.jp", "Meera Pillai", "meera.pillai@example.in", "Dev Anand Rao"]) assert.ok(!all.includes(s), `provider saw ${s}`);
+    assert.ok(r.reply.startsWith(`You asked: ${question}`), r.reply);
+    assert.match(r.reply, /Top row: Meera Pillai/);
+    assert.deepEqual(r.toolCalls, ["cloak_file"]);
+    assert.ok(r.traces.some((t: { span: string; pPersonal: number; method: string }) => t.span === "haruka watanabe-sato" && t.pPersonal > 0.5 && t.method === "logprobs"));
+    assert.ok(session.tools().includes("reveal_to_file"));
+  } finally {
+    await session.close();
+    decision.close();
+    provider.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
