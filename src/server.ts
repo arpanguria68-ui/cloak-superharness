@@ -22,6 +22,7 @@ import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, e
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import type { TextDetector } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
+import { blockGuardRules, describeUserRules, userRulesFromEnv } from "./user-rules.js";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
@@ -138,7 +139,12 @@ export function createApp(opts?: {
   const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
   // Optional local models for personal data in typed text (text model and/or SemIf-style decision
   // model), shared by the gateway, the Anthropic API, remote MCP and the workbench: they add to the rules
-  const textModel = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, log: (l) => console.log(`[cloak] ${l}`) });
+  // Your rules file (CLOAK_RULES_FILE): Hide / Keep / Guidance feed the seeder, Block becomes guardrails
+  const userRules = userRulesFromEnv();
+  if (userRules) console.log(`[cloak] ${describeUserRules(userRules)}`);
+  const fileGuardRules = blockGuardRules(userRules);
+  const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
+  const textModel = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: userRules ?? null, log: (l) => console.log(`[cloak] ${l}`) });
   const isModelRule = (r: GuardRule) => r.enabled && r.kind === "builtin" && r.detector === "llm_injection";
   // LM Studio loads a model on first use (can take minutes); start it early so the first request isn't the one that waits
   const warmModels = (rules: GuardRule[]) => {
@@ -311,7 +317,7 @@ export function createApp(opts?: {
   mountGateway(app, {
     store: gatewayStore,
     baseSalt: () => state.vault.salt,
-    rulesFor: (userId) => guardStore.effectiveRules(userId),
+    rulesFor,
     classify,
     ownerExists: (userId) => authOff || !!userStore.get(userId),
     vaultFor: ownerVault,
@@ -333,7 +339,7 @@ export function createApp(opts?: {
       : mountMcpHttp(app, {
           store: gatewayStore,
           vaultFor: ownerVault,
-          rulesFor: (userId) => guardStore.effectiveRules(userId),
+          rulesFor,
           ownerExists: (userId) => authOff || !!userStore.get(userId),
           workspaceDir: (owner) => path.join(workspaceRoot, safeOwner(owner)),
           schemaStoreFor,
@@ -718,7 +724,7 @@ export function createApp(opts?: {
       });
 
       // Guardrails pre-flight: query + every data cell, before anything is cloaked or sent
-      const rules = guardStore.effectiveRules(userOf(res).id);
+      const rules = rulesFor(userOf(res).id);
       // Pattern rules first; the local-model pass only runs when they didn't already block
       const pre = await applyModelGuards(guardRequest(query, tables, rules), rules, { classify });
       if (pre.report.blocked) {

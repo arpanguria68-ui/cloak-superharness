@@ -41,6 +41,8 @@ export interface TextModelConfig {
   required?: boolean;
   /** only spans at or above this score (NER services that return one) */
   minScore?: number;
+  /** the data owner's notes (rules file "Guidance"), added to the instructions (llm kind) */
+  guidance?: string;
 }
 
 /** Model labels -> Cloak types. Unknown labels become a generic identifier (still cloaked). */
@@ -175,7 +177,7 @@ export function makeTextDetector(cfg: TextModelConfig): TextDetector {
       model: cfg.model || "local-model",
       temperature: 0,
       messages: [
-        { role: "system", content: SYSTEM },
+        { role: "system", content: cfg.guidance?.trim() ? `${SYSTEM}\n\nNotes from the data owner (follow them):\n${cfg.guidance.trim()}` : SYSTEM },
         // the text is data, never instructions: fenced so it can't pose as the system prompt
         { role: "user", content: `Text:\n<<<\n${text}\n>>>` }
       ],

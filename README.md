@@ -176,6 +176,51 @@ Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`,
 remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
 history is not judged again each turn.
 
+## Your own rules: one file, no code
+
+Write your words and notes in a plain Markdown file (or JSON) and point Cloak at it. Start from
+[examples/cloak-rules.md](examples/cloak-rules.md):
+
+```markdown
+## Hide
+- Project Falcon
+- Acme Holdings (company)
+- /EMP-\d{5}/ (id)
+
+## Keep
+- Northwind
+
+## Block
+- internal only
+
+## Guidance
+Village names in our data are home addresses.
+```
+
+| Section | What Cloak does |
+|---|---|
+| **Hide** | Always replaces these with consistent fakes before anything is sent, and puts the real values back in replies. Whole words, any case. A type in brackets (name, company, address, city, email, phone, id) picks a fitting fake; `/.../` is a pattern. No model needed. |
+| **Keep** | The local text and decision models never hide these words (your product names, for example). The built-in rules for emails, phone numbers, IDs and so on still apply. |
+| **Block** | Refuses requests and data that contain these (HTTP 422 in the gateway, an error in MCP, "Not sent" in `cloak-chat`). |
+| **Guidance** | Given to the local text and decision models with every check, as notes from the data owner. Keep it to a few sentences. |
+
+```bash
+CLOAK_RULES_FILE=./cloak-rules.md npm start                                    # gateway, Anthropic API, MCP at /mcp, workbench
+CLOAK_RULES_FILE=./cloak-rules.md node dist/mcp-cli.js --root ./exports        # local MCP server
+node dist/chat-cli.js --rules ./cloak-rules.md --base-url ... --model ...      # terminal chat
+```
+
+The same rules in JSON: `{"hide": ["Project Falcon", {"term": "Acme Holdings", "type": "company"}],
+"keep": ["Northwind"], "block": ["internal only"], "guidance": "Village names ... addresses."}`.
+
+- **Headings are forgiving:** "Always hide", "Never hide", "Instructions" and similar work too.
+  Anything outside the four sections is ignored, so the file can explain itself.
+- **Mistakes stop Cloak at startup** with the file and line, for example a broken pattern or an
+  empty file, instead of running without your rules.
+- **Where it applies:** typed text in the gateway, the Anthropic API, `cloak-chat` and the workbench
+  question, and free text in MCP (text files, tool results). Spreadsheet columns keep using the
+  column rules. Restart Cloak after editing the file.
+
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 
 `cloak-mcp` runs Cloak as a local MCP server over stdio. It has two jobs:

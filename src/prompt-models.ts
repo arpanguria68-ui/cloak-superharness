@@ -12,6 +12,7 @@
  * with consistent fakes everywhere it appears. With both set up, their findings are combined.
  */
 import { decisionTextDetector, makeDecider, type DecisionMethod } from "./decision.js";
+import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
 import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
 
 export interface DecisionModelConfig {
@@ -81,19 +82,35 @@ export function combineDetectors(parts: Array<{ detect: TextDetector; required?:
   };
 }
 
+/** A model's findings minus the words on the Keep list */
+function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextDetector {
+  return async (text) => (await detect(text)).filter((s) => !isKept(s.text));
+}
+
 /**
- * The seeder for typed text, built from the environment (text model and/or decision model), or
- * undefined when neither is set up. `textDetector` replaces the env text model (tests, embedding).
+ * The seeder for typed text, built from the environment, or undefined when nothing is set up:
+ *  - your rules file (CLOAK_RULES_FILE): Hide terms always cloaked, Keep words never cloaked by a
+ *    model, Guidance passed to the models (Block becomes guardrails: see blockGuardRules)
+ *  - the text model and/or the decision model
+ * `textDetector` replaces the env text model (tests, embedding); `rules` replaces CLOAK_RULES_FILE.
  */
-export function promptSeederFromEnv(env = process.env, opts?: { textDetector?: TextDetector; log?: (line: string) => void }): TextModelSeeder | undefined {
+export function promptSeederFromEnv(
+  env = process.env,
+  opts?: { textDetector?: TextDetector; log?: (line: string) => void; rules?: UserRules | null }
+): TextModelSeeder | undefined {
   const log = opts?.log ?? (() => {});
+  const rules = opts?.rules === null ? undefined : opts?.rules ?? userRulesFromEnv(env);
+  const isKept = keepFilter(rules);
+  const guidance = rules?.guidance || undefined;
   const parts: Array<{ detect: TextDetector; required?: boolean }> = [];
 
-  if (opts?.textDetector) parts.push({ detect: opts.textDetector });
+  if (rules?.hide.length) parts.push({ detect: hideDetector(rules) });
+
+  if (opts?.textDetector) parts.push({ detect: keeping(opts.textDetector, isKept) });
   else {
     const t = textModelFromEnv(env);
     if (t) {
-      parts.push({ detect: makeTextDetector(t), required: t.required });
+      parts.push({ detect: keeping(makeTextDetector({ ...t, guidance }), isKept), required: t.required });
       log(`Text model for prompts: ${t.kind} at ${new URL(t.baseUrl).host}${t.model ? ` (${t.model})` : ""}${t.required ? ", required" : ""}`);
     }
   }
@@ -104,7 +121,7 @@ export function promptSeederFromEnv(env = process.env, opts?: { textDetector?: T
       throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
-    parts.push({ detect: decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords }), required: d.required });
+    parts.push({ detect: keeping(decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept }), isKept), required: d.required });
     log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
   }
 

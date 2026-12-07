@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Your own rules for Cloak, in one plain file the data owner can write without code:
+ *
+ *   # Cloak rules
+ *   ## Hide            terms always cloaked with consistent fakes (and restored in replies)
+ *   - Project Falcon
+ *   - Acme Holdings (company)
+ *   - /EMP-\d{5}/ (id)
+ *   ## Keep            words the models must not cloak (the built-in rules still apply)
+ *   - Cloak
+ *   ## Block           requests holding these are refused
+ *   - internal only
+ *   ## Guidance        told to the local text / decision model with every check
+ *   Village names in our data are home addresses.
+ *
+ * Markdown (cloak-rules.md) or the same in JSON (cloak-rules.json):
+ *   {"hide": ["Project Falcon", {"term": "Acme Holdings", "type": "company"}, "/EMP-\\d{5}/"],
+ *    "keep": ["Cloak"], "block": ["internal only"], "guidance": "Village names ... addresses."}
+ */
+import fs from "node:fs";
+import path from "node:path";
+import type { GuardRule } from "./guardrails.js";
+import type { TextDetector, TextSpan } from "./text-model.js";
+
+export interface HideRule {
+  /** a term, matched as a whole word, any case */
+  term?: string;
+  /** or a pattern written /like this/ */
+  pattern?: RegExp;
+  /** kind of value, for the fake: name, company, address, city, email, phone, id, ... (default: other) */
+  label: string;
+}
+
+export interface UserRules {
+  hide: HideRule[];
+  keep: string[];
+  block: Array<{ term?: string; pattern?: string }>;
+  guidance: string;
+  /** file it came from, for messages */
+  source: string;
+}
+
+const SECTION: Array<[RegExp, keyof Omit<UserRules, "source">]> = [
+  [/^(always\s+)?(hide|cloak|mask|protect|sensitive|secret|private)\b/i, "hide"],
+  [/^(keep|never\s+hide|don'?t\s+hide|do\s+not\s+hide|allow|public|safe|ignore)\b/i, "keep"],
+  [/^(block|refuse|stop|forbid|deny)\b/i, "block"],
+  [/^(guidance|instructions?|context|notes?|hints?|about)\b/i, "guidance"]
+];
+
+const MAX_TERMS = 2000;
+const MAX_GUIDANCE = 2000;
+
+function asPattern(raw: string, where: string): RegExp | undefined {
+  const m = raw.match(/^\/(.+)\/([imsu]*)$/);
+  if (!m) return undefined;
+  try {
+    return new RegExp(m[1], m[2].includes("i") ? m[2] : m[2] + "i");
+  } catch (e) {
+    throw new Error(`${where}: "${raw}" is not a valid pattern (${(e as Error).message})`);
+  }
+}
+
+/** "Acme Holdings (company)" -> { term: "Acme Holdings", label: "company" } */
+function hideItem(raw: string, where: string, type?: string): HideRule | undefined {
+  let value = raw.trim();
+  let label = type?.trim() || "";
+  const typed = value.match(/^(.*?)\s*\((name|person|company|org|organi[sz]ation|business|employer|bank|address|street|city|town|place|postcode|email|phone|mobile|id|number|account|card|passport|dob|date of birth|ip|other)\)$/i);
+  if (!label && typed) {
+    value = typed[1].trim();
+    label = typed[2].trim();
+  }
+  if (!value) return undefined;
+  const pattern = asPattern(value, where);
+  if (pattern) return { pattern, label: label || "other" };
+  if (value.length < 3) throw new Error(`${where}: "${value}" is too short to hide (3 characters or more)`);
+  return { term: value, label: label || "other" };
+}
+
+function blockItem(raw: string, where: string): { term?: string; pattern?: string } | undefined {
+  const value = raw.trim();
+  if (!value) return undefined;
+  const p = asPattern(value, where);
+  return p ? { pattern: value } : { term: value };
+}
+
+function finish(r: UserRules): UserRules {
+  if (r.hide.length + r.keep.length + r.block.length > MAX_TERMS) throw new Error(`${r.source}: more than ${MAX_TERMS} terms`);
+  r.guidance = r.guidance.trim();
+  if (r.guidance.length > MAX_GUIDANCE) throw new Error(`${r.source}: guidance is longer than ${MAX_GUIDANCE} characters; keep it to a few sentences`);
+  if (!r.hide.length && !r.keep.length && !r.block.length && !r.guidance) {
+    throw new Error(`${r.source}: no rules found. Use the headings "## Hide", "## Keep", "## Block" and "## Guidance" (or the JSON keys hide, keep, block, guidance).`);
+  }
+  return r;
+}
+
+/** Reads rules from markdown or JSON text */
+export function parseUserRules(text: string, source = "rules"): UserRules {
+  const rules: UserRules = { hide: [], keep: [], block: [], guidance: "", source };
+  const trimmed = text.replace(/^﻿/, "").trim();
+
+  if (trimmed.startsWith("{")) {
+    let j: Record<string, unknown>;
+    try {
+      j = JSON.parse(trimmed);
+    } catch (e) {
+      throw new Error(`${source}: not valid JSON (${(e as Error).message})`);
+    }
+    const list = (k: string): unknown[] => {
+      const v = j[k];
+      if (v === undefined) return [];
+      if (!Array.isArray(v)) throw new Error(`${source}: "${k}" must be a list`);
+      return v;
+    };
+    list("hide").forEach((v, i) => {
+      const where = `${source} hide[${i}]`;
+      const item =
+        typeof v === "string" ? hideItem(v, where)
+        : v && typeof v === "object" && typeof (v as { term?: unknown }).term === "string" ? hideItem((v as { term: string }).term, where, String((v as { type?: unknown }).type ?? ""))
+        : undefined;
+      if (!item) throw new Error(`${where}: use a string or {"term": "...", "type": "..."}`);
+      rules.hide.push(item);
+    });
+    list("keep").forEach((v, i) => {
+      if (typeof v !== "string" || !v.trim()) throw new Error(`${source} keep[${i}]: use a string`);
+      rules.keep.push(v.trim());
+    });
+    list("block").forEach((v, i) => {
+      const item = typeof v === "string" ? blockItem(v, `${source} block[${i}]`) : undefined;
+      if (!item) throw new Error(`${source} block[${i}]: use a string`);
+      rules.block.push(item);
+    });
+    const g = j.guidance;
+    rules.guidance = Array.isArray(g) ? g.map(String).join("\n") : typeof g === "string" ? g : "";
+    return finish(rules);
+  }
+
+  let section: keyof Omit<UserRules, "source"> | undefined;
+  const guidance: string[] = [];
+  let inFence = false;
+  trimmed.split(/\r?\n/).forEach((line, i) => {
+    const where = `${source} line ${i + 1}`;
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      return;
+    }
+    if (inFence) return;
+    const heading = line.match(/^\s*#{1,6}\s+(.*?)\s*#*\s*$/);
+    if (heading) {
+      const hit = SECTION.find(([rx]) => rx.test(heading[1].replace(/[*_:]/g, "").trim()));
+      section = hit?.[1];
+      return;
+    }
+    if (!section || /^\s*<!--.*-->\s*$/.test(line)) return;
+    if (section === "guidance") {
+      guidance.push(line.replace(/^\s*[-*+]\s+/, "").trimEnd());
+      return;
+    }
+    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/);
+    if (!item) return; // prose under a list heading is ignored
+    const value = item[1].replace(/^`(.*)`$/, "$1").replace(/\s+#\s.*$/, "").trim();
+    if (!value) return;
+    if (section === "hide") {
+      const h = hideItem(value, where);
+      if (h) rules.hide.push(h);
+    } else if (section === "keep") rules.keep.push(value);
+    else {
+      const b = blockItem(value, where);
+      if (b) rules.block.push(b);
+    }
+  });
+  rules.guidance = guidance.join("\n").replace(/\n{3,}/g, "\n\n");
+  return finish(rules);
+}
+
+/** Reads the rules file (.md, .markdown, .txt or .json) */
+export function loadUserRules(file: string): UserRules {
+  const abs = path.resolve(file);
+  if (!fs.existsSync(abs)) throw new Error(`Rules file not found: ${file}`);
+  return parseUserRules(fs.readFileSync(abs, "utf8"), path.basename(abs));
+}
+
+/** Rules from CLOAK_RULES_FILE, or undefined when it isn't set */
+export function userRulesFromEnv(env = process.env): UserRules | undefined {
+  const f = env.CLOAK_RULES_FILE?.trim();
+  return f ? loadUserRules(f) : undefined;
+}
+
+export function describeUserRules(r: UserRules): string {
+  const lines = r.guidance ? r.guidance.split("\n").filter((l) => l.trim()).length : 0;
+  return `Rules from ${r.source}: ${r.hide.length} to hide, ${r.keep.length} to keep, ${r.block.length} to block${lines ? `, guidance (${lines} line${lines === 1 ? "" : "s"})` : ""}`;
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Finds the Hide terms and patterns in a text (no model involved, never fails) */
+export function hideDetector(rules: UserRules): TextDetector {
+  const compiled = rules.hide.map((h) => ({
+    rx: h.pattern ? new RegExp(h.pattern.source, h.pattern.flags.includes("g") ? h.pattern.flags : h.pattern.flags + "g") : new RegExp(`(?<![\\p{L}\\p{N}_])${escape(h.term!)}(?![\\p{L}\\p{N}_])`, "giu"),
+    label: h.label
+  }));
+  return async (text) => {
+    const out: TextSpan[] = [];
+    for (const { rx, label } of compiled) {
+      rx.lastIndex = 0;
+      for (const m of text.matchAll(rx)) if (m[0].trim()) out.push({ text: m[0], label });
+    }
+    return out;
+  };
+}
+
+/** True when a word or span the models picked is on the Keep list (whole span, any case) */
+export function keepFilter(rules: UserRules | undefined): (span: string) => boolean {
+  if (!rules?.keep.length) return () => false;
+  const keep = new Set(rules.keep.map((k) => k.toLowerCase()));
+  return (span) => keep.has(span.trim().toLowerCase());
+}
+
+/** The Block section as guardrail rules (refuse requests and data that contain them) */
+export function blockGuardRules(rules: UserRules | undefined): GuardRule[] {
+  if (!rules?.block.length) return [];
+  const out: GuardRule[] = [];
+  const terms = rules.block.filter((b) => b.term).map((b) => b.term!);
+  const base = { enabled: true, scopes: ["query", "data"] as GuardRule["scopes"], action: "block" as const, severity: "high" as const, message: `Blocked by your rules file (${rules.source}).` };
+  if (terms.length) out.push({ ...base, id: "file-block-terms", name: `Blocked terms (${rules.source})`, kind: "keyword", keywords: terms, wholeWord: true, caseSensitive: false });
+  rules.block.filter((b) => b.pattern).forEach((b, i) => {
+    const m = b.pattern!.match(/^\/(.+)\/([imsu]*)$/)!;
+    out.push({ ...base, id: `file-block-pattern-${i + 1}`, name: `Blocked pattern ${b.pattern} (${rules.source})`, kind: "regex", pattern: m[1], caseSensitive: false });
+  });
+  return out;
+}

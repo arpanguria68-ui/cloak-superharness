@@ -252,10 +252,22 @@ export interface DecisionTrace {
  * A TextDetector (plugs into textModelSeeder) that asks the decision model about each candidate:
  * one pass gives both "is it personal" and "what kind". Kept when P(personal) >= threshold.
  */
-export function decisionTextDetector(decide: Decider, opts?: { threshold?: number; maxCandidates?: number; onTrace?: (t: DecisionTrace[]) => void }): TextDetector {
+export function decisionTextDetector(
+  decide: Decider,
+  opts?: {
+    threshold?: number;
+    maxCandidates?: number;
+    onTrace?: (t: DecisionTrace[]) => void;
+    /** the data owner's notes (rules file "Guidance"), given with every question */
+    guidance?: string;
+    /** words never asked about (rules file "Keep") */
+    skip?: (span: string) => boolean;
+  }
+): TextDetector {
   const threshold = opts?.threshold ?? 0.5;
+  const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
   return async (text: string): Promise<TextSpan[]> => {
-    const cands = candidateSpans(text, opts?.maxCandidates ?? 15);
+    const cands = candidateSpans(text, opts?.maxCandidates ?? 15).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;
@@ -263,7 +275,7 @@ export function decisionTextDetector(decide: Decider, opts?: { threshold?: numbe
       cands.map(async (span) => {
         let d: Decision;
         try {
-          d = await decide(text, `In this message, what is "${span}"?`, OPTIONS);
+          d = await decide(text, `${context}In this message, what is "${span}"?`, OPTIONS);
         } catch (e) {
           firstError ??= e as Error;
           // a word the model couldn't judge was picked as suspicious by the rules: cloak it (fail closed)

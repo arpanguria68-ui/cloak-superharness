@@ -2752,3 +2752,126 @@ test("54. Real-model findings: lower-case names without a capital are asked abou
   await assert.rejects(fetchUpstream("http://127.0.0.1:6666/v1/models", {}, { inDocker: false, fetchImpl: aborting }));
   assert.equal(calls.length, 1);
 });
+
+test("55. Your rules file (markdown or JSON): Hide terms cloaked and restored, Keep words never asked, Block refused, Guidance given to the model", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { parseUserRules, hideDetector, keepFilter, blockGuardRules, describeUserRules } = await import("../src/user-rules.js");
+  const { decisionTextDetector } = await import("../src/decision.js");
+  const { evaluateText } = await import("../src/guardrails.js");
+  const { createChatSession } = await import("../src/chat-cli.js");
+
+  const MD = [
+    "# Cloak rules for our team",
+    "Anything outside the four headings is ignored.",
+    "## Hide",
+    "- Project Falcon",
+    "- Acme Holdings (company)",
+    "- Meera Iyer (name)",
+    "- Acme (India) Services",
+    "- /EMP-\\d{5}/ (id)",
+    "## Keep",
+    "- Northwind",
+    "## Block",
+    "- internal only",
+    "- /DO NOT SHARE/",
+    "## Guidance",
+    "Village names in our data are home addresses.",
+    "```",
+    "- not a rule: inside a code fence",
+    "```"
+  ].join("\n");
+  const r = parseUserRules(MD, "cloak-rules.md");
+  assert.deepEqual(r.hide.map((h) => h.term ?? `/${h.pattern!.source}/`), ["Project Falcon", "Acme Holdings", "Meera Iyer", "Acme (India) Services", "/EMP-\\d{5}/"]);
+  assert.deepEqual(r.hide.map((h) => h.label), ["other", "company", "name", "other", "id"]);
+  assert.deepEqual(r.keep, ["Northwind"]);
+  assert.deepEqual(r.block, [{ term: "internal only" }, { pattern: "/DO NOT SHARE/" }]);
+  assert.equal(r.guidance, "Village names in our data are home addresses.");
+  assert.equal(describeUserRules(r), "Rules from cloak-rules.md: 5 to hide, 1 to keep, 2 to block, guidance (1 line)");
+  // the same rules in JSON
+  const j = parseUserRules(JSON.stringify({ hide: ["Project Falcon", { term: "Acme Holdings", type: "company" }, "/EMP-\\d{5}/ (id)"], keep: ["Northwind"], block: ["internal only"], guidance: "Village names in our data are home addresses." }), "cloak-rules.json");
+  assert.deepEqual(j.hide.map((h) => h.label), ["other", "company", "id"]);
+  assert.equal(j.guidance, r.guidance);
+  // mistakes are reported, not ignored
+  assert.throws(() => parseUserRules("# Our team\njust text", "a.md"), /no rules found/);
+  assert.throws(() => parseUserRules("## Hide\n- /EMP-(\\d/", "a.md"), /a\.md line 2: .*not a valid pattern/);
+  assert.throws(() => parseUserRules("## Hide\n- ab", "a.md"), /too short/);
+  assert.throws(() => parseUserRules('{"hide": "Project Falcon"}', "a.json"), /must be a list/);
+
+  // Hide: whole words, any case; patterns
+  const found = await hideDetector(r)("Status of project falcon for EMP-12345? Not Project Falconry. Ask Meera Iyer.");
+  assert.deepEqual(found.map((s) => s.text), ["project falcon", "Meera Iyer", "EMP-12345"]);
+  // Block: guardrail rules that refuse the text
+  const block = blockGuardRules(r);
+  assert.ok(evaluateText("Please treat this as Internal Only.", "query", block).blocked);
+  assert.ok(evaluateText("do not share this", "query", block).blocked);
+  assert.ok(!evaluateText("internally we only use it", "query", block).blocked);
+  // Keep + Guidance reach the decision model: Keep words are never asked about, notes come with every question
+  const asked: string[] = [];
+  const decide = async (_s: string, q: string, options: string[]) => {
+    asked.push(q);
+    return { probs: options.map((_, i) => (i === options.length - 1 ? 1 : 0)), choice: options.length - 1, method: "json" as const, ms: 1 };
+  };
+  await decisionTextDetector(decide, { guidance: r.guidance, skip: keepFilter(r) })("Ask Northwind and bjørn about it.");
+  assert.ok(asked.every((q) => q.startsWith("Notes from the data owner (follow them):\nVillage names in our data are home addresses.")));
+  assert.ok(!asked.some((q) => q.includes('"Northwind"')) && asked.some((q) => q.includes('"bjørn"')), asked.join(" | "));
+
+  // gateway with CLOAK_RULES_FILE and no model at all: Hide terms never reach the provider, replies restored; Block refused
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-rules-"));
+  const file = path.join(dir, "cloak-rules.md");
+  fs.writeFileSync(file, MD);
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const last = String(JSON.parse(raw).messages.at(-1).content);
+      received.push(last);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: `Noted: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((res) => upstream.listen(0, "127.0.0.1", () => res()));
+  const saved = { f: process.env.CLOAK_RULES_FILE, d: process.env.CLOAK_DECISION_URL, t: process.env.CLOAK_TEXT_MODEL_URL };
+  process.env.CLOAK_RULES_FILE = file;
+  delete process.env.CLOAK_DECISION_URL;
+  delete process.env.CLOAK_TEXT_MODEL_URL;
+  const { app } = createApp({ auth: "off", salt: "rules-file", gatewayPath: null, guardrailsPath: null, usersPath: null });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (u: string, b: unknown, k?: string) => fetch(`${base}${u}`, { method: "POST", headers: { "content-type": "application/json", ...(k ? { authorization: `Bearer ${k}` } : {}) }, body: JSON.stringify(b) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "t", connectionId: con.connection.id })).json()).secret;
+    const q = "Draft a status note on Project Falcon for EMP-12345 at Acme Holdings.";
+    const g = await post("/v1/chat/completions", { messages: [{ role: "user", content: q }] }, key);
+    const gj = await g.json();
+    assert.equal(g.status, 200, JSON.stringify(gj));
+    for (const s of ["Falcon", "EMP-12345", "Acme Holdings"]) assert.ok(!received.at(-1)!.includes(s), `provider saw ${s}: ${received.at(-1)}`);
+    assert.equal(gj.choices[0].message.content, `Noted: ${q}`);
+    const before = received.length;
+    const b = await post("/v1/chat/completions", { messages: [{ role: "user", content: "This is internal only: the Q3 plan." }] }, key);
+    assert.equal(b.status, 422);
+    assert.equal(received.length, before, "a blocked request must not reach the provider");
+  } finally {
+    server.close();
+    upstream.close();
+    for (const [k, v] of [["CLOAK_RULES_FILE", saved.f], ["CLOAK_DECISION_URL", saved.d], ["CLOAK_TEXT_MODEL_URL", saved.t]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+
+  // cloak-chat: same file, no decision model
+  const sent: string[] = [];
+  const fetchImpl = (async (_u: string, init: { body: string }) => {
+    const last = JSON.parse(init.body).messages.at(-1).content;
+    sent.push(last);
+    return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: `Re: ${last}` } }] }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const chat = await createChatSession({ state: new CloakState({ salt: "rules-chat" }), baseUrl: "http://127.0.0.1:9/v1", model: "m", rules: r, fetchImpl });
+  const c1 = await chat.send("Any news from Meera Iyer on Project Falcon?");
+  assert.ok(!/Meera|Falcon/.test(sent.at(-1)!), sent.at(-1));
+  assert.equal(c1.reply, "Re: Any news from Meera Iyer on Project Falcon?");
+  const c2 = await chat.send("Paste it, but DO NOT SHARE outside.");
+  assert.match(c2.reply, /^\[Not sent/);
+  assert.equal(sent.length, 1);
+});
