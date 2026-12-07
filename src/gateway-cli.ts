@@ -21,11 +21,12 @@ import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { CloakState, hmacKey } from "./cache.js";
+import { decisionTextDetector, makeDecider } from "./decision.js";
 import { mountGateway } from "./gateway.js";
 import { GatewayStore, validateBaseUrl, type ConnectionKind, type PublicConnection } from "./gateway-store.js";
 import { classifyInjectionWithLmStudio } from "./guard-model.js";
 import { DEFAULT_RULES } from "./guardrails.js";
-import { promptSeederFromEnv } from "./prompt-models.js";
+import { decisionModelFromEnv, promptSeederFromEnv } from "./prompt-models.js";
 import type { TextDetector } from "./text-model.js";
 import { blockGuardRules, describeUserRules, loadUserRules, type UserRules } from "./user-rules.js";
 
@@ -407,6 +408,116 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
 }
 
 // ---------------------------------------------------------------------------------------------
+// cloak-gateway check: the decision model alone, each service alone, then both together
+// ---------------------------------------------------------------------------------------------
+
+const SAMPLE = "Write a two-line reminder for haruka tanaka (haruka.t@example.com) about Tuesday's call.";
+const SAMPLE_PRIVATE = ["haruka", "tanaka", "haruka.t@example.com"];
+
+const secs = (t0: number) => `${((Date.now() - t0) / 1000).toFixed(1)} s`;
+
+/** Runs the three checks and says what happened; true when everything passed */
+export async function runCheck(home: GatewayHome, opts: { env?: NodeJS.ProcessEnv; message?: string; say?: (line: string) => void } = {}): Promise<boolean> {
+  const env = opts.env ?? process.env;
+  const say = opts.say ?? ((l: string) => console.log(l));
+  const message = opts.message?.trim() || SAMPLE;
+  const mustHide = opts.message?.trim() ? [] : SAMPLE_PRIVATE;
+  let ok = true;
+
+  say("1. Decision model on its own (finds names the rules miss, on this machine)");
+  const d = decisionModelFromEnv(env);
+  if (!d) say("   Not set up (CLOAK_DECISION_URL, CLOAK_DECISION_MODEL). Names in lower case can be missed.");
+  else {
+    const t0 = Date.now();
+    try {
+      const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
+      const spans = await decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords })(message);
+      say(`   ${d.model} at ${new URL(d.baseUrl).host}: ${spans.length ? `found ${spans.map((s) => `"${s.text}" (${s.label})`).join(", ")}` : "found nothing"} in ${secs(t0)}`);
+    } catch (e) {
+      ok = false;
+      say(`   FAILED after ${secs(t0)}: ${(e as Error).message}`);
+    }
+  }
+
+  const providers = parkedProviders(home);
+  say("2. AI services on their own (a short test message with your key)");
+  if (!providers.length) {
+    say("   None yet. Run: cloak-gateway add");
+    return false;
+  }
+  for (const p of providers) {
+    const conn = home.store.getConnection(p.connection.id)!;
+    const t0 = Date.now();
+    const t = await testChat(conn.baseUrl, conn.kind, home.store.upstreamApiKey(conn), conn.defaultModel);
+    if (!t.ok) ok = false;
+    say(`   ${conn.name} (${conn.defaultModel}): ${t.ok ? "OK" : `FAILED: ${t.message}`} in ${secs(t0)}`);
+  }
+
+  say("3. Together: a message through the gateway");
+  const app = createTerminalGateway(home, { env });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const local = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  // watch what goes to the services (and only that), to show it
+  const realFetch = globalThis.fetch;
+  const bases = providers.map((p) => p.connection.baseUrl.replace(/\/+$/, ""));
+  const outgoing: string[] = [];
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (bases.some((b) => url.startsWith(b)) && typeof init?.body === "string") outgoing.push(init.body);
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    say(`   You send:          ${message}`);
+    for (const p of providers) {
+      outgoing.length = 0;
+      const t0 = Date.now();
+      const r = await realFetch(`${local}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${p.key}` },
+        body: JSON.stringify({ model: "default", messages: [{ role: "user", content: message }] })
+      });
+      const j = (await r.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+      const seen = outgoing
+        .map((b) => {
+          try {
+            const m = (JSON.parse(b) as { messages?: Array<{ content?: unknown }> }).messages?.at(-1)?.content;
+            return typeof m === "string" ? m : JSON.stringify(m);
+          } catch {
+            return "";
+          }
+        })
+        .filter(Boolean)
+        .join(" | ");
+      say(`   ${p.connection.name} receives: ${seen || "(nothing)"}`);
+      if (!r.ok) {
+        ok = false;
+        say(`   FAILED (HTTP ${r.status}): ${j.error?.message ?? ""} (${secs(t0)})`);
+        continue;
+      }
+      say(`   You get back:      ${(j.choices?.[0]?.message?.content ?? "").replace(/\s+/g, " ").slice(0, 300)}`);
+      const leaked = mustHide.filter((s) => seen.toLowerCase().includes(s.toLowerCase()));
+      if (leaked.length) {
+        ok = false;
+        say(`   FAILED: ${p.connection.name} saw ${leaked.map((s) => `"${s}"`).join(", ")}${d ? "" : " (set up the decision model for names in lower case)"} (${secs(t0)})`);
+      } else say(`   ${mustHide.length ? "PASS: nothing private reached the service" : "Done"} (${secs(t0)})`);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    server.close();
+  }
+  say(ok ? "\nAll checks passed." : "\nSome checks failed (see above).");
+  return ok;
+}
+
+/** The address other machines use: the codespace's forwarded URL when running in GitHub Codespaces */
+export function publicBase(port: number, env = process.env): string | undefined {
+  const name = env.CODESPACE_NAME?.trim();
+  const domain = env.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN?.trim();
+  return name && domain ? `https://${name}-${port}.${domain}` : undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
 // What to paste into a harness
 // ---------------------------------------------------------------------------------------------
 
@@ -445,6 +556,8 @@ Usage:
   cloak-gateway                 Start the gateway (asks for a provider the first time)
   cloak-gateway add             Add or replace a provider
   cloak-gateway list            Show parked providers and their local keys
+  cloak-gateway check [text]    Test the decision model, each provider, and both together
+                                (shows exactly what the provider receives)
   cloak-gateway new-key <name>  Replace a provider's local key (the old one stops working)
   cloak-gateway remove <name>   Forget a provider and its key
 
@@ -520,6 +633,10 @@ async function main() {
     for (const p of list) console.log(`${p.connection.name}: ${p.connection.defaultModel}, key ${p.key}`);
     return;
   }
+  if (cmd === "check") {
+    const passed = await runCheck(home, { message: a.arg });
+    process.exit(passed ? 0 : 1);
+  }
   if (cmd === "remove" || cmd === "new-key") {
     if (!a.arg) throw new Error(`Say which provider, e.g. cloak-gateway ${cmd} OpenAI`);
     if (cmd === "remove") return console.log(removeProvider(home, a.arg) ? `Removed ${a.arg}.` : `No provider called ${a.arg}.`);
@@ -558,8 +675,10 @@ async function main() {
   });
   const server = app.listen(port, host, () => {
     const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-    const base = `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}`;
+    const pub = publicBase(port);
+    const base = pub ?? `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}`;
     console.log(`\nCloak gateway is running at ${base}\n`);
+    if (pub) console.log(`In this codespace: set port ${port} to Public (Ports tab) so harnesses outside can reach it.\nEvery request still needs the ck_ key.\n`);
     for (const p of parkedProviders(home)) console.log(`${harnessSetup(base, p)}\n`);
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") console.log(`Listening on ${host}: other machines can reach it with the key.\n`);
     console.log("Leave this window open while you work. Each request is listed below. Ctrl+C stops it.\n");

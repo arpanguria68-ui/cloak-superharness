@@ -3103,3 +3103,64 @@ test("57. cloak-gateway (terminal): park a provider key once (checked, encrypted
   const nv3 = await g.setupProvider(g.openHome(path.join(dir, "nv3")), { ask: async () => asks3.shift() ?? "", askSecret: async () => "nvapi-right", say: () => {} }, fakeFetch);
   assert.equal(nv3!.connection.defaultModel, "b-model");
 });
+
+test("58. cloak-gateway check: decision model alone, the provider alone, then together (what the provider receives is shown and checked)", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const g = await import("../src/gateway-cli.js");
+  const dec = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const span = String(JSON.parse(raw).messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
+      const letter = /haruka|tanaka/i.test(span) ? "A" : "F";
+      const other = letter === "A" ? "F" : "A";
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+    });
+  });
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url?.endsWith("/models")) return void res.end(JSON.stringify({ data: [{ id: "m1" }] }));
+      const last = String(JSON.parse(raw).messages.at(-1).content);
+      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: `Echo: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => dec.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const other = g.PROVIDERS.find((p) => p.id === "other")!;
+  const freshHome = () => {
+    const h = g.openHome(fs.mkdtempSync(path.join(os.tmpdir(), "cloak-check-")));
+    g.addProvider(h, { preset: other, name: "Mock", apiKey: "sk-mock-0000", model: "m1", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1` });
+    return h;
+  };
+  const home = freshHome();
+  const decEnv = { CLOAK_DECISION_URL: `http://127.0.0.1:${(dec.address() as { port: number }).port}/v1`, CLOAK_DECISION_MODEL: "tiny", CLOAK_DECISION_METHOD: "logprobs" };
+  try {
+    const lines: string[] = [];
+    assert.equal(await g.runCheck(home, { env: decEnv, say: (l) => void lines.push(l) }), true, lines.join("\n"));
+    const out = lines.join("\n");
+    assert.match(out, /tiny at 127\.0\.0\.1:\d+: found "haruka tanaka"/);
+    assert.match(out, /Mock \(m1\): OK/);
+    const receives = lines.find((l) => /Mock receives:/.test(l))!;
+    assert.ok(!/haruka|tanaka|example\.com/i.test(receives), receives);
+    assert.match(out, /You get back:\s+Echo: Write a two-line reminder for haruka tanaka \(haruka\.t@example\.com\)/);
+    assert.match(out, /PASS: nothing private reached the service/);
+
+    // without the decision model the lower-case name gets through, and the check says so
+    const lines2: string[] = [];
+    // (a fresh folder: the first run's stand-ins are kept in the vault, so they would still be hidden there)
+    assert.equal(await g.runCheck(freshHome(), { env: {}, say: (l) => void lines2.push(l) }), false, lines2.join("\n"));
+    assert.match(lines2.join("\n"), /Not set up[\s\S]*FAILED: Mock saw "haruka", "tanaka" \(set up the decision model/);
+
+    assert.equal(g.publicBase(8788, { CODESPACE_NAME: "cs-1", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), "https://cs-1-8788.app.github.dev");
+    assert.equal(g.publicBase(8788, {}), undefined);
+  } finally {
+    dec.close();
+    upstream.close();
+  }
+});

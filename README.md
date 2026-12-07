@@ -86,6 +86,14 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   "Priya Sharma (priya.sharma@example.com, +91 98765 43210)"; NVIDIA received "Vikram Kaur
   (om.nair@corp.invalid, +919293703632)" and the harness got the reply back with the real name.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.
+- **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
+  own (one short message), then both together: it shows the message, exactly what the service
+  received, and the reply, and fails if a private word got through. `check "your text"` tries
+  your own message.
+- **In a codespace:** the banner shows the codespace's address
+  (`https://<codespace>-8788.app.github.dev`). Set the port to Public in the Ports tab so
+  harnesses outside can call it; every request still needs the `ck_` key. Load the bundled
+  decision model first: `set -a; . data/models.env; set +a; npm run gateway`.
 - **Commands:** `cloak-gateway add` (another service, or replace one), `list`,
   `new-key <name>` (the old local key stops working), `remove <name>`. Options: `--port`
   (default 8788), `--host` (default 127.0.0.1, this computer only), `--dir`, `--rules`.
