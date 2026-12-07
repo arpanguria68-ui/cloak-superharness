@@ -2709,3 +2709,46 @@ test("53. Decision model everywhere: gateway, workbench and MCP free text cloak 
     for (const k of KEYS) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
   }
 });
+
+test("54. Real-model findings: lower-case names without a capital are asked about, everyday words are not, container localhost falls back", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  const { fetchUpstream, toDockerHost } = await import("../src/upstream-fetch.js");
+
+  // leaked with qwen2.5:1.5b: a lower-case name after "Remind" was never asked about
+  assert.deepEqual(candidateSpans("Remind haruka watanabe-sato at Kumamoto Shinkin Bank that her payment is due Friday."), ["Kumamoto Shinkin", "haruka watanabe-sato"]);
+  assert.deepEqual(candidateSpans("Contact priya raghunathan about the up-to-date statement; cc mehul."), ["priya raghunathan", "mehul"]);
+  // cloaked by the model although ordinary: "follow", "first", "Remind"; possessive 's dropped
+  assert.deepEqual(candidateSpans("Write one line to zoë ångström-lindqvist about her overdue invoice; ask bjørn to follow up."), ["zoë ångström-lindqvist", "bjørn"]);
+  assert.deepEqual(candidateSpans("Which customers should bjørn call first about zoë ångström-lindqvist's account?"), ["bjørn", "zoë ångström-lindqvist"]);
+  assert.deepEqual(candidateSpans("Please send the follow-up and the year-end report to the risk team by the long-term plan deadline."), []);
+
+  // in a container (Codespaces), 127.0.0.1 is tried first; host.docker.internal only when it doesn't answer
+  assert.equal(toDockerHost("http://127.0.0.1:11434/v1", true), "http://host.docker.internal:11434/v1");
+  assert.equal(toDockerHost("http://127.0.0.1:11434/v1", false), "http://127.0.0.1:11434/v1");
+  const calls: string[] = [];
+  const ok = new Response("{}", { status: 200 });
+  const sameContainer: typeof fetch = async (u) => { calls.push(String(u)); return ok; };
+  await fetchUpstream("http://127.0.0.1:11434/v1/models", {}, { inDocker: true, fetchImpl: sameContainer });
+  assert.deepEqual(calls, ["http://127.0.0.1:11434/v1/models"]);
+  calls.length = 0;
+  const onHost: typeof fetch = async (u) => {
+    calls.push(String(u));
+    if (String(u).includes("127.0.0.1")) throw new TypeError("fetch failed");
+    return ok;
+  };
+  await fetchUpstream("http://127.0.0.1:1234/v1/models", {}, { inDocker: true, fetchImpl: onHost });
+  assert.deepEqual(calls, ["http://127.0.0.1:1234/v1/models", "http://host.docker.internal:1234/v1/models"]);
+  calls.length = 0;
+  await fetchUpstream("http://127.0.0.1:1234/v1/chat/completions", {}, { inDocker: true, fetchImpl: onHost });
+  assert.deepEqual(calls, ["http://host.docker.internal:1234/v1/chat/completions"], "the address that answered is remembered");
+  // a cancelled request is not retried elsewhere; outside a container nothing is rewritten
+  calls.length = 0;
+  const ac = new AbortController();
+  ac.abort();
+  const aborting: typeof fetch = async (u) => { calls.push(String(u)); throw new Error("aborted"); };
+  await assert.rejects(fetchUpstream("http://127.0.0.1:5555/v1/models", { signal: ac.signal }, { inDocker: true, fetchImpl: aborting }));
+  assert.equal(calls.length, 1);
+  calls.length = 0;
+  await assert.rejects(fetchUpstream("http://127.0.0.1:6666/v1/models", {}, { inDocker: false, fetchImpl: aborting }));
+  assert.equal(calls.length, 1);
+});

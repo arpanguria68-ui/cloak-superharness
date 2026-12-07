@@ -166,12 +166,12 @@ export type Decider = ReturnType<typeof makeDecider>;
 // ------------------------------------------------------------------ typed prompts
 
 const OPTIONS = [
-  "the name of a private person (first name, surname, nickname or full name)",
+  "the name of a private person (first name, surname, nickname or full name, in any language or spelling, even in lower case)",
   "an organisation tied to a private person (their employer, bank, school, clinic, landlord)",
   "a private address or the town or area where a person lives",
   "an ID, account, policy, case or reference number of a person",
   "a contact detail (email, phone, username, handle)",
-  "not personal data (a common word, product, public place, public figure, job title, or generic term)"
+  "not personal data (an ordinary word, verb or instruction, a product, public place, public figure, job title, or generic term)"
 ];
 const OPTION_LABELS = ["PERSON", "ORG", "ADDRESS", "ID", "CONTACT", ""];
 
@@ -181,9 +181,18 @@ const STOP = new Set(
     "write draft send reply tell show find list summarise summarize explain help can could would should will shall may might must not no yes ok okay " +
     "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
     "today tomorrow yesterday mr mrs ms miss dr sir madam team customer client patient manager staff bank account loan card email phone " +
-    "who whom whose which where when what why how lives lived works worked wants wanted said says asked is was who's banks").split(/\s+/)
+    "who whom whose which where when what why how lives lived works worked wants wanted said says asked is was who's banks " +
+    // common verbs and adverbs that follow a cue or start a sentence ("ask bjørn to follow up", "call first", "Remind ...")
+    "remind reminds reminded follow follows followed up down out first last next back again soon now later also just only all any some each every " +
+    "more most other another same new due overdue paid pay payment invoice balance contact notify inform meet message check confirm review update " +
+    "approve sign share forward get give make take let keep need use know see look schedule book cancel join visit regarding re attached").split(/\s+/)
 );
-const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|neighbour|neighbor|friend|colleague|brother|sister|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
+const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|remind|contact|notify|inform|meet|message|text|thank|invite|cc|dear|hi|hello|regarding|attn|neighbour|neighbor|friend|colleague|boss|landlord|tenant|brother|sister|cousin|uncle|aunt|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
+/** everyday hyphenated words: not worth asking about */
+const COMPOUNDS = new Set(
+  ("e-mail follow-up check-in check-out sign-in sign-up log-in opt-in opt-out set-up year-end month-end real-time up-to-date well-known self-service " +
+    "co-signer re-send one-time long-term short-term part-time full-time high-risk low-risk non-profit pre-approved x-ray").split(/\s+/)
+);
 
 /**
  * Words and short phrases a person could be hiding in: capitalised runs ("Oluwaseun Adebayo-Okafor"),
@@ -193,7 +202,7 @@ const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|neighbour|neighb
 export function candidateSpans(text: string, max = 15): string[] {
   const out: string[] = [];
   const add = (s: string) => {
-    const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "");
+    const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "").replace(/['’]s$/u, "");
     if (t.length < 2 || out.includes(t) || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
     if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
     out.push(t);
@@ -217,6 +226,12 @@ export function candidateSpans(text: string, max = 15): string[] {
       words.push(w);
     }
     if (words.length) add(words.join(" "));
+  }
+  // lower-case hyphenated words ("watanabe-sato"), with the word before when it isn't a common one ("haruka watanabe-sato")
+  for (const m of text.matchAll(/(?<![\p{L}\p{M}'’-])(?:([\p{Ll}\p{M}'’]{2,})\s+)?(\p{Ll}[\p{Ll}\p{M}]+(?:-\p{Ll}[\p{Ll}\p{M}]+)+)(?![\p{L}\p{M}-])/gu)) {
+    const word = m[2];
+    if (COMPOUNDS.has(word) || word.split("-").every((w) => STOP.has(w))) continue;
+    add(m[1] && !STOP.has(m[1]) ? `${m[1]} ${word}` : word);
   }
   // letter-digit codes
   for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
