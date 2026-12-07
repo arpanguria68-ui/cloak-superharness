@@ -54,9 +54,33 @@ function fakeNameParts(state: CloakState): Map<string, string> {
   const size = state.vault.size();
   const hit = fakePartsCache.get(state.vault);
   if (hit && hit.size === size) return hit.map;
+  const map = namePartMap(state.vault.allRecords());
+  fakePartsCache.set(state.vault, { size, map });
+  return map;
+}
+
+/**
+ * The same map built only from the people whose stand-ins were in the request (`context`). A vault
+ * that has grown over many chats holds many fake names sharing a first name, so a lone "Nikhil" is
+ * ambiguous across the vault but not within the conversation that the reply answers.
+ */
+const scopedPartsCache = new Map<string, { vault: object; size: number; map: Map<string, string> }>();
+function contextNameParts(state: CloakState, context: string): Map<string, string> {
+  const size = state.vault.size();
+  const hit = scopedPartsCache.get(context);
+  if (hit && hit.vault === state.vault && hit.size === size) return hit.map;
+  const recs = state.vault.findCandidateFakesForText(context).filter((r) => r.fake && context.includes(r.fake));
+  const map = namePartMap(recs);
+  scopedPartsCache.delete(context);
+  scopedPartsCache.set(context, { vault: state.vault, size, map });
+  if (scopedPartsCache.size > 32) scopedPartsCache.delete(scopedPartsCache.keys().next().value!);
+  return map;
+}
+
+function namePartMap(records: Iterable<VaultRecordLike>): Map<string, string> {
   const found = new Map<string, Set<string>>();
   const realParts = new Set<string>();
-  for (const rec of state.vault.allRecords()) {
+  for (const rec of records) {
     if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
     const fw = rec.fake.trim().split(/\s+/);
     const rw = rec.real.trim().split(/\s+/);
@@ -75,14 +99,19 @@ function fakeNameParts(state: CloakState): Map<string, string> {
   for (const [f, reals] of found) {
     if (reals.size === 1 && !realParts.has(f) && !isNameStopword(f)) map.set(f, [...reals][0]);
   }
-  fakePartsCache.set(state.vault, { size, map });
   return map;
 }
+type VaultRecordLike = { concept: string; handling: string; fake: string; real: string };
 
 export function decodeText(
   cloakedText: string,
   state: CloakState,
-  opts?: { allowHybridFuzzy?: boolean }
+  opts?: {
+    allowHybridFuzzy?: boolean;
+    /** the cloaked text the reply answers (the request as sent): settles lone name parts that are
+     *  ambiguous across the whole vault but not within this conversation */
+    context?: string;
+  }
 ): { restored: string; restoredCount: number; residualWarnings: string[] } {
   if (!cloakedText) return { restored: "", restoredCount: 0, residualWarnings: [] };
 
@@ -120,9 +149,10 @@ export function decodeText(
 
   // 1b. Lone parts of a fake name ("Dear Pari,") back to the matching real part
   const parts = fakeNameParts(state);
-  if (parts.size > 0) {
+  const scoped = opts?.context ? contextNameParts(state, opts.context) : undefined;
+  if (parts.size > 0 || scoped?.size) {
     out = out.replace(/(?<![A-Za-z0-9_])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g, (w) => {
-      const real = parts.get(w.toLowerCase());
+      const real = parts.get(w.toLowerCase()) ?? scoped?.get(w.toLowerCase());
       if (!real) return w;
       restoredCount++;
       return real;

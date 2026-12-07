@@ -88,6 +88,8 @@ interface Slot {
   role: string;
   /** "query" = the newest user message; "data" = history, tool output, attached text */
   scope: "query" | "data" | "trusted";
+  /** typed by the person (a user message's text), not a system prompt, tool output or attachment */
+  typed?: boolean;
   get: () => string;
   set: (v: string) => void;
 }
@@ -119,14 +121,15 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
     if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
     const role = String(m.role ?? "");
     const scope: Slot["scope"] = role === "user" ? (i === lastUser ? "query" : "data") : role === "tool" || role === "function" ? "data" : "trusted";
+    const typed = role === "user";
     if (typeof m.content === "string") {
-      slots.push({ role, scope, get: () => m.content as string, set: (v) => (m.content = v) });
+      slots.push({ role, scope, typed, get: () => m.content as string, set: (v) => (m.content = v) });
     } else if (Array.isArray(m.content)) {
       for (let p = 0; p < m.content.length; p++) {
         const part = m.content[p];
         const t = part?.type;
         if (t === "text" || t === "input_text") {
-          slots.push({ role, scope, get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
+          slots.push({ role, scope, typed, get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
         } else if (t === "file") {
           const f = part.file ?? {};
           if (!f.file_data) throw new GatewayError(400, "Attach files inline (file_data). Uploaded file ids can't be checked for personal data.", "invalid_request_error", "file_id_unsupported");
@@ -395,7 +398,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       let replaced = 0;
       if (deps.textModel) {
         try {
-          replaced += (await deps.textModel(slots.map((s) => s.get()), state)).added;
+          replaced += (await deps.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
         } catch (e) {
           throw new GatewayError(503, (e as Error).message, "text_model_unavailable", "text_model_unavailable");
         }
@@ -458,7 +461,9 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         throw new GatewayError(up.status >= 500 ? 502 : up.status, `${conn.name}: ${msg}`, "upstream_error");
       }
 
-      const decodeOut = (s: string) => decodeText(s, state).restored;
+      // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
+      const sentText = slots.map((s) => s.get()).join("\n");
+      const decodeOut = (s: string) => decodeText(s, state, { context: sentText }).restored;
       res.setHeader("x-cloak-values-replaced", String(replaced));
 
       if (!stream) {

@@ -27,7 +27,10 @@ export interface TextSpan {
   /** label from the model: PERSON, ORG, ADDRESS, ... (free form; mapped to a Cloak type) */
   label: string;
 }
-export type TextDetector = (text: string) => Promise<TextSpan[]>;
+/** `typed`: false for text the person didn't type (system prompt, tool output, attachments) */
+export type TextDetector = (text: string, info?: { typed?: boolean }) => Promise<TextSpan[]>;
+/** A text to check; a plain string counts as typed */
+export type SeedText = string | { text: string; typed?: boolean };
 
 export interface TextModelConfig {
   kind: "llm" | "ner";
@@ -243,16 +246,18 @@ export interface TextModelRun {
 export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number; onError?: (e: Error) => void }) {
   const cache = new Map<string, TextSpan[]>();
   const max = opts?.cacheSize ?? 2000;
-  return async (texts: string[], state: CloakState): Promise<TextModelRun> => {
+  return async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
     const run: TextModelRun = { added: 0, failed: 0 };
     await Promise.all(
-      texts.map(async (text) => {
+      texts.map(async (item) => {
+        const text = typeof item === "string" ? item : item.text;
+        const typed = typeof item === "string" ? true : item.typed !== false;
         if (!text || text.trim().length < 3) return;
-        const k = crypto.createHash("sha256").update(text).digest("base64url");
+        const k = crypto.createHash("sha256").update(`${typed ? "t" : "o"}:${text}`).digest("base64url");
         let spans = cache.get(k);
         if (!spans) {
           try {
-            spans = await detect(text);
+            spans = await detect(text, { typed });
           } catch (e) {
             run.failed++;
             opts?.onError?.(e as Error);

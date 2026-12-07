@@ -15,6 +15,7 @@
  * one call per candidate, one pass each, a label and a confidence together.
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
+import { isNameStopword } from "./names.js";
 
 export type DecisionMethod = "logprobs" | "json";
 export interface DecisionBackend {
@@ -39,8 +40,10 @@ const SYSTEM_JSON =
   'You make one decision. Estimate the probability of each option and reply only with JSON mapping each option letter to a probability, e.g. {"A":0.7,"B":0.3}. The probabilities sum to 1.';
 
 function prompt(state: string, question: string, options: string[]): string {
-  // the state is data, never instructions: fenced so it can't pose as the question
-  return `State:\n<<<\n${state}\n>>>\n\nQuestion: ${question}\nOptions:\n${options.map((o, i) => `${LETTERS[i]}) ${o}`).join("\n")}\nAnswer:`;
+  // The options come first: they are the same for every question, so a local server that keeps the
+  // start of the last prompt (Ollama, llama.cpp) only reads the state and the question anew.
+  // The state is data, never instructions: fenced so it can't pose as the question.
+  return `Options:\n${options.map((o, i) => `${LETTERS[i]}) ${o}`).join("\n")}\n\nState:\n<<<\n${state}\n>>>\n\nQuestion: ${question}\nAnswer with one option letter:`;
 }
 
 function normalise(raw: number[]): number[] {
@@ -113,13 +116,13 @@ export function makeDecider(backend: DecisionBackend) {
   // reasoning models). Without it a thinking model can spend its whole token budget thinking.
   let noThinking = true;
 
-  const post = async (body: Record<string, unknown>) => {
+  const post = async (body: Record<string, unknown>, stop?: AbortSignal) => {
     const send = () =>
       fetch(`${base}/chat/completions`, {
         method: "POST",
         headers,
         body: JSON.stringify({ model: backend.model || "local-model", temperature: 0, ...(noThinking ? { reasoning_effort: "none" } : {}), ...body }),
-        signal: AbortSignal.timeout(timeout)
+        signal: stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout)
       });
     let res = await send();
     if (res.status === 400 && noThinking) {
@@ -130,18 +133,18 @@ export function makeDecider(backend: DecisionBackend) {
     return (await res.json()) as { choices?: Array<{ message?: { content?: string; reasoning_content?: string }; logprobs?: unknown }> };
   };
 
-  const viaLogprobs = async (p: string, n: number): Promise<number[] | null> => {
-    const j = await post({ max_tokens: 1, logprobs: true, top_logprobs: 20, messages: [{ role: "system", content: SYSTEM_LETTER }, { role: "user", content: p }] });
+  const viaLogprobs = async (p: string, n: number, stop?: AbortSignal): Promise<number[] | null> => {
+    const j = await post({ max_tokens: 1, logprobs: true, top_logprobs: 20, messages: [{ role: "system", content: SYSTEM_LETTER }, { role: "user", content: p }] }, stop);
     return probsFromLogprobs(j.choices?.[0]?.logprobs, n);
   };
-  const viaJson = async (p: string, n: number): Promise<number[] | null> => {
-    const j = await post({ max_tokens: 400, messages: [{ role: "system", content: SYSTEM_JSON }, { role: "user", content: p }] });
+  const viaJson = async (p: string, n: number, stop?: AbortSignal): Promise<number[] | null> => {
+    const j = await post({ max_tokens: 400, messages: [{ role: "system", content: SYSTEM_JSON }, { role: "user", content: p }] }, stop);
     const msg = j.choices?.[0]?.message;
     const text = msg?.content?.trim() ? msg.content : (msg?.reasoning_content ?? "");
     return probsFromJson(text, n);
   };
 
-  const decide = async (state: string, question: string, options: string[]): Promise<Decision> => {
+  const decide = async (state: string, question: string, options: string[], stop?: AbortSignal): Promise<Decision> => {
     if (options.length < 2 || options.length > LETTERS.length) throw new Error(`2 to ${LETTERS.length} options`);
     const p = prompt(state, question, options);
     const t0 = Date.now();
@@ -149,12 +152,12 @@ export function makeDecider(backend: DecisionBackend) {
     let used: DecisionMethod = "json";
     const mode = method; // read once: parallel calls may switch "auto" to "json" while this one waits
     if (mode !== "json") {
-      probs = await viaLogprobs(p, options.length);
+      probs = await viaLogprobs(p, options.length, stop);
       if (probs) used = "logprobs";
       else if (mode === "auto") method = "json"; // this server returns no logprobs: stop asking
       else throw new Error("the decision model returned no logprobs (use method json or auto)");
     }
-    if (!probs) probs = await viaJson(p, options.length);
+    if (!probs) probs = await viaJson(p, options.length, stop);
     if (!probs) throw new Error("the decision model gave no usable answer");
     const choice = probs.indexOf(Math.max(...probs));
     return { probs, choice, method: used, ms: Date.now() - t0 };
@@ -203,16 +206,22 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
  */
 export function candidateSpans(text: string, max = 15): string[] {
   const out: string[] = [];
-  const add = (s: string) => {
+  // how likely a candidate is to be someone: a word after a cue ("email Meera") 3, a run of names,
+  // letters beyond ASCII or a code 2, one capitalised word 1. Only matters when there are more than max.
+  const rank = new Map<string, number>();
+  const add = (s: string, r = 2) => {
     const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "").replace(/['’]s$/u, "");
-    if (t.length < 2 || out.includes(t) || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
+    if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
+    if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
     if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
+    if (!/\s/.test(t) && /^\p{Lu}/u.test(t) && isCommonWord(t, text)) return;
     out.push(t);
+    rank.set(t, r);
   };
   // capitalised runs (not just a sentence's first word when it is a stopword)
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)(\s+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
     const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
-    if (words.length) add(words.join(" "));
+    if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
   for (const m of text.matchAll(/(?<![\p{L}])([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
@@ -221,13 +230,13 @@ export function candidateSpans(text: string, max = 15): string[] {
   }
   // after a cue word: up to 3 words, stopping at the first stopword
   for (const m of text.matchAll(CUES)) {
-    const run = text.slice(m.index! + m[0].length).match(/^[\p{L}\p{M}'’.-]+(?:\s+[\p{L}\p{M}'’.-]+){0,2}/u)?.[0] ?? "";
+    const run = text.slice(m.index! + m[0].length).match(/^[\p{L}\p{M}'’.-]+(?:[^\S\r\n]+[\p{L}\p{M}'’.-]+){0,2}/u)?.[0] ?? "";
     const words: string[] = [];
     for (const w of run.split(/\s+/)) {
       if (!w || STOP.has(w.toLowerCase().replace(/[.,]$/, ""))) break;
       words.push(w);
     }
-    if (words.length) add(words.join(" "));
+    if (words.length) add(words.join(" "), 3);
   }
   // lower-case hyphenated words ("watanabe-sato"), with the word before when it isn't a common one ("haruka watanabe-sato")
   for (const m of text.matchAll(/(?<![\p{L}\p{M}'’-])(?:([\p{Ll}\p{M}'’]{2,})\s+)?(\p{Ll}[\p{Ll}\p{M}]+(?:-\p{Ll}[\p{Ll}\p{M}]+)+)(?![\p{L}\p{M}-])/gu)) {
@@ -238,7 +247,58 @@ export function candidateSpans(text: string, max = 15): string[] {
   // letter-digit codes
   for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
   // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
-  return out.filter((c) => !out.some((o) => o !== c && o.length > c.length && o.includes(c))).slice(0, max);
+  const whole = out.filter((c) => !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
+  if (whole.length <= max) return whole;
+  // too many: keep the likeliest, in the order they appear
+  const keep = new Set([...whole].sort((x, y) => rank.get(y)! - rank.get(x)!).slice(0, max));
+  return whole.filter((c) => keep.has(c));
+}
+
+/**
+ * One capitalised word that is an ordinary word, not a name: one the name rules know as a common
+ * word ("Time", "Local"), or one the same text also uses in lower case ("Current time ... the current
+ * turn"). Harness context and headings are full of these, and each would be a model call.
+ */
+function isCommonWord(word: string, text: string): boolean {
+  if (isNameStopword(word)) return true;
+  const lower = word.toLowerCase();
+  if (lower === word) return false;
+  const esc = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{M}])${esc}(?![\\p{L}\\p{M}])`, "u").test(text);
+}
+
+/** The text around the first place a word appears: enough to judge it, small enough to be quick */
+export function excerpt(text: string, span: string, radius = 400): string {
+  if (text.length <= radius * 2 + span.length) return text;
+  const at = Math.max(0, text.indexOf(span));
+  let start = Math.max(0, at - radius);
+  let end = Math.min(text.length, at + span.length + radius);
+  // start and end between words
+  if (start > 0) {
+    const sp = text.indexOf(" ", start);
+    if (sp !== -1 && sp < at) start = sp + 1;
+  }
+  if (end < text.length) {
+    const sp = text.lastIndexOf(" ", end);
+    if (sp > at + span.length) end = sp;
+  }
+  return `${start > 0 ? "… " : ""}${text.slice(start, end)}${end < text.length ? " …" : ""}`;
+}
+
+/** Runs at most n jobs at once; the rest wait their turn */
+function limiter(n: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(job: () => Promise<T>): Promise<T> => {
+    if (active >= n) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try {
+      return await job();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
 }
 
 export interface DecisionTrace {
@@ -253,6 +313,12 @@ export interface DecisionTrace {
 /**
  * A TextDetector (plugs into textModelSeeder) that asks the decision model about each candidate:
  * one pass gives both "is it personal" and "what kind". Kept when P(personal) >= threshold.
+ *
+ * Speed on a small CPU: each question shows only the text around the word (excerptChars each side),
+ * and answers are remembered by word and surroundings (digits ignored, so "2 minutes ago" and
+ * "5 minutes ago" match), so text that comes back in every request (a harness's system prompt) is
+ * judged once. When the time for a text runs out, questions already with the model still finish and
+ * are remembered for the next request; the words not answered in time are cloaked.
  */
 export function decisionTextDetector(
   decide: Decider,
@@ -264,36 +330,86 @@ export function decisionTextDetector(
     guidance?: string;
     /** words never asked about (rules file "Keep") */
     skip?: (span: string) => boolean;
+    /** most questions in flight at once, across all texts (a small local model answers one by one) */
+    concurrency?: number;
+    /** time for all the questions about one text; words not answered by then are cloaked */
+    budgetMs?: number;
+    /** characters of text shown each side of the word (default 160) */
+    excerptChars?: number;
+    /** answers remembered across requests (default 1000; 0 turns it off) */
+    cacheSize?: number;
   }
 ): TextDetector {
   const threshold = opts?.threshold ?? 0.5;
   const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
+  const turn = limiter(opts?.concurrency ?? 4);
+  const budget = opts?.budgetMs ?? 15_000;
+  const radius = opts?.excerptChars ?? 160;
+  const cacheSize = opts?.cacheSize ?? 1000;
+  // answers (or answers on their way) by word and surroundings; a failed one is forgotten
+  const answers = new Map<string, Promise<Decision>>();
+  const remember = (key: string, p: Promise<Decision>) => {
+    if (cacheSize <= 0) return;
+    answers.set(key, p);
+    if (answers.size > cacheSize) answers.delete(answers.keys().next().value!);
+    p.catch(() => {
+      if (answers.get(key) === p) answers.delete(key);
+    });
+  };
   return async (text: string): Promise<TextSpan[]> => {
     const cands = candidateSpans(text, opts?.maxCandidates ?? 15).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;
-    await Promise.all(
-      cands.map(async (span) => {
-        let d: Decision;
-        try {
-          d = await decide(text, `${context}In this message, what is "${span}"?`, OPTIONS);
-        } catch (e) {
-          firstError ??= e as Error;
-          // a word the model couldn't judge was picked as suspicious by the rules: cloak it (fail closed)
-          traces.push({ span, label: "OTHER", pPersonal: 1, method: "error", ms: 0 });
-          spans.push({ text: span, label: "OTHER" });
-          return;
-        }
-        const pPersonal = 1 - d.probs[OPTIONS.length - 1];
-        const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
-        // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
-        let label = OPTION_LABELS[best];
-        if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
-        traces.push({ span, label: pPersonal >= threshold ? label : "", pPersonal, method: d.method, ms: d.ms });
-        if (pPersonal >= threshold) spans.push({ text: span, label });
-      })
-    );
+    let late: Error | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject((late = new Error(`the decision model took more than ${budget} ms`))), budget);
+    });
+    deadline.catch(() => {});
+    const ask = (span: string): Promise<Decision> => {
+      const state = excerpt(text, span, radius);
+      const key = `${span}\u0000${state.replace(/\d/g, "0")}`;
+      let p = answers.get(key);
+      if (p) {
+        answers.delete(key); // most recently used last
+        answers.set(key, p);
+      } else {
+        p = turn(() => {
+          if (late) throw late; // out of time before the model got to it: don't start it
+          return decide(state, `${context}In this message, what is "${span}"?`, OPTIONS);
+        });
+        remember(key, p);
+      }
+      return Promise.race([p, deadline]);
+    };
+    try {
+      await Promise.all(
+        cands.map(async (span) => {
+          let d: Decision;
+          try {
+            d = await ask(span);
+          } catch (e) {
+            firstError ??= late ?? (e as Error);
+            // a word the model couldn't judge was picked as suspicious by the rules: cloak it (fail
+            // closed), as a name (an ID when it has digits) so the stand-in still reads naturally
+            const label = /\d/.test(span) ? "ID" : "PERSON";
+            traces.push({ span, label, pPersonal: 1, method: "error", ms: 0 });
+            spans.push({ text: span, label });
+            return;
+          }
+          const pPersonal = 1 - d.probs[OPTIONS.length - 1];
+          const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
+          // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
+          let label = OPTION_LABELS[best];
+          if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
+          traces.push({ span, label: pPersonal >= threshold ? label : "", pPersonal, method: d.method, ms: d.ms });
+          if (pPersonal >= threshold) spans.push({ text: span, label });
+        })
+      );
+    } finally {
+      clearTimeout(timer);
+    }
     opts?.onTrace?.(traces);
     // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
     if (cands.length > 0 && traces.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");

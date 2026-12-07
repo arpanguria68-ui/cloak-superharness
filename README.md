@@ -223,6 +223,10 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | `CLOAK_DECISION_THRESHOLD` | `0.5` | Cloak a word when P(personal) is at least this |
 | `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
 | `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
+| `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits); questions already with the model finish and their answers are used next time |
+| `CLOAK_DECISION_CONCURRENCY` | `4` | Questions sent to the decision server at once |
+| `CLOAK_DECISION_EXCERPT_CHARS` | `160` | Characters of text shown each side of a word. Fewer is faster on a small CPU; more gives the model more to go on |
+| `CLOAK_MODEL_SCOPE` | `user` | `user`: the decision and text models read only what the person typed (user messages). `all`: system prompts, tool output and attachments too (slower). Your rules and the built-in patterns always read everything |
 | `CLOAK_DECISION_KEY` | | API key for the decision server, if it needs one |
 | `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |
 | `CLOAK_DECISION_REQUIRED` | off | Refuse the request (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
@@ -230,6 +234,16 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
 remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
 history is not judged again each turn.
+
+Each question carries only the text around the word (160 characters each side by default), not the
+whole message, and puts the fixed part (the options) first, so a local server that keeps the start
+of the previous prompt (Ollama, llama.cpp) reads only the new part. Answers are remembered by word
+and surroundings, with digits ignored: text that comes back in every request, like a harness's
+system prompt with its clock, is judged once, not every turn. In a codespace, `start.sh` keeps
+Ollama's models loaded for 24 hours (`OLLAMA_KEEP_ALIVE`) and loads the decision model at start. A capitalised word that is an
+ordinary word ("Current", "Use", or one the same text also uses in lower case) is not asked about.
+When a reply shortens a stand-in name to its first name or surname ("Hi Nikhil,"), it is restored
+to the real one as long as it points to one person in the request the reply answers.
 
 ## Your own rules: one file, no code
 

@@ -23,7 +23,13 @@ if [ -f data/models.env ]; then
     [ -n "${!k:-}" ] || export "$k=$v"
   done <data/models.env
   if command -v ollama >/dev/null 2>&1 && ! curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then
-    nohup ollama serve >/tmp/ollama.log 2>&1 &
+    # keep models loaded between requests (Ollama unloads after 5 idle minutes, and loading again is slow)
+    OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-24h}" nohup ollama serve >/tmp/ollama.log 2>&1 &
+    for _ in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
+  fi
+  # load the decision model now, in the background, so the first request doesn't wait for it
+  if [ -n "${CLOAK_DECISION_MODEL:-}" ] && curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then
+    curl -s http://127.0.0.1:11434/api/generate -d "{\"model\":\"$CLOAK_DECISION_MODEL\",\"keep_alive\":\"${OLLAMA_KEEP_ALIVE:-24h}\"}" >/dev/null 2>&1 &
   fi
   echo "Cloak: local models from data/models.env (${CLOAK_DECISION_MODEL:-${CLOAK_TEXT_MODEL:-?}}, embeddings ${LMSTUDIO_EMBED_MODEL:-?})"
 fi
