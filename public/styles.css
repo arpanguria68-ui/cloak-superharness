@@ -412,3 +412,19 @@ textarea, input, select {
 .words-try-result .blocked { color: #ffa198; }
 .words-try-result .note { color: var(--muted); font-size: 12px; margin-top: 4px; }
 @media (max-width: 760px) { .words-grid { grid-template-columns: minmax(0, 1fr); } .words-box p { min-height: 0; } }
+
+/* ---------- Gateway traffic ---------- */
+.traffic-auto { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-right: 4px; }
+.traffic-row { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 6px; background: var(--code-bg); }
+.traffic-row summary { display: flex; align-items: center; gap: 10px; padding: 7px 10px; cursor: pointer; font-size: 12px; list-style: none; min-width: 0; }
+.traffic-row summary::-webkit-details-marker { display: none; }
+.traffic-row[open] summary { border-bottom: 1px solid var(--border); }
+.traffic-time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+.traffic-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-who .muted { color: var(--muted); }
+.traffic-num { flex: none; color: var(--text-secondary); font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+.traffic-detail { padding: 8px 10px 10px; font-size: 12px; }
+.traffic-label { color: var(--muted); font-size: 11px; margin: 6px 0 3px; }
+.traffic-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 0; }
+.traffic-meta { color: var(--muted); font-size: 11px; margin-top: 6px; overflow-wrap: anywhere; }
+.traffic-meta a { color: var(--accent, #58a6ff); }

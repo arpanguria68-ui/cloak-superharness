@@ -16,8 +16,9 @@ import { SchemaStore } from "./schema-store.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
 import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
-import { getLangfuseEnvStatus, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
-import { getLangSmithEnvStatus, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
+import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
+import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
+import { GatewayTraffic, summarize, type GatewayCall } from "./gateway-traffic.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
@@ -133,6 +134,17 @@ export function createApp(opts?: {
   const datasetStore = new DatasetStore();
   const batchManager = new BatchJobManager();
   const metricsStore = new MetricsStore(200);
+  // Gateway calls (stand-in text only, in memory) for the traffic view; sent on to Langfuse / LangSmith when set up
+  const traffic = new GatewayTraffic(500);
+  const onGatewayCall = (call: GatewayCall) => {
+    traffic.record(call);
+    const lf = getLangfuseEnvStatus();
+    const ls = getLangSmithEnvStatus();
+    if (!(lf.enabled && lf.hasEnvKeys) && !(ls.enabled && ls.hasEnvKey)) return;
+    void Promise.all([traceGatewayCallWithLangfuse(call), traceGatewayCallWithLangSmith(call)]).then(([a, b]) => {
+      call.trace = { langfuse: a.traceUrl, langsmith: b.runId, error: a.error ?? b.error };
+    });
+  };
   // Guardrail rules persist next to the vault (Docker: /data/vault/guardrails.json); memory-only otherwise
   const vaultPath = opts?.persistPath ?? process.env.CLOAK_VAULT_PATH;
   const guardStore = new GuardrailStore(
@@ -348,7 +360,8 @@ export function createApp(opts?: {
     classify,
     ownerExists: (userId) => authOff || !!userStore.get(userId),
     vaultFor: ownerVault,
-    textModel
+    textModel,
+    onCall: onGatewayCall
   });
 
   // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys
@@ -523,6 +536,27 @@ export function createApp(opts?: {
       connections: gatewayStore.listConnections(me),
       keys: gatewayStore.listKeys(me)
     });
+  });
+
+  // What went through the gateway: your own calls (admins: everyone's, plus requests with no valid key)
+  app.get("/api/gateway/traffic", (req, res) => {
+    const me = userOf(res);
+    const all = me.role === "admin" && req.query.all !== "0";
+    const calls = traffic.list({ owner: all ? undefined : me.id, limit: Math.min(500, Number(req.query.limit) || 200) });
+    const lf = getLangfuseEnvStatus();
+    const ls = getLangSmithEnvStatus();
+    res.json({
+      scope: all ? "everyone" : "mine",
+      summary: summarize(calls),
+      calls,
+      tracing: { langfuse: lf.enabled && lf.hasEnvKeys ? lf.baseUrl : null, langsmith: ls.enabled && ls.hasEnvKey ? ls.project : null }
+    });
+  });
+
+  app.post("/api/gateway/traffic/clear", (_req, res) => {
+    const me = userOf(res);
+    traffic.clear(me.role === "admin" ? undefined : me.id);
+    res.json({ ok: true });
   });
 
   app.post("/api/gateway/connections", (req, res) => {

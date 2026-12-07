@@ -464,6 +464,41 @@
         <div><strong>Retrieved Rows:</strong> <span id="retrievedLabel">-</span></div>
       </div>
 
+      <div class="card eval-card" id="trafficCard">
+        <div class="card-head">
+          <div>
+            <h3>Gateway traffic</h3>
+            <div class="subtitle" id="trafficSubtitle">Calls your apps made through the gateway. Text is shown only as the AI service saw it: stand-ins, never the real values. Kept in memory until the server restarts.</div>
+          </div>
+          <div class="btn-row" style="margin-top:0;">
+            <label class="traffic-auto"><input type="checkbox" id="trafficAuto" checked /> Live</label>
+            <button id="trafficRefreshBtn" class="btn small">Refresh</button>
+            <button id="trafficClearBtn" class="btn small">Clear</button>
+          </div>
+        </div>
+        <div class="eval-kpis" id="trafficKpis" aria-live="polite"></div>
+        <figure class="viz">
+          <figcaption>
+            <span class="viz-title">Time per call</span>
+            <span class="viz-sub">Last 40 calls, oldest on the left. Cloak's own work vs. waiting for the AI service</span>
+          </figcaption>
+          <div class="viz-legend" id="trafficLegend"></div>
+          <div class="viz-plot" id="trafficPlot"></div>
+        </figure>
+        <figure class="viz" style="margin-top:10px;">
+          <figcaption><span class="viz-title">By AI service</span></figcaption>
+          <div id="trafficByConn"></div>
+        </figure>
+        <figure class="viz" style="margin-top:10px;">
+          <figcaption>
+            <span class="viz-title">Recent calls</span>
+            <span class="viz-sub">Click a call to see what the AI service received and sent back</span>
+          </figcaption>
+          <div id="trafficCalls"></div>
+        </figure>
+        <div class="subtitle" id="trafficTracing" style="margin-top:8px;"></div>
+      </div>
+
       <div class="card eval-card" id="evalDashboard">
         <div class="card-head">
           <div>

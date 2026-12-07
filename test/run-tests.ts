@@ -3231,3 +3231,97 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     upstream.close();
   }
 });
+
+test("59. Gateway traffic: every call is recorded with stand-ins only (worked, streamed, failed, bad key, Anthropic style)", async () => {
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      if (req.url?.endsWith("/models")) {
+        res.setHeader("content-type", "application/json");
+        return void res.end(JSON.stringify({ data: [{ id: "mock-1" }] }));
+      }
+      const body = JSON.parse(raw);
+      const last = String(body.messages.at(-1).content);
+      if (body.model === "broken") {
+        res.statusCode = 500;
+        res.setHeader("content-type", "application/json");
+        return void res.end(JSON.stringify({ error: { message: "upstream exploded" } }));
+      }
+      const reply = `Noted: ${last}`;
+      if (body.stream) {
+        res.setHeader("content-type", "text/event-stream");
+        const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+        for (let i = 0; i < reply.length; i += 5) send({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: reply.slice(i, i + 5) } }] });
+        send({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] });
+        return void res.end("data: [DONE]\n\n");
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }], usage: { prompt_tokens: 11, completion_tokens: 7 } }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "traffic-salt", gatewayPath: null, guardrailsPath: null });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${base}${url}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const traffic = async (n: number) => {
+    for (let i = 0; i < 50; i++) {
+      const t = await (await call("GET", "/api/gateway/traffic")).json();
+      if (t.summary.total >= n) return t;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return (await call("GET", "/api/gateway/traffic")).json();
+  };
+  try {
+    const con = await (await call("POST", "/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "mock-1" })).json();
+    const { secret } = await (await call("POST", "/api/gateway/keys", { name: "traffic test", connectionId: con.connection.id })).json();
+    const auth = { authorization: `Bearer ${secret}` };
+    const text = "Please email Meera Iyer at meera.iyer@example.com about the invoice.";
+
+    assert.equal((await call("POST", "/v1/chat/completions", { messages: [{ role: "user", content: "hi" }] })).status, 401);
+    const ok = await (await call("POST", "/v1/chat/completions", { model: "default", messages: [{ role: "user", content: text }] }, auth)).json();
+    assert.match(ok.choices[0].message.content, /Meera Iyer at meera\.iyer@example\.com/);
+    const streamed = await (await call("POST", "/v1/chat/completions", { model: "default", stream: true, messages: [{ role: "user", content: text }] }, auth)).text();
+    assert.match(streamed, /\[DONE\]/);
+    assert.equal((await call("POST", "/v1/chat/completions", { model: "broken", messages: [{ role: "user", content: text }] }, auth)).status, 502);
+    const anth = await call("POST", "/v1/messages", { model: "default", max_tokens: 50, messages: [{ role: "user", content: text }] }, { ...auth, "anthropic-version": "2023-06-01" });
+    assert.equal(anth.status, 200);
+
+    const t = await traffic(5);
+    const wire = JSON.stringify(t);
+    assert.ok(!/meera|iyer/i.test(wire), "the traffic view holds stand-ins only");
+    assert.equal(t.scope, "everyone");
+    assert.deepEqual({ total: t.summary.total, ok: t.summary.ok, errors: t.summary.errors, refused: t.summary.refused }, { total: 5, ok: 3, errors: 1, refused: 1 });
+    const [a, failed, s, o, refused] = t.calls; // newest first
+    assert.equal(refused.status, "refused");
+    assert.equal(refused.owner, "");
+    assert.equal(o.status, "ok");
+    assert.equal(o.model, "mock-1");
+    assert.equal(o.connectionName, "Mock");
+    assert.equal(o.keyName, "traffic test");
+    assert.ok(o.replaced >= 2, String(o.replaced));
+    assert.match(o.sent, /about the invoice\./);
+    assert.match(o.reply, /^Noted: .*about the invoice\./);
+    assert.deepEqual([o.inputTokens, o.outputTokens], [11, 7]);
+    assert.ok(o.cloakMs >= 0 && o.providerMs >= 0 && o.ms >= o.providerMs);
+    assert.equal(s.stream, true);
+    assert.match(s.reply, /^Noted: /);
+    assert.equal(failed.status, "error");
+    assert.equal(failed.httpStatus, 502);
+    assert.match(failed.error, /upstream exploded/);
+    assert.ok(failed.replaced >= 2, "values hidden before a failed call are still counted");
+    assert.equal(a.api, "anthropic");
+    assert.equal(a.status, "ok");
+    assert.match(a.reply, /^Noted: /);
+    assert.deepEqual(t.summary.byConnection.map((c: { name: string; calls: number }) => [c.name, c.calls]), [["Mock", 4]]);
+    assert.deepEqual(t.tracing, { langfuse: null, langsmith: null });
+
+    await call("POST", "/api/gateway/traffic/clear");
+    assert.equal((await (await call("GET", "/api/gateway/traffic")).json()).summary.total, 0);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});

@@ -23,6 +23,8 @@ npm start
 
 Cloak works as a connector for agent harnesses, IDEs, SDKs and automation tools. It provides remote MCP with OAuth (Claude.ai and Desktop custom connectors, ChatGPT), MCP with a bearer key (Claude Code, Cursor, VS Code, Windsurf, Agents SDK, LangChain, n8n), the Anthropic Messages API (Claude Code via `ANTHROPIC_BASE_URL`, Anthropic SDKs) and OpenAI Chat Completions. See [CONNECTORS.md](CONNECTORS.md). The Gateway card's **Connect a harness** picker generates each setup with your address and key.
 
+**Gateway traffic** (right side of the web app) lists every call apps make through the gateway, refreshed every 5 seconds: worked, failed, blocked or bad key, time split between Cloak and the AI service, values hidden, tokens, and per call what the service received and sent back. Text is kept only as the service saw it (stand-ins, never real values), in memory until restart. Admins see everyone's calls, other users their own. With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, or `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`, each call is also sent there as a trace, stand-ins only.
+
 ## Gateway: use Cloak from any app
 
 Superharness is also an OpenAI-compatible endpoint. Apps send requests with a Cloak key. Every
