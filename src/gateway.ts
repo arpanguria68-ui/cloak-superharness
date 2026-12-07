@@ -35,6 +35,8 @@ export interface GatewayDeps {
   vaultFor?: (owner: string) => CloakState;
   /** optional custom model for personal data in typed text (adds to the rules, never removes) */
   textModel?: TextModelSeeder;
+  /** what a wrong-key answer tells the caller to do (default: the web app's Gateway card) */
+  keyHelp?: string;
 }
 
 type ContentPart = {
@@ -224,7 +226,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     const key = presented ? store.verifyKey(presented) : undefined;
     if (!key || !deps.ownerExists(key.owner)) {
       authThrottle.fail(`gw:${ip}`);
-      throw new GatewayError(401, "Invalid Cloak gateway key. Create one on the Gateway card.", "authentication_error", "invalid_api_key");
+      throw new GatewayError(401, `Invalid Cloak gateway key. ${deps.keyHelp ?? "Create one on the Gateway card."}`, "authentication_error", "invalid_api_key");
     }
     authThrottle.succeed(`gw:${ip}`);
     const conn = store.getConnection(key.connectionId);

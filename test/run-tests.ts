@@ -3175,6 +3175,34 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     const contactFirst = Object.assign(async (_s: string, q: string) => ({ probs: /haruka/.test(q) ? [0.1, 0, 0, 0.1, 0.7, 0.1] : [0, 0, 0, 0, 0.9, 0.1], choice: 4, method: "json" as const, ms: 1 }), { currentMethod: () => "json" as const });
     const found = await decisionTextDetector(contactFirst as never)("Write to haruka tanaka at haruka@x.example or 98765 43210");
     assert.deepEqual(found.find((s) => s.text === "haruka tanaka")?.label, "PERSON");
+
+    // a word wrongly saved as private (as "two-line" was in the codespace) can be forgotten;
+    // other saved names keep their stand-ins
+    const { CloakState, hmacKey } = await import("../src/cache.js");
+    const st = new CloakState({ salt: hmacKey(home.salt, "gateway:local"), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+    st.vault.put("two-line", "Asha Rao", "PERSON", "fake");
+    const keptFake = st.vault.allRecords().find((r) => r.real.toLowerCase() === "haruka tanaka")?.fake;
+    assert.ok(keptFake, "the first check saved haruka tanaka");
+    assert.equal(g.forgetWord(home, "Two-Line"), 1);
+    assert.equal(g.forgetWord(home, "two-line"), 0, "nothing left to forget");
+    const reopened = new CloakState({ salt: hmacKey(home.salt, "gateway:local"), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+    assert.ok(!reopened.vault.allRecords().some((r) => r.real === "two-line"));
+    assert.equal(reopened.vault.allRecords().find((r) => r.real.toLowerCase() === "haruka tanaka")?.fake, keptFake);
+    assert.ok(reopened.vault.getByFake(keptFake!), "the kept stand-in still decodes");
+
+    // a wrong key says what to do in the terminal, not "the Gateway card"
+    const app = g.createTerminalGateway(home, { env: {} });
+    const srv = app.listen(0, "127.0.0.1");
+    await new Promise((r) => srv.once("listening", r));
+    try {
+      const r = await fetch(`http://127.0.0.1:${(srv.address() as { port: number }).port}/v1/models`, { headers: { authorization: "Bearer ck_wrong" } });
+      assert.equal(r.status, 401);
+      const msg = ((await r.json()) as { error: { message: string } }).error.message;
+      assert.match(msg, /cloak-gateway list/);
+      assert.ok(!/Gateway card/.test(msg), msg);
+    } finally {
+      srv.close();
+    }
   } finally {
     dec.close();
     upstream.close();

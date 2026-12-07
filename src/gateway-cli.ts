@@ -403,6 +403,19 @@ export function loadRules(home: GatewayHome, file?: string, env = process.env): 
   return fs.existsSync(local) ? loadUserRules(local) : undefined;
 }
 
+/** The saved vault: the same real value gets the same stand-in after a restart */
+function openVault(home: GatewayHome, owner: string = OWNER.id): CloakState {
+  return new CloakState({ salt: hmacKey(home.salt, `gateway:${owner}`), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+}
+
+/**
+ * Stop hiding a word that was wrongly saved as private (e.g. a model took "two-line" for a name).
+ * Returns how many saved entries were dropped. A running gateway keeps its copy until restarted.
+ */
+export function forgetWord(home: GatewayHome, word: string): number {
+  return openVault(home).vault.forget(word);
+}
+
 export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOpts = {}) {
   const env = opts.env ?? process.env;
   const rules = loadRules(home, opts.rulesFile, env);
@@ -412,7 +425,7 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
   const vaultFor = (owner: string) => {
     let st = vaults.get(owner);
     if (!st) {
-      st = new CloakState({ salt: hmacKey(home.salt, `gateway:${owner}`), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+      st = openVault(home, owner);
       vaults.set(owner, st);
     }
     return st;
@@ -431,7 +444,8 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
     ownerExists: () => true,
     vaultFor,
     textModel: promptSeederFromEnv(env, { rules: rules ?? null, textDetector: opts.textDetector, log: opts.log }),
-    onRequest: opts.onRequest
+    onRequest: opts.onRequest,
+    keyHelp: "Use the ck_ key cloak-gateway printed when it started (cloak-gateway list shows it)."
   });
   return app;
 }
@@ -590,6 +604,8 @@ Usage:
   cloak-gateway model <name>    Pick another model for a provider (keys stay the same)
   cloak-gateway new-key <name>  Replace a provider's local key (the old one stops working)
   cloak-gateway remove <name>   Forget a provider and its key
+  cloak-gateway forget <word>   Stop hiding a word that was wrongly saved as private
+                                (restart the gateway afterwards if it is running)
 
 Options:
   --port <n>      Port (default 8788, or PORT)
@@ -676,6 +692,15 @@ async function main() {
   if (cmd === "check") {
     const passed = await runCheck(home, { message: a.arg });
     process.exit(passed ? 0 : 1);
+  }
+  if (cmd === "forget") {
+    if (!a.arg) throw new Error('Say which word, e.g. cloak-gateway forget "two-line"');
+    const n = forgetWord(home, a.arg);
+    return console.log(
+      n
+        ? `"${a.arg}" is no longer hidden. If the gateway is running, restart it so it stops too.`
+        : `"${a.arg}" isn't saved as private, so there is nothing to forget.`
+    );
   }
   if (cmd === "remove" || cmd === "new-key") {
     if (!a.arg) throw new Error(`Say which provider, e.g. cloak-gateway ${cmd} OpenAI`);

@@ -95,7 +95,8 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   harnesses outside can call it; every request still needs the `ck_` key. Load the bundled
   decision model first: `set -a; . data/models.env; set +a; npm run gateway`.
 - **Commands:** `cloak-gateway add` (another service, or replace one), `list`,
-  `new-key <name>` (the old local key stops working), `remove <name>`. Options: `--port`
+  `new-key <name>` (the old local key stops working), `remove <name>`, `forget <word>`
+  (stop hiding a word that was wrongly saved as private; restart a running gateway). Options: `--port`
   (default 8788), `--host` (default 127.0.0.1, this computer only), `--dir`, `--rules`.
 - **Your words:** a `cloak-rules.md` in `~/.cloak/gateway` (or `--rules`) is used, and the
   optional local decision model works the same as in the server (`CLOAK_DECISION_URL`).
