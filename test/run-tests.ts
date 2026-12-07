@@ -3159,6 +3159,22 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
 
     assert.equal(g.publicBase(8788, { CODESPACE_NAME: "cs-1", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), "https://cs-1-8788.app.github.dev");
     assert.equal(g.publicBase(8788, {}), undefined);
+
+    // another model for a parked service: same local key, still works
+    const before = g.parkedProviders(home)[0];
+    const picks = ["m1"];
+    const changed = await g.changeModel(home, "mock", { ask: async () => picks.shift() ?? "", askSecret: async () => "", say: () => {} });
+    assert.equal(changed!.connection.defaultModel, "m1");
+    assert.equal(changed!.key, before.key);
+    assert.equal(g.openHome(home.dir).store.verifyKey(before.key)?.connectionId, before.connection.id, "the local key keeps working");
+
+    // what the codespace run showed: "two-line" is not asked about; a name called a "contact" becomes a name
+    const { candidateSpans, decisionTextDetector } = await import("../src/decision.js");
+    const cands = candidateSpans("Write a two-line reminder for haruka tanaka about the three-day plan.");
+    assert.ok(cands.includes("haruka tanaka") && !cands.some((c) => /two-line|three-day/.test(c)), cands.join(" | "));
+    const contactFirst = Object.assign(async (_s: string, q: string) => ({ probs: /haruka/.test(q) ? [0.1, 0, 0, 0.1, 0.7, 0.1] : [0, 0, 0, 0, 0.9, 0.1], choice: 4, method: "json" as const, ms: 1 }), { currentMethod: () => "json" as const });
+    const found = await decisionTextDetector(contactFirst as never)("Write to haruka tanaka at haruka@x.example or 98765 43210");
+    assert.deepEqual(found.find((s) => s.text === "haruka tanaka")?.label, "PERSON");
   } finally {
     dec.close();
     upstream.close();

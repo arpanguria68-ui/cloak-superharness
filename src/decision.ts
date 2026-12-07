@@ -193,6 +193,8 @@ const COMPOUNDS = new Set(
   ("e-mail follow-up check-in check-out sign-in sign-up log-in opt-in opt-out set-up year-end month-end real-time up-to-date well-known self-service " +
     "co-signer re-send one-time long-term short-term part-time full-time high-risk low-risk non-profit pre-approved x-ray").split(/\s+/)
 );
+/** "two-line", "three-day", "half-page", "multi-step": counts and sizes, not names */
+const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|hundred|half|single|double|triple|multi|first|second|third|last|next)-|-(line|lines|day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|page|pages|step|steps|word|words|time|times|way|level|point|part|stage|phase|person|seat|star)$/;
 
 /**
  * Words and short phrases a person could be hiding in: capitalised runs ("Oluwaseun Adebayo-Okafor"),
@@ -230,7 +232,7 @@ export function candidateSpans(text: string, max = 15): string[] {
   // lower-case hyphenated words ("watanabe-sato"), with the word before when it isn't a common one ("haruka watanabe-sato")
   for (const m of text.matchAll(/(?<![\p{L}\p{M}'’-])(?:([\p{Ll}\p{M}'’]{2,})\s+)?(\p{Ll}[\p{Ll}\p{M}]+(?:-\p{Ll}[\p{Ll}\p{M}]+)+)(?![\p{L}\p{M}-])/gu)) {
     const word = m[2];
-    if (COMPOUNDS.has(word) || word.split("-").every((w) => STOP.has(w))) continue;
+    if (COMPOUNDS.has(word) || COUNTED.test(word) || word.split("-").every((w) => STOP.has(w))) continue;
     add(m[1] && !STOP.has(m[1]) ? `${m[1]} ${word}` : word);
   }
   // letter-digit codes
@@ -285,8 +287,11 @@ export function decisionTextDetector(
         }
         const pPersonal = 1 - d.probs[OPTIONS.length - 1];
         const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
-        traces.push({ span, label: pPersonal >= threshold ? OPTION_LABELS[best] : "", pPersonal, method: d.method, ms: d.ms });
-        if (pPersonal >= threshold) spans.push({ text: span, label: OPTION_LABELS[best] });
+        // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
+        let label = OPTION_LABELS[best];
+        if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
+        traces.push({ span, label: pPersonal >= threshold ? label : "", pPersonal, method: d.method, ms: d.ms });
+        if (pPersonal >= threshold) spans.push({ text: span, label });
       })
     );
     opts?.onTrace?.(traces);

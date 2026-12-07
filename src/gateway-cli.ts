@@ -154,6 +154,35 @@ export function removeProvider(home: GatewayHome, name: string): boolean {
   return hits.length > 0;
 }
 
+/** Pick another model for a parked provider (its API key and local key stay as they are) */
+export async function changeModel(home: GatewayHome, name: string, io: Io, fetchImpl: typeof fetch = fetch): Promise<ParkedProvider | undefined> {
+  const p = parkedProviders(home).find((x) => x.connection.name.toLowerCase() === name.trim().toLowerCase());
+  if (!p) return undefined;
+  const conn = home.store.getConnection(p.connection.id)!;
+  const apiKey = home.store.upstreamApiKey(conn);
+  const listed = await checkProvider(conn.baseUrl, conn.kind, apiKey, fetchImpl);
+  io.say(`${conn.name} now uses ${conn.defaultModel}.`);
+  let model = await pickModel(io, listed.ok ? listed.models : []);
+  for (let m = 1; m <= 3; m++) {
+    io.say("Sending a short test message...");
+    const t = await testChat(conn.baseUrl, conn.kind, apiKey, model, fetchImpl);
+    if (t.ok) {
+      io.say("OK: the service answered.");
+      break;
+    }
+    if (t.reason === "model" && m < 3) {
+      io.say(`${t.message}. Pick another model.`);
+      model = await pickModel(io, listed.ok ? listed.models : []);
+      continue;
+    }
+    io.say(`Note: ${t.message}. Saving anyway; check it later.`);
+    break;
+  }
+  const connection = home.store.setDefaultModel(OWNER, conn.id, model);
+  io.say(`Saved: ${conn.name} uses ${model}. Your local key is unchanged.`);
+  return { connection, key: p.key };
+}
+
 /** A new local key for a provider (the old one stops working) */
 export function newLocalKey(home: GatewayHome, name: string): ParkedProvider | undefined {
   const c = home.store.listConnections(OWNER).find((x) => x.name.toLowerCase() === name.trim().toLowerCase());
@@ -558,6 +587,7 @@ Usage:
   cloak-gateway list            Show parked providers and their local keys
   cloak-gateway check [text]    Test the decision model, each provider, and both together
                                 (shows exactly what the provider receives)
+  cloak-gateway model <name>    Pick another model for a provider (keys stay the same)
   cloak-gateway new-key <name>  Replace a provider's local key (the old one stops working)
   cloak-gateway remove <name>   Forget a provider and its key
 
@@ -631,6 +661,16 @@ async function main() {
     const list = parkedProviders(home);
     if (!list.length) return console.log("No providers yet. Run: cloak-gateway add");
     for (const p of list) console.log(`${p.connection.name}: ${p.connection.defaultModel}, key ${p.key}`);
+    return;
+  }
+  if (cmd === "model") {
+    if (!a.arg) throw new Error("Say which provider, e.g. cloak-gateway model NVIDIA");
+    const io = terminalIo();
+    try {
+      if (!(await changeModel(home, a.arg, io))) console.log(`No provider called ${a.arg}. See: cloak-gateway list`);
+    } finally {
+      io.close();
+    }
     return;
   }
   if (cmd === "check") {

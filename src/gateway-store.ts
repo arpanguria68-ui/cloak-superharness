@@ -233,6 +233,15 @@ export class GatewayStore {
     this.persist();
   }
 
+  /** Change the model a connection uses when a request names none; keys routed through it keep working */
+  setDefaultModel(user: { id: string; role: string }, id: string, model: unknown): PublicConnection {
+    const c = this.getConnection(id);
+    if (!c || (user.role !== "admin" && c.owner !== user.id)) throw new Error("Connection not found.");
+    c.defaultModel = cleanText(model, "Default model", 120);
+    this.persist();
+    return this.publicConnection(c);
+  }
+
   /** Real upstream key, for the outbound call only. Never return this to a client. */
   upstreamApiKey(c: Connection): string {
     return this.decrypt(c.apiKeyEnc);
