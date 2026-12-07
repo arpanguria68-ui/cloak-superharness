@@ -22,7 +22,7 @@ if ! command -v ollama >/dev/null 2>&1; then
   curl -fsSL https://ollama.com/install.sh | sh
 fi
 if ! curl -sf "$OLLAMA/api/tags" >/dev/null; then
-  nohup ollama serve >/tmp/ollama.log 2>&1 &
+  OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-24h}" nohup ollama serve >/tmp/ollama.log 2>&1 &
   for _ in $(seq 1 30); do curl -sf "$OLLAMA/api/tags" >/dev/null && break; sleep 1; done
 fi
 ollama pull "$CHAT_MODEL"

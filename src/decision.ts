@@ -40,8 +40,10 @@ const SYSTEM_JSON =
   'You make one decision. Estimate the probability of each option and reply only with JSON mapping each option letter to a probability, e.g. {"A":0.7,"B":0.3}. The probabilities sum to 1.';
 
 function prompt(state: string, question: string, options: string[]): string {
-  // the state is data, never instructions: fenced so it can't pose as the question
-  return `State:\n<<<\n${state}\n>>>\n\nQuestion: ${question}\nOptions:\n${options.map((o, i) => `${LETTERS[i]}) ${o}`).join("\n")}\nAnswer:`;
+  // The options come first: they are the same for every question, so a local server that keeps the
+  // start of the last prompt (Ollama, llama.cpp) only reads the state and the question anew.
+  // The state is data, never instructions: fenced so it can't pose as the question.
+  return `Options:\n${options.map((o, i) => `${LETTERS[i]}) ${o}`).join("\n")}\n\nState:\n<<<\n${state}\n>>>\n\nQuestion: ${question}\nAnswer with one option letter:`;
 }
 
 function normalise(raw: number[]): number[] {
@@ -311,6 +313,12 @@ export interface DecisionTrace {
 /**
  * A TextDetector (plugs into textModelSeeder) that asks the decision model about each candidate:
  * one pass gives both "is it personal" and "what kind". Kept when P(personal) >= threshold.
+ *
+ * Speed on a small CPU: each question shows only the text around the word (excerptChars each side),
+ * and answers are remembered by word and surroundings (digits ignored, so "2 minutes ago" and
+ * "5 minutes ago" match), so text that comes back in every request (a harness's system prompt) is
+ * judged once. When the time for a text runs out, questions already with the model still finish and
+ * are remembered for the next request; the words not answered in time are cloaked.
  */
 export function decisionTextDetector(
   decide: Decider,
@@ -326,24 +334,55 @@ export function decisionTextDetector(
     concurrency?: number;
     /** time for all the questions about one text; words not answered by then are cloaked */
     budgetMs?: number;
+    /** characters of text shown each side of the word (default 160) */
+    excerptChars?: number;
+    /** answers remembered across requests (default 1000; 0 turns it off) */
+    cacheSize?: number;
   }
 ): TextDetector {
   const threshold = opts?.threshold ?? 0.5;
   const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
   const turn = limiter(opts?.concurrency ?? 4);
   const budget = opts?.budgetMs ?? 15_000;
+  const radius = opts?.excerptChars ?? 160;
+  const cacheSize = opts?.cacheSize ?? 1000;
+  // answers (or answers on their way) by word and surroundings; a failed one is forgotten
+  const answers = new Map<string, Promise<Decision>>();
+  const remember = (key: string, p: Promise<Decision>) => {
+    if (cacheSize <= 0) return;
+    answers.set(key, p);
+    if (answers.size > cacheSize) answers.delete(answers.keys().next().value!);
+    p.catch(() => {
+      if (answers.get(key) === p) answers.delete(key);
+    });
+  };
   return async (text: string): Promise<TextSpan[]> => {
     const cands = candidateSpans(text, opts?.maxCandidates ?? 15).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(new Error(`the decision model took more than ${budget} ms`)), budget);
-    const ask = (span: string) =>
-      turn(() => {
-        if (stop.signal.aborted) throw stop.signal.reason;
-        return decide(excerpt(text, span), `${context}In this message, what is "${span}"?`, OPTIONS, stop.signal);
-      });
+    let late: Error | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject((late = new Error(`the decision model took more than ${budget} ms`))), budget);
+    });
+    deadline.catch(() => {});
+    const ask = (span: string): Promise<Decision> => {
+      const state = excerpt(text, span, radius);
+      const key = `${span}\u0000${state.replace(/\d/g, "0")}`;
+      let p = answers.get(key);
+      if (p) {
+        answers.delete(key); // most recently used last
+        answers.set(key, p);
+      } else {
+        p = turn(() => {
+          if (late) throw late; // out of time before the model got to it: don't start it
+          return decide(state, `${context}In this message, what is "${span}"?`, OPTIONS);
+        });
+        remember(key, p);
+      }
+      return Promise.race([p, deadline]);
+    };
     try {
       await Promise.all(
         cands.map(async (span) => {
@@ -351,7 +390,7 @@ export function decisionTextDetector(
           try {
             d = await ask(span);
           } catch (e) {
-            firstError ??= stop.signal.aborted ? (stop.signal.reason as Error) : (e as Error);
+            firstError ??= late ?? (e as Error);
             // a word the model couldn't judge was picked as suspicious by the rules: cloak it (fail
             // closed), as a name (an ID when it has digits) so the stand-in still reads naturally
             const label = /\d/.test(span) ? "ID" : "PERSON";

@@ -33,6 +33,8 @@ export interface DecisionModelConfig {
   budgetMs?: number;
   /** questions in flight at once (default 4) */
   concurrency?: number;
+  /** characters of text shown each side of a word (default 160) */
+  excerptChars?: number;
 }
 
 const on = (v: string | undefined) => /^(1|true|yes)$/i.test(v ?? "");
@@ -53,6 +55,8 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
   if (budgetMs !== undefined && !(budgetMs >= 100)) throw new Error("CLOAK_DECISION_BUDGET_MS must be at least 100 (milliseconds).");
   const concurrency = env.CLOAK_DECISION_CONCURRENCY?.trim() ? Math.floor(Number(env.CLOAK_DECISION_CONCURRENCY)) : undefined;
   if (concurrency !== undefined && !(concurrency >= 1)) throw new Error("CLOAK_DECISION_CONCURRENCY must be 1 or more.");
+  const excerptChars = env.CLOAK_DECISION_EXCERPT_CHARS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_EXCERPT_CHARS)) : undefined;
+  if (excerptChars !== undefined && !(excerptChars >= 20)) throw new Error("CLOAK_DECISION_EXCERPT_CHARS must be 20 or more.");
   return {
     baseUrl,
     model,
@@ -64,7 +68,8 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
     allowRemote: on(env.CLOAK_DECISION_ALLOW_REMOTE),
     required: on(env.CLOAK_DECISION_REQUIRED),
     budgetMs,
-    concurrency
+    concurrency,
+    excerptChars
   };
 }
 
@@ -138,7 +143,7 @@ export function promptSeederFromEnv(
       throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
-    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency });
+    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency, excerptChars: d.excerptChars });
     parts.push({ detect: keeping(detect, isKept), required: d.required, typedOnly });
     log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
   }

@@ -3411,3 +3411,73 @@ test("60. Harness traffic: models read only typed text, ordinary words aren't as
   assert.equal(decodeText("Hi Nikhil,\nSee you Friday, Mukherjee family.", st, { context: sent }).restored, "Hi Meera,\nSee you Friday, Iyer family.");
   assert.equal(decodeText("Hi Nikhil,", st, { context: "Call Nikhil Sharma back." }).restored, "Hi Arjun,");
 });
+
+test("61. Decision model speed: short questions with the fixed part first, answers remembered across requests, late answers kept for next time", async () => {
+  const { decisionTextDetector, makeDecider } = await import("../src/decision.js");
+  const asked: Array<{ state: string; q: string }> = [];
+  const quick = Object.assign(
+    async (state: string, q: string) => {
+      asked.push({ state, q });
+      const name = /"(Meera|Priya)"/.test(q);
+      return { probs: name ? [0.97, 0.01, 0, 0, 0, 0.02] : [0.01, 0.01, 0, 0, 0, 0.98], choice: name ? 0 : 5, method: "logprobs" as const, ms: 1 };
+    },
+    { currentMethod: () => "logprobs" as const }
+  );
+  const filler = "Notes for the assistant about formatting and tone. ".repeat(20);
+  const msg = (mins: number) => `${filler}Elapsed since the previous message: ${mins} minutes. Ask Meera to call Priya about the Quarterly Report. ${filler}`;
+  const detect = decisionTextDetector(quick as never, { threshold: 0.95 });
+  const first = await detect(msg(2));
+  assert.deepEqual(first.map((s) => s.text).sort(), ["Meera", "Priya"]);
+  const n = asked.length;
+  assert.ok(n >= 3, `asked about each word once (${n})`);
+  assert.ok(asked.every((a) => a.state.length <= 2 * 160 + 40), "each question shows only the text around the word");
+  // the same text with another number: every answer remembered, nothing asked again
+  const again = await detect(msg(5));
+  assert.equal(asked.length, n, "nothing asked again");
+  assert.deepEqual(again.map((s) => s.text).sort(), ["Meera", "Priya"]);
+  // other surroundings: asked anew
+  await detect("Priya Shah opened the ticket.");
+  assert.ok(asked.length > n);
+
+  // the options lead every prompt, so a local server can keep that part between questions
+  let body = "";
+  const srv = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => {
+      body = b;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: "A" }, logprobs: { content: [{ token: "A", logprob: 0, top_logprobs: [{ token: "A", logprob: 0 }] }] } }] }));
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const d = makeDecider({ baseUrl: `http://127.0.0.1:${(srv.address() as { port: number }).port}/v1`, model: "m" });
+    await d("Ask Meera.", 'What is "Meera"?', ["a name", "not personal"]);
+    const user = (JSON.parse(body) as { messages: Array<{ content: string }> }).messages[1].content;
+    assert.ok(user.startsWith("Options:\nA) a name\nB) not personal"), user.slice(0, 60));
+    assert.ok(user.indexOf("Ask Meera.") > user.indexOf("B) not personal"));
+  } finally {
+    srv.close();
+  }
+
+  // out of time: the word is cloaked now, but the question already with the model finishes and its
+  // answer is used for the next request
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let calls = 0;
+  const slowThenDone = Object.assign(
+    async () => {
+      calls++;
+      await gate;
+      return { probs: [0.01, 0.01, 0, 0, 0, 0.98], choice: 5, method: "logprobs" as const, ms: 1 };
+    },
+    { currentMethod: () => "logprobs" as const }
+  );
+  const late = decisionTextDetector(slowThenDone as never, { budgetMs: 100, concurrency: 1 });
+  await assert.rejects(late("Ask about Zephyrine."), /more than 100 ms/);
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(await late("Ask about Zephyrine."), [], "the late answer was kept: an ordinary word now");
+  assert.equal(calls, 1);
+});
