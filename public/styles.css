@@ -390,3 +390,25 @@ textarea, input, select {
 .gw-copy code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border, #30363d); border-radius: 6px; background: rgba(110, 118, 129, 0.12); }
 .gw-secret { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--ok); border-radius: 8px; font-size: 12px; }
 .gw-snippet { margin: 8px 0 0; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+
+/* Your words (plain rules for everyone) */
+.words-card { border-color: var(--accent); }
+.words-intro { margin: 0 0 10px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.words-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.words-box label { display: block; font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
+.words-box p { margin: 0 0 6px; font-size: 12px; line-height: 1.45; color: var(--muted); min-height: 2.9em; }
+.words-box textarea { font-size: 13px; line-height: 1.5; }
+.words-tips { margin: 10px 0 2px; font-size: 12px; color: var(--muted); }
+.words-tips summary { cursor: pointer; color: var(--accent); }
+.words-tips ul { margin: 6px 0 0 18px; padding: 0; line-height: 1.55; }
+.words-tips b, .words-tips i { color: var(--text); }
+.words-upload { cursor: pointer; }
+.words-try { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.words-try label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
+.words-try-row { display: flex; gap: 8px; }
+.words-try-row input { flex: 1; min-width: 0; font-size: 13px; }
+.words-try-result { margin-top: 8px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.words-try-result .sees { margin-top: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--code-bg); }
+.words-try-result .blocked { color: #ffa198; }
+.words-try-result .note { color: var(--muted); font-size: 12px; margin-top: 4px; }
+@media (max-width: 760px) { .words-grid { grid-template-columns: minmax(0, 1fr); } .words-box p { min-height: 0; } }

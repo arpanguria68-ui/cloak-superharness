@@ -20,9 +20,11 @@ import { getLangfuseEnvStatus, tracePipelineWithLangfuse, traceRoundtripWithLang
 import { getLangSmithEnvStatus, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
-import type { TextDetector } from "./text-model.js";
+import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
-import { blockGuardRules, describeUserRules, userRulesFromEnv } from "./user-rules.js";
+import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
+import { encodeText } from "./encoder.js";
+import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
@@ -93,6 +95,8 @@ export function createApp(opts?: {
   injectionClassifier?: InjectionClassifier;
   /** custom model for personal data in typed prompts (tests inject one); default from CLOAK_TEXT_MODEL_URL */
   textDetector?: TextDetector;
+  /** where the Rules page saves (null: memory only); default CLOAK_RULES_FILE or cloak-rules.md next to the vault */
+  rulesPath?: string | null;
   /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
   auth?: "required" | "off";
   /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
@@ -139,12 +143,35 @@ export function createApp(opts?: {
   const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
   // Optional local models for personal data in typed text (text model and/or SemIf-style decision
   // model), shared by the gateway, the Anthropic API, remote MCP and the workbench: they add to the rules
-  // Your rules file (CLOAK_RULES_FILE): Hide / Keep / Guidance feed the seeder, Block becomes guardrails
-  const userRules = userRulesFromEnv();
-  if (userRules) console.log(`[cloak] ${describeUserRules(userRules)}`);
-  const fileGuardRules = blockGuardRules(userRules);
+  // Your rules: the Rules page, saved as a plain file (CLOAK_RULES_FILE, default cloak-rules.md next to
+  // the vault). Hide / Keep / Guidance feed the seeder for typed text, Block becomes guardrails. A save
+  // from the page applies at once, no restart.
+  const rulesEnv = process.env.CLOAK_RULES_FILE?.trim();
+  const rulesPath = opts?.rulesPath === null ? undefined : opts?.rulesPath ?? rulesEnv ?? (vaultPath ? path.join(path.dirname(vaultPath), "cloak-rules.md") : undefined);
+  if (rulesEnv && opts?.rulesPath === undefined && !fs.existsSync(rulesEnv)) throw new Error(`Rules file not found: ${rulesEnv}`);
+  let userRules: UserRules | undefined =
+    rulesPath && fs.existsSync(rulesPath) ? parseUserRules(fs.readFileSync(rulesPath, "utf8"), path.basename(rulesPath), { allowEmpty: true }) : undefined;
+  let fileGuardRules: GuardRule[] = [];
+  let seeder: TextModelSeeder | undefined;
+  let firstBuild = true;
+  const applyRules = (r: UserRules | undefined) => {
+    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
+    firstBuild = false;
+    userRules = r;
+    fileGuardRules = blockGuardRules(r);
+  };
+  applyRules(userRules);
+  if (userRules && (userRules.hide.length || userRules.keep.length || userRules.block.length || userRules.guidance)) console.log(`[cloak] ${describeUserRules(userRules)}`);
+  const saveRules = (r: UserRules) => {
+    applyRules(r);
+    if (!rulesPath) return;
+    fs.mkdirSync(path.dirname(rulesPath), { recursive: true });
+    const asJson = /\.json$/i.test(rulesPath);
+    fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
+  };
   const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
-  const textModel = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: userRules ?? null, log: (l) => console.log(`[cloak] ${l}`) });
+  // one stable entry point for the gateway, MCP and the workbench, following the rules as they are saved
+  const textModel: TextModelSeeder = (texts, st) => (seeder ? seeder(texts, st) : Promise.resolve({ added: 0, failed: 0 }));
   const isModelRule = (r: GuardRule) => r.enabled && r.kind === "builtin" && r.detector === "llm_injection";
   // LM Studio loads a model on first use (can take minutes); start it early so the first request isn't the one that waits
   const warmModels = (rules: GuardRule[]) => {
@@ -1142,6 +1169,64 @@ export function createApp(opts?: {
       detectors: DETECTORS,
       persisted: guardStore.persisted
     });
+  });
+
+  // Your rules: four plain boxes on the Rules page. Everyone can read and try them; admins save them.
+  const rulesView = (res: Response) => ({
+    hide: hideLines(userRules),
+    keep: userRules?.keep ?? [],
+    block: blockLines(userRules),
+    guidance: userRules?.guidance ?? "",
+    canEdit: userOf(res).role === "admin",
+    savedTo: rulesPath ? "file" : "memory",
+    fileName: rulesPath ? path.basename(rulesPath) : undefined,
+    checker: !!(process.env.CLOAK_DECISION_URL || process.env.CLOAK_TEXT_MODEL_URL || opts?.textDetector)
+  });
+  app.get("/api/rules", (_req, res) => res.json(rulesView(res)));
+  app.put("/api/rules", requireAdmin, (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    let r: UserRules;
+    try {
+      r = typeof body.file === "string"
+        ? parseUserRules(body.file, typeof body.fileName === "string" ? body.fileName : "your file", { allowEmpty: true })
+        : rulesFromFields(body as Parameters<typeof rulesFromFields>[0]);
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+      return;
+    }
+    saveRules(r);
+    res.json(rulesView(res));
+  });
+  app.get("/api/rules/file", (_req, res) => {
+    res.type("text/markdown").attachment("cloak-rules.md").send(toMarkdown(userRules));
+  });
+  // "Try it": what the AI would receive for a message, with the boxes as typed (nothing saved or sent)
+  app.post("/api/rules/try", async (req, res) => {
+    const body = (req.body ?? {}) as { text?: unknown; draft?: Parameters<typeof rulesFromFields>[0] };
+    const text = String(body.text ?? "").slice(0, 5000);
+    if (!text.trim()) {
+      res.status(400).json({ error: "Type a message to try." });
+      return;
+    }
+    let r = userRules;
+    if (body.draft) {
+      try {
+        r = rulesFromFields(body.draft);
+      } catch (e) {
+        res.status(400).json({ error: (e as Error).message });
+        return;
+      }
+    }
+    const block = blockGuardRules(r);
+    const ev = block.length ? evaluateText(text, "query", block) : undefined;
+    if (ev?.blocked) {
+      res.json({ blocked: true, word: ev.findings.find((f) => f.action === "block")?.preview ?? "" });
+      return;
+    }
+    const scratch = new CloakState({ salt: crypto.randomBytes(16).toString("hex") });
+    if (r?.hide.length) await textModelSeeder(hideDetector(r))([text], scratch);
+    const enc = await encodeText(text, scratch);
+    res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size() });
   });
 
   // Personal rules: any signed-in user, applied to their own requests only

@@ -134,6 +134,13 @@ interface PreparedText {
 }
 
 /** Steps 1-2 of free-text cloaking: vault replay + our own regex detectors. */
+/** True when the vault already replaces this exact value (any case) as a type other than a person name */
+function knownAsOther(value: string, state: CloakState): boolean {
+  if (!state.vault.isKnownReal(value)) return false;
+  const v = value.trim().toLowerCase();
+  return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.handling === "replace" && r.real.trim().toLowerCase() === v);
+}
+
 function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
@@ -166,6 +173,9 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
     // No "already a fake" skip here: this runs on the raw input, so a real name that happens to equal
     // some other record's fake ("Rahul Mehta") is still real data and must be cloaked
     if (overlapsClaimed(hit.start, hit.end)) continue;
+    // Already known as something else (a company from the rules file or a model: "Blue Harbour"):
+    // leave it to the replay below, so it keeps its own fake instead of gaining a person's name
+    if (!state.vault.getByReal("PersonName", hit.match) && knownAsOther(hit.match, state)) continue;
     const fake = encodeValue(hit.match, "PersonName", state);
     if (!fake || fake === hit.match) continue;
     claimed.push({ start: hit.start, end: hit.end, fake });

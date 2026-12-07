@@ -8,7 +8,8 @@
   "types": "./dist/index.d.ts",
   "bin": {
     "cloak-mcp": "./dist/mcp-cli.js",
-    "cloak-chat": "./dist/chat-cli.js"
+    "cloak-chat": "./dist/chat-cli.js",
+    "cloak-gateway": "./dist/gateway-cli.js"
   },
   "exports": {
     ".": {
@@ -29,7 +30,8 @@
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/run-tests.ts",
     "demo": "tsx src/demo.ts",
-    "mcp": "tsx src/mcp-cli.ts"
+    "mcp": "tsx src/mcp-cli.ts",
+    "gateway": "tsx src/gateway-cli.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

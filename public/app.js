@@ -1725,6 +1725,121 @@ document.getElementById("logoutBtn")?.addEventListener("click", async () => {
   window.location.reload();
 });
 
+// ---------- Your words (plain rules for non-technical users) ----------
+const words = { canEdit: false, savedText: "" };
+const wordsEl = (id) => document.getElementById(id);
+const wordsFields = () => ({
+  hide: wordsEl("wordsHide").value,
+  keep: wordsEl("wordsKeep").value,
+  block: wordsEl("wordsBlock").value,
+  guidance: wordsEl("wordsNotes").value
+});
+const wordsSnapshot = () => JSON.stringify(wordsFields());
+
+function setWordsStatus(msg, kind = "") {
+  const el = wordsEl("wordsStatus");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = `guard-status${kind ? ` ${kind}` : ""}`;
+}
+
+function renderWords(data) {
+  wordsEl("wordsHide").value = (data.hide || []).join("\n");
+  wordsEl("wordsKeep").value = (data.keep || []).join("\n");
+  wordsEl("wordsBlock").value = (data.block || []).join("\n");
+  wordsEl("wordsNotes").value = data.guidance || "";
+  words.canEdit = !!data.canEdit;
+  words.savedText = wordsSnapshot();
+  for (const id of ["wordsHide", "wordsKeep", "wordsBlock", "wordsNotes"]) wordsEl(id).readOnly = !words.canEdit;
+  wordsEl("wordsSaveBtn").hidden = !words.canEdit;
+  wordsEl("wordsUploadLabel").hidden = !words.canEdit;
+  wordsEl("wordsLocked").hidden = words.canEdit;
+  const nHide = (data.hide || []).length;
+  const nBlock = (data.block || []).length;
+  const badge = wordsEl("wordsBadge");
+  const parts = [nHide && `${nHide} hidden`, nBlock && `${nBlock} on stop list`].filter(Boolean);
+  badge.textContent = parts.length ? parts.join(" · ") : "Nothing set yet";
+  badge.className = `badge ${parts.length ? "ok" : "muted"}`;
+  const notes = [];
+  if (data.savedTo === "memory") notes.push("Changes last until Cloak restarts. Use “Download as file” to keep a copy.");
+  if (!data.checker && data.guidance) notes.push("Notes for the checker are saved but not used: no local checker model is switched on.");
+  setWordsStatus(notes.join(" "));
+}
+
+async function loadWords() {
+  if (!wordsEl("wordsCard")) return;
+  try {
+    const res = await fetch("/api/rules");
+    if (!res.ok) {
+      wordsEl("wordsCard").hidden = true;
+      return;
+    }
+    wordsEl("wordsCard").hidden = false;
+    renderWords(await res.json());
+  } catch {
+    wordsEl("wordsCard").hidden = true;
+  }
+}
+
+async function saveWords(body, doneMsg) {
+  setWordsStatus("Saving…");
+  const res = await fetch("/api/rules", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return setWordsStatus(data.error || "Couldn't save. Please try again.", "error");
+  renderWords(data);
+  setWordsStatus(`${doneMsg} Cloak uses them from now on.${data.savedTo === "memory" ? " (Until Cloak restarts.)" : ""}`, "ok");
+}
+
+wordsEl("wordsSaveBtn")?.addEventListener("click", () => saveWords(wordsFields(), "Saved."));
+
+wordsEl("wordsDownloadBtn")?.addEventListener("click", () => {
+  if (wordsSnapshot() !== words.savedText) setWordsStatus("The file has your saved words. Press Save first to include your latest changes.");
+  window.location.href = "/api/rules/file";
+});
+
+wordsEl("wordsUpload")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  if (file.size > 512 * 1024) return setWordsStatus("That file is too big for a words list.", "error");
+  if (wordsSnapshot() !== words.savedText && !window.confirm("Loading a file replaces the words in the boxes. Continue?")) return;
+  await saveWords({ file: await file.text(), fileName: file.name }, `Loaded ${file.name}.`);
+});
+
+async function tryWords() {
+  const out = wordsEl("wordsTryResult");
+  const text = wordsEl("wordsTryInput").value;
+  if (!text.trim()) {
+    out.innerHTML = `<div class="note">Type a message first.</div>`;
+    return;
+  }
+  out.innerHTML = `<div class="note">Checking…</div>`;
+  const res = await fetch("/api/rules/try", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, ...(words.canEdit ? { draft: wordsFields() } : {}) })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    out.innerHTML = `<div class="blocked">${escapeHtml(data.error || "Couldn't check that message.")}</div>`;
+    return;
+  }
+  if (data.blocked) {
+    out.innerHTML = `<div class="blocked">Not sent. This message contains “${escapeHtml(data.word)}”, which is on your stop list.</div>`;
+    return;
+  }
+  const hidden = data.hidden
+    ? `${data.hidden} thing${data.hidden === 1 ? " was" : "s were"} swapped for stand-ins. The real words come back in the answer.`
+    : "Nothing was hidden in this message.";
+  const unsaved = words.canEdit && wordsSnapshot() !== words.savedText ? " This uses the boxes as typed: press Save to keep them." : "";
+  out.innerHTML = `<div>The AI will receive:</div><div class="sees">${escapeHtml(data.aiSees)}</div><div class="note">${hidden}${unsaved}</div>`;
+}
+
+wordsEl("wordsTryBtn")?.addEventListener("click", tryWords);
+wordsEl("wordsTryInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") tryWords();
+});
+
 function renderAccount(user) {
   const chip = document.getElementById("userChip");
   const out = document.getElementById("logoutBtn");
@@ -1741,6 +1856,7 @@ function renderAccount(user) {
   const admin = document.getElementById("usersAdmin");
   if (admin) admin.hidden = !isAdmin;
   if (isAdmin) loadUsers();
+  loadWords();
 }
 
 async function loadUsers() {
@@ -2032,3 +2148,4 @@ async function initAuth() {
 renderGuardFindings(null);
 initAuth();
 loadGuardrails();
+loadWords();

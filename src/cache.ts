@@ -308,6 +308,37 @@ export class Vault {
     return Array.from(this.realToRecord.values());
   }
 
+  /**
+   * Drop every entry whose real value is this text (any type, case ignored), e.g. a word a model
+   * wrongly took for a name. Other entries keep their fakes. Returns how many entries were dropped.
+   */
+  forget(value: string): number {
+    const k = value.trim().toLowerCase();
+    const all = this.allRecords();
+    const keep = all.filter((r) => r.real.trim().toLowerCase() !== k);
+    if (!k || keep.length === all.length) return 0;
+    this.realToRecord.clear();
+    this.realValues.clear();
+    this.fakeToRecord.clear();
+    this.normalizedFakeIndex.clear();
+    this.compactFakeIndex.clear();
+    this.realTokenIndex.clear();
+    this.realTokenFallback = [];
+    this.fakeTokenIndex.clear();
+    this.fakeTokenFallback = [];
+    this.beginBatch();
+    try {
+      for (const r of keep) this.put(r.real, r.fake, r.concept, r.handling);
+      this.cachedRealsLongest = null;
+      this.cachedFakesLongest = null;
+      this.cachedOpenMasqVault = null;
+      if (this.persistPath && this.persistPassphrase) this.dirtyPersist = true;
+    } finally {
+      this.endBatch();
+    }
+    return all.length - keep.length;
+  }
+
   allFakesLongestFirst(): VaultRecord[] {
     if (!this.cachedFakesLongest) {
       this.cachedFakesLongest = this.allRecords().sort((a, b) => b.fake.length - a.fake.length);

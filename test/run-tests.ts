@@ -2875,3 +2875,336 @@ test("55. Your rules file (markdown or JSON): Hide terms cloaked and restored, K
   assert.match(c2.reply, /^\[Not sent/);
   assert.equal(sent.length, 1);
 });
+
+test("56. Your words page: admins save plain boxes (applied at once, kept on disk), load a file, try a message; others can only look and try", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-words-"));
+  const rulesPath = path.join(dir, "cloak-rules.md");
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const last = String(JSON.parse(raw).messages.at(-1).content);
+      received.push(last);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: `Noted: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const saved = { f: process.env.CLOAK_RULES_FILE, d: process.env.CLOAK_DECISION_URL, t: process.env.CLOAK_TEXT_MODEL_URL };
+  delete process.env.CLOAK_RULES_FILE;
+  delete process.env.CLOAK_DECISION_URL;
+  delete process.env.CLOAK_TEXT_MODEL_URL;
+  const make = () => createApp({ salt: "words-page", usersPath: path.join(dir, "users.json"), gatewayPath: null, guardrailsPath: null, rulesPath, injectionClassifier: async () => ({ score: 0, technique: "none", model: "t", ms: 0 }) });
+  const { app } = make();
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (url: string, o: { method?: string; body?: unknown; cookie?: string; key?: string } = {}) => {
+    const res = await fetch(`${base}${url}`, {
+      method: o.method ?? (o.body === undefined ? "GET" : "POST"),
+      headers: { "content-type": "application/json", ...(o.cookie ? { cookie: o.cookie } : {}), ...(o.key ? { authorization: `Bearer ${o.key}` } : {}) },
+      body: o.body === undefined ? undefined : JSON.stringify(o.body)
+    });
+    const text = await res.text();
+    let json: Record<string, any> = {};
+    try { json = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: res.status, json, text, cookie: (res.headers.get("set-cookie") ?? "").split(";")[0] };
+  };
+  try {
+    const admin = (await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } })).cookie;
+    assert.equal((await call("/api/users", { cookie: admin, body: { username: "priya", password: "priya-pass-123", role: "user" } })).status, 200);
+    const priya = (await call("/api/auth/login", { body: { username: "priya", password: "priya-pass-123" } })).cookie;
+
+    const empty = await call("/api/rules", { cookie: admin });
+    assert.equal(empty.status, 200);
+    assert.deepEqual([empty.json.hide, empty.json.canEdit, empty.json.savedTo, empty.json.checker], [[], true, "file", false]);
+
+    // a mistake names the box and line in plain words, and nothing is saved
+    const bad = await call("/api/rules", { method: "PUT", cookie: admin, body: { hide: "Project Falcon\nab" } });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, /Always hide, line 2/);
+    assert.ok(!fs.existsSync(rulesPath));
+
+    // save the boxes: written to disk and used by the gateway at once, no restart
+    const put = await call("/api/rules", { method: "PUT", cookie: admin, body: { hide: "Project Falcon\nMeera Iyer (name)\n", keep: "Northwind", block: "internal only", guidance: "Village names are home addresses." } });
+    assert.equal(put.status, 200, put.text);
+    assert.deepEqual(put.json.hide, ["Project Falcon", "Meera Iyer (name)"]);
+    assert.deepEqual(put.json.block, ["internal only"]);
+    assert.match(fs.readFileSync(rulesPath, "utf8"), /Project Falcon/);
+    const con = await call("/api/gateway/connections", { cookie: admin, body: { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "m" } });
+    const key = (await call("/api/gateway/keys", { cookie: admin, body: { name: "t", connectionId: con.json.connection.id } })).json.secret;
+    const q = "Send the project falcon notes to Meera Iyer.";
+    const g = await call("/v1/chat/completions", { key, body: { messages: [{ role: "user", content: q }] } });
+    assert.equal(g.status, 200, g.text);
+    assert.ok(!/falcon|Meera/i.test(received.at(-1)!), `provider saw: ${received.at(-1)}`);
+    assert.equal(g.json.choices[0].message.content, `Noted: ${q}`);
+    const before = received.length;
+    assert.equal((await call("/v1/chat/completions", { key, body: { messages: [{ role: "user", content: "This is INTERNAL ONLY." }] } })).status, 422);
+    assert.equal(received.length, before);
+
+    // try it: with the boxes as typed (draft) or as saved; blocked messages say which word
+    const t1 = await call("/api/rules/try", { cookie: admin, body: { text: "Ask Orion Labs about Project Falcon.", draft: { hide: "Orion Labs (company)\nProject Falcon" } } });
+    assert.equal(t1.json.blocked, false);
+    assert.ok(!/Orion|Falcon/.test(t1.json.aiSees), t1.json.aiSees);
+    assert.ok(t1.json.hidden >= 2);
+    // a company that looks like a person's name keeps its company stand-in (one value, not two)
+    const t3 = await call("/api/rules/try", { cookie: admin, body: { text: "Send it to Meera Iyer at Blue Harbour.", draft: { hide: "Blue Harbour (company)\nMeera Iyer (name)" } } });
+    assert.ok(!/Blue Harbour|Meera/.test(t3.json.aiSees), t3.json.aiSees);
+    assert.equal(t3.json.hidden, 2, t3.json.aiSees);
+    const t2 = await call("/api/rules/try", { cookie: priya, body: { text: "this is internal only" } });
+    assert.deepEqual([t2.json.blocked, t2.json.word.toLowerCase()], [true, "internal only"]);
+    assert.equal((await call("/api/rules/try", { cookie: priya, body: { text: "  " } })).status, 400);
+
+    // other users can look and try, not change
+    const view = await call("/api/rules", { cookie: priya });
+    assert.deepEqual([view.json.canEdit, view.json.hide.length], [false, 2]);
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: priya, body: { hide: "" } })).status, 403);
+
+    // download, then load a file (JSON here) in its place
+    const dl = await call("/api/rules/file", { cookie: priya });
+    assert.match(dl.text, /## Hide[\s\S]*Project Falcon[\s\S]*## Block[\s\S]*internal only/i);
+    const up = await call("/api/rules", { method: "PUT", cookie: admin, body: { fileName: "rules.json", file: JSON.stringify({ hide: ["Blue Harbour"], block: [] }) } });
+    assert.equal(up.status, 200, up.text);
+    assert.deepEqual([up.json.hide, up.json.block], [["Blue Harbour"], []]);
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: admin, body: { fileName: "x.json", file: "{nope" } })).status, 400);
+
+    // kept after a restart
+    const again = make().app.listen(0);
+    try {
+      const b2 = `http://127.0.0.1:${(again.address() as { port: number }).port}`;
+      const login = await fetch(`${b2}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin-pass-123" }) });
+      const r2 = await (await fetch(`${b2}/api/rules`, { headers: { cookie: (login.headers.get("set-cookie") ?? "").split(";")[0] } })).json();
+      assert.deepEqual(r2.hide, ["Blue Harbour"]);
+    } finally {
+      again.close();
+    }
+  } finally {
+    server.close();
+    upstream.close();
+    for (const [k, v] of [["CLOAK_RULES_FILE", saved.f], ["CLOAK_DECISION_URL", saved.d], ["CLOAK_TEXT_MODEL_URL", saved.t]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});
+
+test("57. cloak-gateway (terminal): park a provider key once (checked, encrypted), get a local key and address; harness requests are cloaked both API styles", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const g = await import("../src/gateway-cli.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-gwcli-"));
+  const PROVIDER_KEY = "sk-good-provider-0000";
+  const seen: Array<{ auth: string; body: any }> = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const auth = String(req.headers.authorization ?? "");
+      res.setHeader("content-type", "application/json");
+      if (auth !== `Bearer ${PROVIDER_KEY}`) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: { message: "bad key" } }));
+        return;
+      }
+      if (req.url?.endsWith("/models")) {
+        res.end(JSON.stringify({ data: [{ id: "llama-3-8b" }, { id: "llama-3-70b" }, { id: "mistral-7b" }] }));
+        return;
+      }
+      const body = JSON.parse(raw);
+      seen.push({ auth, body });
+      const last = String(body.messages.at(-1).content);
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: `Echo: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upBase = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`;
+
+  // the setup conversation, scripted: a refused key is asked again; models are searched and picked
+  const asks = ["other", upBase, "llama", "2"];
+  const secrets = ["sk-wrong-1111", PROVIDER_KEY];
+  const said: string[] = [];
+  const io = { ask: async () => asks.shift() ?? "", askSecret: async () => secrets.shift() ?? "", say: (l = "") => void said.push(l) };
+  let home = g.openHome(dir);
+  const parked = await g.setupProvider(home, io);
+  assert.ok(parked, said.join("\n"));
+  assert.ok(said.some((l) => /Not accepted: the provider refused this key/.test(l)), said.join("\n"));
+  assert.equal(parked!.connection.defaultModel, "llama-3-70b");
+  assert.match(parked!.key, /^ck_/);
+  assert.equal(secrets.length, 0);
+  // the provider key is never stored in clear
+  for (const f of fs.readdirSync(dir)) assert.ok(!fs.readFileSync(path.join(dir, f), "utf8").includes(PROVIDER_KEY), `${f} holds the provider key`);
+
+  // reopened later: same provider, same local key
+  home = g.openHome(dir);
+  const list = g.parkedProviders(home);
+  assert.deepEqual(list.map((p) => [p.connection.name, p.key]), [["Another OpenAI-compatible service", parked!.key]]);
+  const setup = g.harnessSetup("http://127.0.0.1:8788", list[0], "win32");
+  assert.match(setup, /\$env:ANTHROPIC_BASE_URL="http:\/\/127\.0\.0\.1:8788"/);
+  assert.match(setup, /Base URL http:\/\/127\.0\.0\.1:8788\/v1/);
+
+  const app = g.createTerminalGateway(home, { env: {} });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  try {
+    const q = "Email priya.sharma@example.com and call +91 98765 43210 about the plan.";
+    const o = await fetch(`${base}/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${parked!.key}` }, body: JSON.stringify({ model: "default", messages: [{ role: "user", content: q }] }) });
+    const oj = await o.json();
+    assert.equal(o.status, 200, JSON.stringify(oj));
+    assert.equal(seen.at(-1)!.auth, `Bearer ${PROVIDER_KEY}`, "the real provider key goes upstream");
+    assert.equal(seen.at(-1)!.body.model, "llama-3-70b");
+    const sent = String(seen.at(-1)!.body.messages.at(-1).content);
+    assert.ok(!/priya\.sharma|98765/.test(sent), `provider saw: ${sent}`);
+    assert.equal(oj.choices[0].message.content, `Echo: ${q}`);
+
+    // Anthropic style (Claude Code): a claude model name falls back to the chosen model
+    const a = await fetch(`${base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", "x-api-key": parked!.key, "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "claude-sonnet-4-5", max_tokens: 100, messages: [{ role: "user", content: q }] }) });
+    const aj = await a.json();
+    assert.equal(a.status, 200, JSON.stringify(aj));
+    assert.equal(seen.at(-1)!.body.model, "llama-3-70b");
+    assert.ok(!/priya\.sharma|98765/.test(JSON.stringify(seen.at(-1)!.body.messages)));
+    assert.equal(aj.content[0].text, `Echo: ${q}`);
+
+    // a new local key replaces the old one; remove forgets the provider
+    const fresh = g.newLocalKey(home, "another openai-compatible service")!;
+    assert.notEqual(fresh.key, parked!.key);
+    const old = await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${parked!.key}` } });
+    assert.equal(old.status, 401);
+    assert.equal((await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${fresh.key}` } })).status, 200);
+    assert.equal(g.removeProvider(home, "Another OpenAI-compatible service"), true);
+    assert.equal(g.parkedProviders(home).length, 0);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+
+  // a service whose model list is public (NVIDIA): the test message catches a wrong key, then a wrong model
+  const calls: string[] = [];
+  const fakeFetch = (async (url: string, init: { headers: Record<string, string>; body?: string }) => {
+    const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+    if (url.endsWith("/models")) return json(200, { data: [{ id: "a-model" }, { id: "b-model" }] });
+    const model = JSON.parse(init.body!).model;
+    calls.push(`${init.headers.authorization}|${model}`);
+    if (init.headers.authorization !== "Bearer nvapi-right") return json(401, { detail: "Authentication failed" });
+    if (model === "nope") return json(404, { detail: "Function not found for account" });
+    return json(200, { choices: [{ message: { role: "assistant", content: "OK" } }] });
+  }) as unknown as typeof fetch;
+  const asks2 = ["nvidia", "nope", "1"];
+  const secrets2 = ["nvapi-wrong", "nvapi-right"];
+  const said2: string[] = [];
+  const nv = await g.setupProvider(g.openHome(path.join(dir, "nv")), { ask: async () => asks2.shift() ?? "", askSecret: async () => secrets2.shift() ?? "", say: (l = "") => void said2.push(l) }, fakeFetch);
+  assert.ok(nv, said2.join("\n"));
+  assert.deepEqual([nv!.connection.name, nv!.connection.defaultModel, nv!.connection.baseUrl], ["NVIDIA", "a-model", "https://integrate.api.nvidia.com/v1"]);
+  assert.deepEqual(calls, ["Bearer nvapi-wrong|nope", "Bearer nvapi-right|nope", "Bearer nvapi-right|a-model"]);
+  assert.ok(said2.some((l) => /Not accepted: the service refused this key/.test(l)) && said2.some((l) => /doesn't offer "nope"/.test(l)), said2.join("\n"));
+
+  // the name as a website shows it finds the model id
+  const asks3 = ["nvidia", "B Model"];
+  const nv3 = await g.setupProvider(g.openHome(path.join(dir, "nv3")), { ask: async () => asks3.shift() ?? "", askSecret: async () => "nvapi-right", say: () => {} }, fakeFetch);
+  assert.equal(nv3!.connection.defaultModel, "b-model");
+});
+
+test("58. cloak-gateway check: decision model alone, the provider alone, then together (what the provider receives is shown and checked)", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const g = await import("../src/gateway-cli.js");
+  const dec = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const span = String(JSON.parse(raw).messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
+      const letter = /haruka|tanaka/i.test(span) ? "A" : "F";
+      const other = letter === "A" ? "F" : "A";
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+    });
+  });
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url?.endsWith("/models")) return void res.end(JSON.stringify({ data: [{ id: "m1" }] }));
+      const last = String(JSON.parse(raw).messages.at(-1).content);
+      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: `Echo: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => dec.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const other = g.PROVIDERS.find((p) => p.id === "other")!;
+  const freshHome = () => {
+    const h = g.openHome(fs.mkdtempSync(path.join(os.tmpdir(), "cloak-check-")));
+    g.addProvider(h, { preset: other, name: "Mock", apiKey: "sk-mock-0000", model: "m1", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1` });
+    return h;
+  };
+  const home = freshHome();
+  const decEnv = { CLOAK_DECISION_URL: `http://127.0.0.1:${(dec.address() as { port: number }).port}/v1`, CLOAK_DECISION_MODEL: "tiny", CLOAK_DECISION_METHOD: "logprobs" };
+  try {
+    const lines: string[] = [];
+    assert.equal(await g.runCheck(home, { env: decEnv, say: (l) => void lines.push(l) }), true, lines.join("\n"));
+    const out = lines.join("\n");
+    assert.match(out, /tiny at 127\.0\.0\.1:\d+: found "haruka tanaka"/);
+    assert.match(out, /Mock \(m1\): OK/);
+    const receives = lines.find((l) => /Mock receives:/.test(l))!;
+    assert.ok(!/haruka|tanaka|example\.com/i.test(receives), receives);
+    assert.match(out, /You get back:\s+Echo: Write a two-line reminder for haruka tanaka \(haruka\.t@example\.com\)/);
+    assert.match(out, /PASS: nothing private reached the service/);
+
+    // without the decision model the lower-case name gets through, and the check says so
+    const lines2: string[] = [];
+    // (a fresh folder: the first run's stand-ins are kept in the vault, so they would still be hidden there)
+    assert.equal(await g.runCheck(freshHome(), { env: {}, say: (l) => void lines2.push(l) }), false, lines2.join("\n"));
+    assert.match(lines2.join("\n"), /Not set up[\s\S]*FAILED: Mock saw "haruka", "tanaka" \(set up the decision model/);
+
+    assert.equal(g.publicBase(8788, { CODESPACE_NAME: "cs-1", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "app.github.dev" }), "https://cs-1-8788.app.github.dev");
+    assert.equal(g.publicBase(8788, {}), undefined);
+
+    // another model for a parked service: same local key, still works
+    const before = g.parkedProviders(home)[0];
+    const picks = ["m1"];
+    const changed = await g.changeModel(home, "mock", { ask: async () => picks.shift() ?? "", askSecret: async () => "", say: () => {} });
+    assert.equal(changed!.connection.defaultModel, "m1");
+    assert.equal(changed!.key, before.key);
+    assert.equal(g.openHome(home.dir).store.verifyKey(before.key)?.connectionId, before.connection.id, "the local key keeps working");
+
+    // what the codespace run showed: "two-line" is not asked about; a name called a "contact" becomes a name
+    const { candidateSpans, decisionTextDetector } = await import("../src/decision.js");
+    const cands = candidateSpans("Write a two-line reminder for haruka tanaka about the three-day plan.");
+    assert.ok(cands.includes("haruka tanaka") && !cands.some((c) => /two-line|three-day/.test(c)), cands.join(" | "));
+    const contactFirst = Object.assign(async (_s: string, q: string) => ({ probs: /haruka/.test(q) ? [0.1, 0, 0, 0.1, 0.7, 0.1] : [0, 0, 0, 0, 0.9, 0.1], choice: 4, method: "json" as const, ms: 1 }), { currentMethod: () => "json" as const });
+    const found = await decisionTextDetector(contactFirst as never)("Write to haruka tanaka at haruka@x.example or 98765 43210");
+    assert.deepEqual(found.find((s) => s.text === "haruka tanaka")?.label, "PERSON");
+
+    // a word wrongly saved as private (as "two-line" was in the codespace) can be forgotten;
+    // other saved names keep their stand-ins
+    const { CloakState, hmacKey } = await import("../src/cache.js");
+    const st = new CloakState({ salt: hmacKey(home.salt, "gateway:local"), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+    st.vault.put("two-line", "Asha Rao", "PERSON", "fake");
+    const keptFake = st.vault.allRecords().find((r) => r.real.toLowerCase() === "haruka tanaka")?.fake;
+    assert.ok(keptFake, "the first check saved haruka tanaka");
+    assert.equal(g.forgetWord(home, "Two-Line"), 1);
+    assert.equal(g.forgetWord(home, "two-line"), 0, "nothing left to forget");
+    const reopened = new CloakState({ salt: hmacKey(home.salt, "gateway:local"), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+    assert.ok(!reopened.vault.allRecords().some((r) => r.real === "two-line"));
+    assert.equal(reopened.vault.allRecords().find((r) => r.real.toLowerCase() === "haruka tanaka")?.fake, keptFake);
+    assert.ok(reopened.vault.getByFake(keptFake!), "the kept stand-in still decodes");
+
+    // a wrong key says what to do in the terminal, not "the Gateway card"
+    const app = g.createTerminalGateway(home, { env: {} });
+    const srv = app.listen(0, "127.0.0.1");
+    await new Promise((r) => srv.once("listening", r));
+    try {
+      const r = await fetch(`http://127.0.0.1:${(srv.address() as { port: number }).port}/v1/models`, { headers: { authorization: "Bearer ck_wrong" } });
+      assert.equal(r.status, 401);
+      const msg = ((await r.json()) as { error: { message: string } }).error.message;
+      assert.match(msg, /cloak-gateway list/);
+      assert.ok(!/Gateway card/.test(msg), msg);
+    } finally {
+      srv.close();
+    }
+  } finally {
+    dec.close();
+    upstream.close();
+  }
+});

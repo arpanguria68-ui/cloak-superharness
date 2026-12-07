@@ -54,6 +54,56 @@ How requests are handled:
 - **Images and audio:** refused unless an admin creates a key that allows them, because they
   can't be cloaked.
 
+### The gateway in your terminal: cloak-gateway
+
+No web app or account needed. Park your provider's API key once and paste a local address into
+any harness:
+
+```bash
+npm run gateway            # or: cloak-gateway (after npm run build / npm link)
+```
+
+The first run asks three things: which service (OpenAI, Anthropic, Google Gemini, OpenRouter,
+Groq, Mistral, DeepSeek, xAI, NVIDIA, Ollama or LM Studio on this computer, or any other
+OpenAI-compatible address), your API key (what you type stays hidden), and a model from the
+service's own list. Cloak checks the key and model with one short test message, then stores the
+key encrypted in `~/.cloak/gateway`. After that the gateway starts and prints, for each service:
+
+```text
+NVIDIA  (model: thinkingmachines/inkling-2-small)
+  Address (OpenAI style):  http://127.0.0.1:8788/v1
+  Address (Anthropic):     http://127.0.0.1:8788
+  API key:                 ck_...
+  Claude Code:
+    $env:ANTHROPIC_BASE_URL="http://127.0.0.1:8788"
+    $env:ANTHROPIC_AUTH_TOKEN="ck_..."
+```
+
+- **Any harness:** Claude Code and Anthropic SDKs use the Anthropic address; Cursor, Codex CLI,
+  Open WebUI, n8n, LangChain and OpenAI SDKs use the `/v1` address. Model `default` (or a
+  `claude-...` name on a non-Anthropic service) uses the model you picked.
+- **What leaves your computer:** only stand-ins. In a real test the harness asked for a note to
+  "Priya Sharma (priya.sharma@example.com, +91 98765 43210)"; NVIDIA received "Vikram Kaur
+  (om.nair@corp.invalid, +919293703632)" and the harness got the reply back with the real name.
+- **Each request is listed** in the window (values hidden, time), and blocked requests say why.
+- **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
+  own (one short message), then both together: it shows the message, exactly what the service
+  received, and the reply, and fails if a private word got through. `check "your text"` tries
+  your own message.
+- **In a codespace:** the banner shows the codespace's address
+  (`https://<codespace>-8788.app.github.dev`). Set the port to Public in the Ports tab so
+  harnesses outside can call it; every request still needs the `ck_` key. Load the bundled
+  decision model first: `set -a; . data/models.env; set +a; npm run gateway`.
+- **Commands:** `cloak-gateway add` (another service, or replace one), `list`,
+  `new-key <name>` (the old local key stops working), `remove <name>`, `forget <word>`
+  (stop hiding a word that was wrongly saved as private; restart a running gateway). Options: `--port`
+  (default 8788), `--host` (default 127.0.0.1, this computer only), `--dir`, `--rules`.
+- **Your words:** a `cloak-rules.md` in `~/.cloak/gateway` (or `--rules`) is used, and the
+  optional local decision model works the same as in the server (`CLOAK_DECISION_URL`).
+- **What is stored:** the provider key encrypted with a random `gateway.key`, the local keys and
+  the encrypted vault, all in that folder (mode 0600). Anyone who can read the folder can use the
+  keys, so keep it to your user account.
+
 ### Custom model for typed prompts
 
 The rules (patterns, checksums, name scanner) catch structured data and most names. A typed
@@ -178,7 +228,15 @@ history is not judged again each turn.
 
 ## Your own rules: one file, no code
 
-Write your words and notes in a plain Markdown file (or JSON) and point Cloak at it. Start from
+**The easy way: the "Your words" box at the top of the web app.** Type one word or name per line
+in four boxes (Always hide, Never hide, Stop if a message contains, Notes for the checker) and
+press Save. Cloak uses them at once, no restart. "Try it" shows exactly what the AI would receive
+for a message before you send anything. Only admins can change the words; everyone else can see
+and try them. Saved words go to `cloak-rules.md` next to the vault (or `CLOAK_RULES_FILE`), and
+"Download as file" / "Load from file" move them between machines. Without a vault path they last
+until restart.
+
+**Or write the file yourself** in plain Markdown (or JSON) and point Cloak at it. Start from
 [examples/cloak-rules.md](examples/cloak-rules.md):
 
 ```markdown
@@ -219,7 +277,8 @@ The same rules in JSON: `{"hide": ["Project Falcon", {"term": "Acme Holdings", "
   empty file, instead of running without your rules.
 - **Where it applies:** typed text in the gateway, the Anthropic API, `cloak-chat` and the workbench
   question, and free text in MCP (text files, tool results). Spreadsheet columns keep using the
-  column rules. Restart Cloak after editing the file.
+  column rules. Restart Cloak after editing the file by hand (saving from the web app needs no
+  restart).
 
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 
