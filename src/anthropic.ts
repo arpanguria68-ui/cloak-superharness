@@ -56,7 +56,8 @@ type Block = {
   [k: string]: unknown;
 };
 type AMessage = { role?: string; content?: string | Block[] };
-type Slot = { scope: "query" | "data" | "trusted"; get: () => string; set: (v: string) => void };
+/** typed: a user message's text (not the system prompt, tool output or a document) */
+type Slot = { scope: "query" | "data" | "trusted"; typed?: boolean; get: () => string; set: (v: string) => void };
 
 const ANTHROPIC_ERROR: Record<number, string> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 415: "invalid_request_error", 422: "invalid_request_error", 429: "rate_limit_error" };
 
@@ -102,10 +103,10 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (!key.allowImages) throw err(400, "Images and PDF documents can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
     void b;
   };
-  const walkContent = (content: Block[], scope: Slot["scope"]) => {
+  const walkContent = (content: Block[], scope: Slot["scope"], typed = false) => {
     for (const b of content) {
       if (!b || typeof b !== "object") continue;
-      if (b.type === "text") slots.push({ scope, get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
+      if (b.type === "text") slots.push({ scope, typed, get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
       else if (b.type === "tool_result") {
         if (typeof b.content === "string") slots.push({ scope: "data", get: () => b.content as string, set: (v) => (b.content = v) });
         else if (Array.isArray(b.content)) walkContent(b.content, "data");
@@ -121,8 +122,9 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   msgs.forEach((m, i) => {
     if (!m || typeof m !== "object") throw err(400, `messages[${i}] must be an object.`);
     const scope: Slot["scope"] = m.role === "user" ? (i === lastUser ? "query" : "data") : "trusted";
-    if (typeof m.content === "string") slots.push({ scope, get: () => m.content as string, set: (v) => (m.content = v) });
-    else if (Array.isArray(m.content)) walkContent(m.content, scope);
+    const typed = m.role === "user";
+    if (typeof m.content === "string") slots.push({ scope, typed, get: () => m.content as string, set: (v) => (m.content = v) });
+    else if (Array.isArray(m.content)) walkContent(m.content, scope, typed);
   });
   return { slots, toolInputs };
 }
@@ -303,7 +305,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     let replaced = 0;
     if (ctx.textModel) {
       try {
-        replaced += (await ctx.textModel(slots.map((s) => s.get()), state)).added;
+        replaced += (await ctx.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
       } catch (e) {
         throw makeError(503, (e as Error).message, "api_error", "text_model_unavailable");
       }
@@ -322,7 +324,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         return enc.cloaked;
       });
     }
-    return { blocked: undefined, rules, replaced };
+    // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
+    return { blocked: undefined, rules, replaced, sentText: slots.map((s) => s.get()).join("\n") };
   };
 
   const nativeHeaders = (req: Request, conn: Connection) => {
@@ -365,7 +368,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         rec.replaced = prep.replaced;
         rec.forwardAt = Date.now();
       }
-      const decodeOut = (s: string) => decodeText(s, state).restored;
+      const decodeOut = (s: string) => decodeText(s, state, { context: prep.sentText }).restored;
       const longest = state.vault.allFakesLongestFirst()[0]?.fake.length ?? 0;
       const holdback = Math.min(longest, 160) + 8;
       let withheld = false;

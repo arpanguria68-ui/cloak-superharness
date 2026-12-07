@@ -29,6 +29,10 @@ export interface DecisionModelConfig {
   allowRemote: boolean;
   /** refuse the request when the model can't answer, instead of using the rules alone */
   required: boolean;
+  /** time for all the questions about one text (default 15 s); words not answered by then are cloaked */
+  budgetMs?: number;
+  /** questions in flight at once (default 4) */
+  concurrency?: number;
 }
 
 const on = (v: string | undefined) => /^(1|true|yes)$/i.test(v ?? "");
@@ -45,6 +49,10 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
   if (threshold !== undefined && !(threshold > 0 && threshold <= 1)) throw new Error("CLOAK_DECISION_THRESHOLD must be a number above 0 and at most 1.");
   const maxWords = env.CLOAK_DECISION_MAX_WORDS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS)) : undefined;
   if (maxWords !== undefined && !(maxWords >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS must be 1 or more.");
+  const budgetMs = env.CLOAK_DECISION_BUDGET_MS?.trim() ? Number(env.CLOAK_DECISION_BUDGET_MS) : undefined;
+  if (budgetMs !== undefined && !(budgetMs >= 100)) throw new Error("CLOAK_DECISION_BUDGET_MS must be at least 100 (milliseconds).");
+  const concurrency = env.CLOAK_DECISION_CONCURRENCY?.trim() ? Math.floor(Number(env.CLOAK_DECISION_CONCURRENCY)) : undefined;
+  if (concurrency !== undefined && !(concurrency >= 1)) throw new Error("CLOAK_DECISION_CONCURRENCY must be 1 or more.");
   return {
     baseUrl,
     model,
@@ -54,7 +62,9 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
     threshold,
     maxWords,
     allowRemote: on(env.CLOAK_DECISION_ALLOW_REMOTE),
-    required: on(env.CLOAK_DECISION_REQUIRED)
+    required: on(env.CLOAK_DECISION_REQUIRED),
+    budgetMs,
+    concurrency
   };
 }
 
@@ -63,17 +73,21 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
  * is skipped, unless it is required; when all of them fail, the error is passed on (the seeder then
  * uses the rules alone, or refuses the request when a model is required).
  */
-export function combineDetectors(parts: Array<{ detect: TextDetector; required?: boolean }>): TextDetector {
-  if (parts.length === 1) return parts[0].detect;
-  return async (text) => {
-    const results = await Promise.allSettled(parts.map((p) => p.detect(text)));
+export function combineDetectors(parts: Array<{ detect: TextDetector; required?: boolean; typedOnly?: boolean }>): TextDetector {
+  if (parts.length === 1 && !parts[0].typedOnly) return parts[0].detect;
+  return async (text, info) => {
+    // the models read only what the person typed; the rules read everything
+    const run = info?.typed === false ? parts.filter((p) => !p.typedOnly) : parts;
+    if (!run.length) return [];
+    if (run.length === 1) return run[0].detect(text, info);
+    const results = await Promise.allSettled(run.map((p) => p.detect(text, info)));
     const spans: TextSpan[] = [];
     let firstError: unknown;
     for (let i = 0; i < results.length; i++) {
       const r = results[i];
       if (r.status === "fulfilled") spans.push(...r.value);
       else {
-        if (parts[i].required) throw r.reason;
+        if (run[i].required) throw r.reason;
         firstError ??= r.reason;
       }
     }
@@ -84,7 +98,7 @@ export function combineDetectors(parts: Array<{ detect: TextDetector; required?:
 
 /** A model's findings minus the words on the Keep list */
 function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextDetector {
-  return async (text) => (await detect(text)).filter((s) => !isKept(s.text));
+  return async (text, info) => (await detect(text, info)).filter((s) => !isKept(s.text));
 }
 
 /**
@@ -102,15 +116,18 @@ export function promptSeederFromEnv(
   const rules = opts?.rules === null ? undefined : opts?.rules ?? userRulesFromEnv(env);
   const isKept = keepFilter(rules);
   const guidance = rules?.guidance || undefined;
-  const parts: Array<{ detect: TextDetector; required?: boolean }> = [];
+  const parts: Array<{ detect: TextDetector; required?: boolean; typedOnly?: boolean }> = [];
 
   if (rules?.hide.length) parts.push({ detect: hideDetector(rules) });
 
-  if (opts?.textDetector) parts.push({ detect: keeping(opts.textDetector, isKept) });
+  // the models read only typed text unless CLOAK_MODEL_SCOPE=all (system prompts and tool output
+  // too: slower, and harness boilerplate is mostly ordinary words). The rules always read everything.
+  const typedOnly = (env.CLOAK_MODEL_SCOPE ?? "").trim().toLowerCase() !== "all";
+  if (opts?.textDetector) parts.push({ detect: keeping(opts.textDetector, isKept), typedOnly });
   else {
     const t = textModelFromEnv(env);
     if (t) {
-      parts.push({ detect: keeping(makeTextDetector({ ...t, guidance }), isKept), required: t.required });
+      parts.push({ detect: keeping(makeTextDetector({ ...t, guidance }), isKept), required: t.required, typedOnly });
       log(`Text model for prompts: ${t.kind} at ${new URL(t.baseUrl).host}${t.model ? ` (${t.model})` : ""}${t.required ? ", required" : ""}`);
     }
   }
@@ -121,7 +138,8 @@ export function promptSeederFromEnv(
       throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
-    parts.push({ detect: keeping(decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept }), isKept), required: d.required });
+    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency });
+    parts.push({ detect: keeping(detect, isKept), required: d.required, typedOnly });
     log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
   }
 

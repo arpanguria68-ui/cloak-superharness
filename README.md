@@ -223,6 +223,9 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | `CLOAK_DECISION_THRESHOLD` | `0.5` | Cloak a word when P(personal) is at least this |
 | `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
 | `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
+| `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits) |
+| `CLOAK_DECISION_CONCURRENCY` | `4` | Questions sent to the decision server at once |
+| `CLOAK_MODEL_SCOPE` | `user` | `user`: the decision and text models read only what the person typed (user messages). `all`: system prompts, tool output and attachments too (slower). Your rules and the built-in patterns always read everything |
 | `CLOAK_DECISION_KEY` | | API key for the decision server, if it needs one |
 | `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |
 | `CLOAK_DECISION_REQUIRED` | off | Refuse the request (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
@@ -230,6 +233,12 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
 remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
 history is not judged again each turn.
+
+Each question carries only the text around the word (about 400 characters each side), not the whole
+message, so a long harness prompt stays quick on a small local model. A capitalised word that is an
+ordinary word ("Current", "Use", or one the same text also uses in lower case) is not asked about.
+When a reply shortens a stand-in name to its first name or surname ("Hi Nikhil,"), it is restored
+to the real one as long as it points to one person in the request the reply answers.
 
 ## Your own rules: one file, no code
 

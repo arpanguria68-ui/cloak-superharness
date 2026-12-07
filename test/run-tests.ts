@@ -2473,7 +2473,7 @@ test("50. SemIf-style decisions: option probabilities from logprobs or JSON, aut
     if (q.includes("bjørn")) throw new Error("timeout");
     return fake(s, q, o);
   }, { currentMethod: () => "json" as const });
-  assert.deepEqual(await decisionTextDetector(flaky)("ask bjørn about Lake Tiber"), [{ text: "bjørn", label: "OTHER" }]);
+  assert.deepEqual(await decisionTextDetector(flaky)("ask bjørn about Lake Tiber"), [{ text: "bjørn", label: "PERSON" }]);
   const down = Object.assign(async () => {
     throw new Error("connection refused");
   }, { currentMethod: () => "json" as const });
@@ -3324,4 +3324,90 @@ test("59. Gateway traffic: every call is recorded with stand-ins only (worked, s
     server.close();
     upstream.close();
   }
+});
+
+test("60. Harness traffic: models read only typed text, ordinary words aren't asked about, a slow model has a time limit, a lone first name comes back", async () => {
+  const { candidateSpans, decisionTextDetector, excerpt } = await import("../src/decision.js");
+  const { promptSeederFromEnv } = await import("../src/prompt-models.js");
+  const { textModelSeeder } = await import("../src/text-model.js");
+
+  // harness context in the user's message: capitalised ordinary words are not candidates, runs stay on one line
+  const typedText = [
+    "Write a short, friendly email to Meera Iyer (meera.iyer@example.com) confirming our call for Friday at 3 pm.",
+    "",
+    "Current time sampled while preparing turn 5: 2026-12-07 14:03.",
+    "Local time zone for this request: Asia/Kolkata",
+    "Use the current time and the local time zone only when asked."
+  ].join("\n");
+  const cands = candidateSpans(typedText);
+  assert.ok(cands.includes("Meera Iyer"));
+  for (const w of ["Current", "Local", "Use"]) assert.ok(!cands.includes(w), `${w} is an ordinary word here`);
+  assert.ok(!cands.some((c) => c.includes("\n")));
+  // too many candidates: the likeliest (after "email to", a run of names) are kept
+  assert.deepEqual(candidateSpans(typedText, 1), ["Meera Iyer"]);
+
+  // each question carries the text around the word, not the whole (long) message
+  const long = `${"filler words here ".repeat(400)}email Oluwaseun Adebayo today${" more filler text".repeat(400)}`;
+  const ex = excerpt(long, "Oluwaseun Adebayo");
+  assert.ok(ex.includes("Oluwaseun Adebayo") && ex.length < 1000);
+
+  // a model that never answers: the whole text gets a time limit, at most `concurrency` questions at once,
+  // and the words it couldn't judge are cloaked as names (fail closed, readable stand-ins)
+  let inFlight = 0;
+  let most = 0;
+  const hangs = Object.assign(
+    (_s: string, _q: string, _o: string[], stop?: AbortSignal) =>
+      new Promise<never>((_, reject) => {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        stop?.addEventListener("abort", () => {
+          inFlight--;
+          reject(stop.reason);
+        });
+      }),
+    { currentMethod: () => "json" as const }
+  );
+  const t0 = Date.now();
+  const slow = decisionTextDetector(hangs as never, { budgetMs: 150, concurrency: 2 });
+  await assert.rejects(slow("ask bjørn and zoë and Oluwaseun Adebayo about KX77AB"), /more than 150 ms/);
+  assert.ok(Date.now() - t0 < 2000, "the time limit holds");
+  assert.ok(most <= 2, `at most 2 questions at once, saw ${most}`);
+  // one word answered, the rest timed out: those are cloaked as PERSON / ID, not as opaque codes
+  const partly = Object.assign(
+    (s: string, q: string, o: string[], stop?: AbortSignal) =>
+      q.includes('"bjørn"')
+        ? Promise.resolve({ probs: [0.9, 0.02, 0.02, 0.02, 0.02, 0.02], choice: 0, method: "json" as const, ms: 1 })
+        : hangs(s, q, o, stop),
+    { currentMethod: () => "json" as const }
+  );
+  const found = await decisionTextDetector(partly as never, { budgetMs: 150 })("ask bjørn about KX77AB");
+  assert.deepEqual(found.sort((a, b) => a.text.localeCompare(b.text)), [{ text: "bjørn", label: "PERSON" }, { text: "KX77AB", label: "ID" }]);
+
+  // the models read typed text only; CLOAK_MODEL_SCOPE=all puts system prompts and tool output back
+  const seen: Array<{ text: string; typed?: boolean }> = [];
+  const spy = async (text: string, info?: { typed?: boolean }) => {
+    seen.push({ text, typed: info?.typed });
+    return [];
+  };
+  const system = "You are Atlas, the assistant inside Workspace Studio. Current Time Zone: Asia/Kolkata.";
+  const seeder = promptSeederFromEnv({}, { textDetector: spy, rules: null })!;
+  await seeder([{ text: system, typed: false }, { text: typedText, typed: true }], new CloakState({ salt: "s60" }));
+  assert.deepEqual(seen.map((x) => x.text), [typedText]);
+  seen.length = 0;
+  const all = promptSeederFromEnv({ CLOAK_MODEL_SCOPE: "all" }, { textDetector: spy, rules: null })!;
+  await all([{ text: system, typed: false }, { text: typedText, typed: true }], new CloakState({ salt: "s60" }));
+  assert.equal(seen.length, 2);
+  // plain strings (workbench, MCP) still count as typed
+  seen.length = 0;
+  await textModelSeeder(spy)(["Ask Meera Iyer about it"], new CloakState({ salt: "s60" }));
+  assert.equal(seen[0].typed, true);
+
+  // a lone first name: ambiguous across a vault that has grown, settled by the request it answers
+  const st = new CloakState({ salt: "s60-names" });
+  st.vault.put("Meera Iyer", "Nikhil Mukherjee", "PersonName", "replace");
+  st.vault.put("Arjun Rao", "Nikhil Sharma", "PersonName", "replace");
+  assert.equal(decodeText("Hi Nikhil,", st).restored, "Hi Nikhil,", "two people share the stand-in first name: not guessed");
+  const sent = "Write a short, friendly email to Nikhil Mukherjee confirming our call.";
+  assert.equal(decodeText("Hi Nikhil,\nSee you Friday, Mukherjee family.", st, { context: sent }).restored, "Hi Meera,\nSee you Friday, Iyer family.");
+  assert.equal(decodeText("Hi Nikhil,", st, { context: "Call Nikhil Sharma back." }).restored, "Hi Arjun,");
 });
