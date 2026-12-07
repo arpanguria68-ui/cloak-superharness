@@ -178,7 +178,15 @@ history is not judged again each turn.
 
 ## Your own rules: one file, no code
 
-Write your words and notes in a plain Markdown file (or JSON) and point Cloak at it. Start from
+**The easy way: the "Your words" box at the top of the web app.** Type one word or name per line
+in four boxes (Always hide, Never hide, Stop if a message contains, Notes for the checker) and
+press Save. Cloak uses them at once, no restart. "Try it" shows exactly what the AI would receive
+for a message before you send anything. Only admins can change the words; everyone else can see
+and try them. Saved words go to `cloak-rules.md` next to the vault (or `CLOAK_RULES_FILE`), and
+"Download as file" / "Load from file" move them between machines. Without a vault path they last
+until restart.
+
+**Or write the file yourself** in plain Markdown (or JSON) and point Cloak at it. Start from
 [examples/cloak-rules.md](examples/cloak-rules.md):
 
 ```markdown
@@ -219,7 +227,8 @@ The same rules in JSON: `{"hide": ["Project Falcon", {"term": "Acme Holdings", "
   empty file, instead of running without your rules.
 - **Where it applies:** typed text in the gateway, the Anthropic API, `cloak-chat` and the workbench
   question, and free text in MCP (text files, tool results). Spreadsheet columns keep using the
-  column rules. Restart Cloak after editing the file.
+  column rules. Restart Cloak after editing the file by hand (saving from the web app needs no
+  restart).
 
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 

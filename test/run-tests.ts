@@ -2875,3 +2875,115 @@ test("55. Your rules file (markdown or JSON): Hide terms cloaked and restored, K
   assert.match(c2.reply, /^\[Not sent/);
   assert.equal(sent.length, 1);
 });
+
+test("56. Your words page: admins save plain boxes (applied at once, kept on disk), load a file, try a message; others can only look and try", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-words-"));
+  const rulesPath = path.join(dir, "cloak-rules.md");
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const last = String(JSON.parse(raw).messages.at(-1).content);
+      received.push(last);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: `Noted: ${last}` }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const saved = { f: process.env.CLOAK_RULES_FILE, d: process.env.CLOAK_DECISION_URL, t: process.env.CLOAK_TEXT_MODEL_URL };
+  delete process.env.CLOAK_RULES_FILE;
+  delete process.env.CLOAK_DECISION_URL;
+  delete process.env.CLOAK_TEXT_MODEL_URL;
+  const make = () => createApp({ salt: "words-page", usersPath: path.join(dir, "users.json"), gatewayPath: null, guardrailsPath: null, rulesPath, injectionClassifier: async () => ({ score: 0, technique: "none", model: "t", ms: 0 }) });
+  const { app } = make();
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const call = async (url: string, o: { method?: string; body?: unknown; cookie?: string; key?: string } = {}) => {
+    const res = await fetch(`${base}${url}`, {
+      method: o.method ?? (o.body === undefined ? "GET" : "POST"),
+      headers: { "content-type": "application/json", ...(o.cookie ? { cookie: o.cookie } : {}), ...(o.key ? { authorization: `Bearer ${o.key}` } : {}) },
+      body: o.body === undefined ? undefined : JSON.stringify(o.body)
+    });
+    const text = await res.text();
+    let json: Record<string, any> = {};
+    try { json = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: res.status, json, text, cookie: (res.headers.get("set-cookie") ?? "").split(";")[0] };
+  };
+  try {
+    const admin = (await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } })).cookie;
+    assert.equal((await call("/api/users", { cookie: admin, body: { username: "priya", password: "priya-pass-123", role: "user" } })).status, 200);
+    const priya = (await call("/api/auth/login", { body: { username: "priya", password: "priya-pass-123" } })).cookie;
+
+    const empty = await call("/api/rules", { cookie: admin });
+    assert.equal(empty.status, 200);
+    assert.deepEqual([empty.json.hide, empty.json.canEdit, empty.json.savedTo, empty.json.checker], [[], true, "file", false]);
+
+    // a mistake names the box and line in plain words, and nothing is saved
+    const bad = await call("/api/rules", { method: "PUT", cookie: admin, body: { hide: "Project Falcon\nab" } });
+    assert.equal(bad.status, 400);
+    assert.match(bad.json.error, /Always hide, line 2/);
+    assert.ok(!fs.existsSync(rulesPath));
+
+    // save the boxes: written to disk and used by the gateway at once, no restart
+    const put = await call("/api/rules", { method: "PUT", cookie: admin, body: { hide: "Project Falcon\nMeera Iyer (name)\n", keep: "Northwind", block: "internal only", guidance: "Village names are home addresses." } });
+    assert.equal(put.status, 200, put.text);
+    assert.deepEqual(put.json.hide, ["Project Falcon", "Meera Iyer (name)"]);
+    assert.deepEqual(put.json.block, ["internal only"]);
+    assert.match(fs.readFileSync(rulesPath, "utf8"), /Project Falcon/);
+    const con = await call("/api/gateway/connections", { cookie: admin, body: { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "m" } });
+    const key = (await call("/api/gateway/keys", { cookie: admin, body: { name: "t", connectionId: con.json.connection.id } })).json.secret;
+    const q = "Send the project falcon notes to Meera Iyer.";
+    const g = await call("/v1/chat/completions", { key, body: { messages: [{ role: "user", content: q }] } });
+    assert.equal(g.status, 200, g.text);
+    assert.ok(!/falcon|Meera/i.test(received.at(-1)!), `provider saw: ${received.at(-1)}`);
+    assert.equal(g.json.choices[0].message.content, `Noted: ${q}`);
+    const before = received.length;
+    assert.equal((await call("/v1/chat/completions", { key, body: { messages: [{ role: "user", content: "This is INTERNAL ONLY." }] } })).status, 422);
+    assert.equal(received.length, before);
+
+    // try it: with the boxes as typed (draft) or as saved; blocked messages say which word
+    const t1 = await call("/api/rules/try", { cookie: admin, body: { text: "Ask Orion Labs about Project Falcon.", draft: { hide: "Orion Labs (company)\nProject Falcon" } } });
+    assert.equal(t1.json.blocked, false);
+    assert.ok(!/Orion|Falcon/.test(t1.json.aiSees), t1.json.aiSees);
+    assert.ok(t1.json.hidden >= 2);
+    // a company that looks like a person's name keeps its company stand-in (one value, not two)
+    const t3 = await call("/api/rules/try", { cookie: admin, body: { text: "Send it to Meera Iyer at Blue Harbour.", draft: { hide: "Blue Harbour (company)\nMeera Iyer (name)" } } });
+    assert.ok(!/Blue Harbour|Meera/.test(t3.json.aiSees), t3.json.aiSees);
+    assert.equal(t3.json.hidden, 2, t3.json.aiSees);
+    const t2 = await call("/api/rules/try", { cookie: priya, body: { text: "this is internal only" } });
+    assert.deepEqual([t2.json.blocked, t2.json.word.toLowerCase()], [true, "internal only"]);
+    assert.equal((await call("/api/rules/try", { cookie: priya, body: { text: "  " } })).status, 400);
+
+    // other users can look and try, not change
+    const view = await call("/api/rules", { cookie: priya });
+    assert.deepEqual([view.json.canEdit, view.json.hide.length], [false, 2]);
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: priya, body: { hide: "" } })).status, 403);
+
+    // download, then load a file (JSON here) in its place
+    const dl = await call("/api/rules/file", { cookie: priya });
+    assert.match(dl.text, /## Hide[\s\S]*Project Falcon[\s\S]*## Block[\s\S]*internal only/i);
+    const up = await call("/api/rules", { method: "PUT", cookie: admin, body: { fileName: "rules.json", file: JSON.stringify({ hide: ["Blue Harbour"], block: [] }) } });
+    assert.equal(up.status, 200, up.text);
+    assert.deepEqual([up.json.hide, up.json.block], [["Blue Harbour"], []]);
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: admin, body: { fileName: "x.json", file: "{nope" } })).status, 400);
+
+    // kept after a restart
+    const again = make().app.listen(0);
+    try {
+      const b2 = `http://127.0.0.1:${(again.address() as { port: number }).port}`;
+      const login = await fetch(`${b2}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin-pass-123" }) });
+      const r2 = await (await fetch(`${b2}/api/rules`, { headers: { cookie: (login.headers.get("set-cookie") ?? "").split(";")[0] } })).json();
+      assert.deepEqual(r2.hide, ["Blue Harbour"]);
+    } finally {
+      again.close();
+    }
+  } finally {
+    server.close();
+    upstream.close();
+    for (const [k, v] of [["CLOAK_RULES_FILE", saved.f], ["CLOAK_DECISION_URL", saved.d], ["CLOAK_TEXT_MODEL_URL", saved.t]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  }
+});

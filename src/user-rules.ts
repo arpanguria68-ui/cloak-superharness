@@ -84,18 +84,18 @@ function blockItem(raw: string, where: string): { term?: string; pattern?: strin
   return p ? { pattern: value } : { term: value };
 }
 
-function finish(r: UserRules): UserRules {
+function finish(r: UserRules, allowEmpty = false): UserRules {
   if (r.hide.length + r.keep.length + r.block.length > MAX_TERMS) throw new Error(`${r.source}: more than ${MAX_TERMS} terms`);
   r.guidance = r.guidance.trim();
   if (r.guidance.length > MAX_GUIDANCE) throw new Error(`${r.source}: guidance is longer than ${MAX_GUIDANCE} characters; keep it to a few sentences`);
-  if (!r.hide.length && !r.keep.length && !r.block.length && !r.guidance) {
+  if (!allowEmpty && !r.hide.length && !r.keep.length && !r.block.length && !r.guidance) {
     throw new Error(`${r.source}: no rules found. Use the headings "## Hide", "## Keep", "## Block" and "## Guidance" (or the JSON keys hide, keep, block, guidance).`);
   }
   return r;
 }
 
 /** Reads rules from markdown or JSON text */
-export function parseUserRules(text: string, source = "rules"): UserRules {
+export function parseUserRules(text: string, source = "rules", opts?: { allowEmpty?: boolean }): UserRules {
   const rules: UserRules = { hide: [], keep: [], block: [], guidance: "", source };
   const trimmed = text.replace(/^﻿/, "").trim();
 
@@ -132,7 +132,7 @@ export function parseUserRules(text: string, source = "rules"): UserRules {
     });
     const g = j.guidance;
     rules.guidance = Array.isArray(g) ? g.map(String).join("\n") : typeof g === "string" ? g : "";
-    return finish(rules);
+    return finish(rules, opts?.allowEmpty);
   }
 
   let section: keyof Omit<UserRules, "source"> | undefined;
@@ -170,7 +170,7 @@ export function parseUserRules(text: string, source = "rules"): UserRules {
     }
   });
   rules.guidance = guidance.join("\n").replace(/\n{3,}/g, "\n\n");
-  return finish(rules);
+  return finish(rules, opts?.allowEmpty);
 }
 
 /** Reads the rules file (.md, .markdown, .txt or .json) */
@@ -228,4 +228,81 @@ export function blockGuardRules(rules: UserRules | undefined): GuardRule[] {
     out.push({ ...base, id: `file-block-pattern-${i + 1}`, name: `Blocked pattern ${b.pattern} (${rules.source})`, kind: "regex", pattern: m[1], caseSensitive: false });
   });
   return out;
+}
+
+/** What the four boxes on the Rules page hold: one item per line (lists) or free text (guidance) */
+export interface RuleFields {
+  hide?: string | string[];
+  keep?: string | string[];
+  block?: string | string[];
+  guidance?: string;
+}
+
+const BOX = { hide: "Always hide", keep: "Never hide", block: "Stop if a message contains", guidance: "Notes for the checker" } as const;
+
+const lines = (v: string | string[] | undefined): string[] =>
+  (Array.isArray(v) ? v.map(String) : String(v ?? "").split(/\r?\n/)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim());
+
+/**
+ * Rules from the page's boxes. Errors name the box and line in plain words
+ * ('Always hide, line 3: "ab" is too short ...'). All boxes empty is allowed: no rules.
+ */
+export function rulesFromFields(f: RuleFields, source = "Rules page"): UserRules {
+  const r: UserRules = { hide: [], keep: [], block: [], guidance: String(f.guidance ?? ""), source };
+  lines(f.hide).forEach((l, i) => {
+    if (!l) return;
+    const h = hideItem(l, `${BOX.hide}, line ${i + 1}`);
+    if (h) r.hide.push(h);
+  });
+  lines(f.keep).forEach((l) => l && r.keep.push(l));
+  lines(f.block).forEach((l, i) => {
+    if (!l) return;
+    const b = blockItem(l, `${BOX.block}, line ${i + 1}`);
+    if (b) r.block.push(b);
+  });
+  return finish(r, true);
+}
+
+/** One line per Hide item, as typed on the page: "Acme Holdings (company)", "/EMP-\d{5}/ (id)" */
+export function hideLines(r: UserRules | undefined): string[] {
+  return (r?.hide ?? []).map((h) => `${h.term ?? `/${h.pattern!.source}/`}${h.label && h.label !== "other" ? ` (${h.label})` : ""}`);
+}
+
+export function blockLines(r: UserRules | undefined): string[] {
+  return (r?.block ?? []).map((b) => b.term ?? b.pattern!);
+}
+
+/** The rules as a Markdown file anyone can read, edit and load again */
+export function toMarkdown(r: UserRules | undefined): string {
+  const list = (items: string[]) => (items.length ? items.map((i) => `- ${i}`).join("\n") : "<!-- none -->");
+  return [
+    "# Cloak rules",
+    "",
+    "<!-- Edit this file or the Rules page in Cloak. One item per line under each heading. -->",
+    "",
+    "## Hide",
+    "",
+    "<!-- Always replaced with stand-ins before anything is sent, and put back in replies. Add (name), (company), (place), (email), (phone) or (id) for a better stand-in. -->",
+    "",
+    list(hideLines(r)),
+    "",
+    "## Keep",
+    "",
+    "<!-- Words the checker should never hide. -->",
+    "",
+    list(r?.keep ?? []),
+    "",
+    "## Block",
+    "",
+    "<!-- A message that contains any of these is not sent. -->",
+    "",
+    list(blockLines(r)),
+    "",
+    "## Guidance",
+    "",
+    "<!-- Notes for the checker, in your own words. -->",
+    "",
+    r?.guidance || "",
+    ""
+  ].join("\n");
 }
