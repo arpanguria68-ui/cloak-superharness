@@ -27,9 +27,11 @@ import { parseProfiles, setComplianceProfiles } from "./compliance.js";
 import { decodeText } from "./decoder.js";
 import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
 import { encodeText } from "./encoder.js";
-import { DEFAULT_RULES } from "./guardrails.js";
+import { DEFAULT_RULES, evaluateText } from "./guardrails.js";
 import { createCloakMcpServer } from "./mcp.js";
-import { isPrivateEndpoint, textModelSeeder } from "./text-model.js";
+import { isPrivateEndpoint, textModelSeeder, type TextDetector } from "./text-model.js";
+import { combineDetectors } from "./prompt-models.js";
+import { blockGuardRules, describeUserRules, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
 
 const VERSION = "0.2.0";
 const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloak built in
@@ -45,6 +47,8 @@ Local decision model (SemIf-style; judges words the rules didn't cloak):
   --decision-model <id>   Model on that server
   --decision-method <m>   auto (default) | logprobs | json
   --threshold <p>         Cloak a word when P(personal) >= p (default 0.5)
+  --rules <file>          Your rules (cloak-rules.md or .json): words to hide, keep, block, and
+                          guidance for the decision model. Default: CLOAK_RULES_FILE
   --allow-remote-decision Allow a decision server that isn't on this machine or a private network
 
 Files and vault:
@@ -74,6 +78,7 @@ interface Args {
   decisionMethod: DecisionMethod | "auto";
   threshold: number;
   allowRemoteDecision: boolean;
+  rules?: string;
   roots: string[];
   vault?: string;
   profiles: string[];
@@ -113,6 +118,7 @@ function parseArgs(argv: string[]): Args {
     else if (k === "--profile" || k === "--profiles") a.profiles.push(...v().split(",").map((s) => s.trim()).filter(Boolean));
     else if (k === "--prompt") a.prompts.push(v());
     else if (k === "--transcript") a.transcript = v();
+    else if (k === "--rules") a.rules = v();
     else fail(`unknown option ${k} (see --help)`);
   }
   if (!(a.threshold > 0 && a.threshold < 1)) fail("--threshold is between 0 and 1");
@@ -162,10 +168,21 @@ export async function createChatSession(opts: {
   roots?: string[];
   decider?: ReturnType<typeof makeDecider>;
   threshold?: number;
+  /** your rules file: Hide, Keep, Block, Guidance */
+  rules?: UserRules;
   fetchImpl?: typeof fetch;
 }): Promise<ChatSession> {
   const doFetch = opts.fetchImpl ?? fetch;
-  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: DEFAULT_RULES, version: VERSION, actor: "cloak-chat" });
+  let lastTraces: DecisionTrace[] = [];
+  let lastError: string | undefined;
+  // your Hide terms always, then the decision model on what the rules can't see (Keep words never asked about)
+  const isKept = keepFilter(opts.rules);
+  const parts: Array<{ detect: TextDetector }> = [];
+  if (opts.rules?.hide.length) parts.push({ detect: hideDetector(opts.rules) });
+  if (opts.decider) parts.push({ detect: decisionTextDetector(opts.decider, { threshold: opts.threshold, onTrace: (t) => (lastTraces = t), guidance: opts.rules?.guidance, skip: isKept }) });
+  const seed = parts.length ? textModelSeeder(combineDetectors(parts), { onError: (e) => (lastError = e.message) }) : undefined;
+  const blockRules = blockGuardRules(opts.rules);
+  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const mcp = new Client({ name: "cloak-chat", version: VERSION });
@@ -173,11 +190,6 @@ export async function createChatSession(opts: {
   const mcpTools = (await mcp.listTools()).tools;
   const tools = mcpTools.map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema ?? { type: "object", properties: {} } } }));
 
-  let lastTraces: DecisionTrace[] = [];
-  let lastError: string | undefined;
-  const seed = opts.decider
-    ? textModelSeeder(decisionTextDetector(opts.decider, { threshold: opts.threshold, onTrace: (t) => (lastTraces = t) }), { onError: (e) => (lastError = e.message) })
-    : undefined;
   let messages: Msg[] = [{ role: "system", content: SYSTEM }];
   const totals = { turns: 0, valuesCloaked: 0, decisionAdded: 0, toolCalls: 0 };
 
@@ -199,7 +211,12 @@ export async function createChatSession(opts: {
       totals.turns++;
       lastTraces = [];
       lastError = undefined;
-      // 1. local decision model adds what the rules can't see (seeded in the vault), 2. rules cloak it all
+      // your Block list: the message is not sent at all
+      const blocked = blockRules.length ? evaluateText(text, "query", blockRules) : undefined;
+      if (blocked?.blocked) {
+        return { reply: `[Not sent: your message contains a blocked term (${blocked.blockedBy}).]`, cloakedIn: "", cloakedOut: "", traces: [], toolCalls: [], decisionError: undefined };
+      }
+      // 1. your Hide terms and the local decision model add what the rules can't see (seeded in the vault), 2. rules cloak it all
       if (seed) totals.decisionAdded += (await seed([text], opts.state)).added;
       const enc = await encodeText(text, opts.state);
       totals.valuesCloaked += enc.matchCount;
@@ -279,7 +296,17 @@ async function main() {
     if (!a.allowRemoteDecision && !isPrivateEndpoint(a.decisionUrl)) fail(`the decision server ${new URL(a.decisionUrl).host} is not on this machine or a private network; it would read your messages before they are cloaked. Use --allow-remote-decision if you trust it.`);
     decider = makeDecider({ baseUrl: a.decisionUrl, model: a.decisionModel, method: a.decisionMethod, apiKey: process.env.CLOAK_DECISION_KEY });
   }
-  const session = await createChatSession({ state, baseUrl, model, apiKey: process.env.LLM_API_KEY ?? process.env.OPENAI_API_KEY, roots, decider, threshold: a.threshold });
+  const rulesFile = a.rules ?? process.env.CLOAK_RULES_FILE;
+  let userRules: UserRules | undefined;
+  if (rulesFile) {
+    try {
+      userRules = loadUserRules(expandHome(rulesFile));
+    } catch (e) {
+      fail((e as Error).message);
+    }
+    console.error(describeUserRules(userRules!));
+  }
+  const session = await createChatSession({ state, baseUrl, model, apiKey: process.env.LLM_API_KEY ?? process.env.OPENAI_API_KEY, roots, decider, threshold: a.threshold, rules: userRules });
 
   const log: string[] = [];
   const record = (s: string) => {

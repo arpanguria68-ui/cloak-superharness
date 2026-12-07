@@ -24,6 +24,8 @@ import { DEFAULT_GUARD_MODEL } from "./guard-model.js";
 import { createCloakMcpServer, jsonlAudit } from "./mcp.js";
 import { SchemaStore } from "./schema-store.js";
 import { list, mergePolicy, type Policy, type Settings } from "./mcp-policy.js";
+import { promptSeederFromEnv } from "./prompt-models.js";
+import { blockGuardRules, describeUserRules, userRulesFromEnv, type UserRules } from "./user-rules.js";
 
 // stdout carries the MCP protocol: any library log line there would corrupt it
 console.log = console.error;
@@ -146,6 +148,17 @@ async function main() {
   let rules: GuardRule[] = DEFAULT_RULES;
   if (!s.guard) rules = [];
   else if (s.guardrails) rules = new GuardrailStore(path.resolve(expandHome(s.guardrails))).effectiveRules("");
+  // CLOAK_RULES_FILE: your Hide / Keep / Block / Guidance (logged to stderr: stdout is the MCP channel)
+  let userRules: UserRules | undefined;
+  try {
+    userRules = userRulesFromEnv();
+  } catch (e) {
+    fail((e as Error).message);
+  }
+  if (userRules) {
+    rules = [...rules, ...blockGuardRules(userRules)];
+    console.error(`[cloak-mcp] ${describeUserRules(userRules)}`);
+  }
 
   let downstream: Client | undefined;
   if (wrap.length > 0) {
@@ -182,6 +195,8 @@ async function main() {
     schemaStore: new SchemaStore(path.join(path.dirname(vaultPath), "schemas.json")),
     classifier,
     classifierSamples: s.classifierSamples,
+    // CLOAK_TEXT_MODEL_URL / CLOAK_DECISION_URL: local models for free text (logged to stderr: stdout is the MCP channel)
+    textModel: promptSeederFromEnv(process.env, { rules: userRules ?? null, log: (l) => console.error(`[cloak-mcp] ${l}`) }),
     askUncertain: s.askUncertain,
     allowKeepSensitive: s.allowKeepSensitive
   });

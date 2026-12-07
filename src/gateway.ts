@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import express, { type Request, type Response } from "express";
-import fs from "node:fs";
 import { mountAnthropic } from "./anthropic.js";
 import { LoginThrottle } from "./auth.js";
 import { CloakState, hmacKey } from "./cache.js";
@@ -13,6 +12,7 @@ import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type G
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
+import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
 
 /**
@@ -53,11 +53,7 @@ const FILE_CHAR_CAP = 400_000;
 const TABLE_EXT = /\.(xlsx|xlsm|csv|tsv|json|jsonl|ndjson|xml|sql)$/i;
 const TEXT_EXT = /\.(txt|md|markdown|log)$/i;
 
-/** Inside Docker, 127.0.0.1 is the container itself: send host-local endpoints to the host instead */
-const IN_DOCKER = fs.existsSync("/.dockerenv") || /host\.docker\.internal/i.test(process.env.LMSTUDIO_BASE_URL ?? "");
-export function toDockerHost(url: string, inDocker = IN_DOCKER): string {
-  return inDocker ? url.replace(/^(https?:\/\/)(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i, "$1host.docker.internal") : url;
-}
+export { toDockerHost } from "./upstream-fetch.js";
 
 class GatewayError extends Error {
   constructor(public status: number, message: string, public type = "invalid_request_error", public code?: string) {
@@ -249,7 +245,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
   };
 
   const upstream = (conn: Connection) => {
-    const base = conn.kind === "lmstudio" ? resolveLlmBaseUrl("lmstudio", conn.baseUrl || undefined) : toDockerHost(conn.baseUrl);
+    const base = conn.kind === "lmstudio" ? resolveLlmBaseUrl("lmstudio", conn.baseUrl || undefined) : conn.baseUrl.replace(/\/+$/, "");
     const apiKey = store.upstreamApiKey(conn) || (conn.kind === "lmstudio" ? "lm-studio" : "");
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
@@ -294,7 +290,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const { base, headers } = upstream(conn);
       let ids: string[] = [];
       try {
-        const r = await fetch(`${base}/models`, { headers, signal: AbortSignal.timeout(5000) });
+        const r = await fetchUpstream(`${base}/models`, { headers, signal: AbortSignal.timeout(5000) });
         if (r.ok) {
           const j = (await r.json()) as { data?: Array<{ id?: string }> };
           ids = (j.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
@@ -389,7 +385,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const timeout = setTimeout(() => abort.abort(), 10 * 60_000);
       let up: globalThis.Response;
       try {
-        up = await fetch(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(outBody), signal: abort.signal });
+        up = await fetchUpstream(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(outBody), signal: abort.signal });
       } catch (err) {
         clearTimeout(timeout);
         throw new GatewayError(502, `Couldn't reach ${conn.name}: ${(err as Error).message}`, "upstream_error");

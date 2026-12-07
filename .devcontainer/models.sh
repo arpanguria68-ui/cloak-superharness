@@ -35,13 +35,18 @@ LMSTUDIO_BASE_URL=$OLLAMA/v1
 LMSTUDIO_EMBED_MODEL=$EMBED_MODEL
 LMSTUDIO_GUARD_MODEL=$CHAT_MODEL
 LMSTUDIO_GUARD_TIMEOUT_MS=60000
-CLOAK_TEXT_MODEL_URL=$OLLAMA/v1
-CLOAK_TEXT_MODEL=$CHAT_MODEL
-CLOAK_TEXT_MODEL_TIMEOUT_MS=60000
+# SemIf-style decision model for typed text (gateway, MCP, workbench): one-token answers, read from logprobs
+CLOAK_DECISION_URL=$OLLAMA/v1
+CLOAK_DECISION_MODEL=$CHAT_MODEL
+CLOAK_DECISION_TIMEOUT_MS=60000
+# The text model is the other option for typed text. Both at once is slow on a 2-core codespace.
+# CLOAK_TEXT_MODEL_URL=$OLLAMA/v1
+# CLOAK_TEXT_MODEL=$CHAT_MODEL
+# CLOAK_TEXT_MODEL_TIMEOUT_MS=60000
 CLOAK_CLASSIFIER_URL=$OLLAMA/v1
 CLOAK_CLASSIFIER_MODEL=$CHAT_MODEL
 EOF
 
 echo
-echo "Local models ready: chat/guard/text/classifier = $CHAT_MODEL, embeddings = $EMBED_MODEL"
+echo "Local models ready: chat/guard/decision/classifier = $CHAT_MODEL, embeddings = $EMBED_MODEL"
 echo "Restart Cloak to use them: stop the 'cloak' terminal (Ctrl+C), then run: bash .devcontainer/start.sh"

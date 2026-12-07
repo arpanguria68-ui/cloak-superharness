@@ -8,6 +8,7 @@ import type { Connection, InternalKey } from "./gateway-store.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
+import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
 
 /**
@@ -363,7 +364,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       const call = async (url: string, headers: Record<string, string>, body: unknown) => {
         let up: globalThis.Response;
         try {
-          up = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
+          up = await fetchUpstream(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
         } catch (err) {
           clearTimeout(timeout);
           throw makeError(502, `Couldn't reach ${conn.name}: ${(err as Error).message}`, "api_error");
@@ -534,7 +535,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       if (prep.blocked) throw makeError(422, prep.blocked, "invalid_request_error", "guardrail_blocked");
       if (conn.kind === "anthropic") {
         const { base, headers } = nativeHeaders(req, conn);
-        const up = await fetch(`${base}/messages/count_tokens`, { method: "POST", headers, body: JSON.stringify({ ...req.body, model: modelFor(req, conn, true) }) });
+        const up = await fetchUpstream(`${base}/messages/count_tokens`, { method: "POST", headers, body: JSON.stringify({ ...req.body, model: modelFor(req, conn, true) }) });
         res.status(up.status).type("application/json").send(await up.text());
         return;
       }
