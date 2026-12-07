@@ -2,7 +2,8 @@
 #
 #   caddy  :80/:443  automatic HTTPS (Let's Encrypt) for CLOAK_DOMAIN -> cloak:8787
 #   cloak            web app, OpenAI-compatible gateway (/v1), remote MCP (/mcp), metered per key
-#   ollama           small open models on CPU: chat model for testing, guard + column classifier, embeddings
+#   ollama           small open models on CPU: chat model for testing, guard + column classifier, embeddings,
+#                    decision model for typed prompts
 #   ollama-pull      one-shot: downloads the models listed in OLLAMA_MODELS, then exits
 #
 # Only Caddy is reachable from outside. Start with ./setup.sh (creates .env), or: docker compose up -d --build
@@ -73,6 +74,15 @@ services:
       # Custom model for personal data in typed prompts (off unless TEXT_MODEL is set, e.g. llama3.2:3b)
       - CLOAK_TEXT_MODEL_URL=${TEXT_MODEL:+http://ollama:11434/v1}
       - CLOAK_TEXT_MODEL=${TEXT_MODEL:-}
+      # Decision model for personal data in typed prompts (SemIf-style one-letter answers; off unless DECISION_MODEL is set).
+      # Blank tuning values use the built-in defaults (threshold 0.5, budget 15000 ms, 4 at once, 160 characters).
+      - CLOAK_DECISION_URL=${DECISION_MODEL:+http://ollama:11434/v1}
+      - CLOAK_DECISION_MODEL=${DECISION_MODEL:-}
+      - CLOAK_DECISION_THRESHOLD=${DECISION_THRESHOLD:-}
+      - CLOAK_DECISION_BUDGET_MS=${DECISION_BUDGET_MS:-}
+      - CLOAK_DECISION_CONCURRENCY=${DECISION_CONCURRENCY:-}
+      - CLOAK_DECISION_EXCERPT_CHARS=${DECISION_EXCERPT_CHARS:-}
+      - CLOAK_DECISION_TIMEOUT_MS=${DECISION_TIMEOUT_MS:-60000}
       - CLOAK_BOOTSTRAP_LLM_URL=http://ollama:11434/v1
       - CLOAK_BOOTSTRAP_LLM_MODEL=${CHAT_MODEL:-llama3.2:3b}
       - CLOAK_BOOTSTRAP_LLM_NAME=Bundled local models (Ollama)
@@ -101,9 +111,11 @@ services:
     expose:
       - "11434"
     environment:
-      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-30m}
+      # Keep models loaded between requests: loading one again on CPU takes seconds
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-24h}
       - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
-      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-3}
+      # chat/classifier, guard, embeddings and the decision model all stay loaded (about 6 GB together)
+      - OLLAMA_MAX_LOADED_MODELS=${OLLAMA_MAX_LOADED_MODELS:-4}
     volumes:
       - ollama_models:/root/.ollama
     deploy:
@@ -117,12 +129,15 @@ services:
     restart: "no"
     environment:
       - OLLAMA_HOST=http://ollama:11434
-      - OLLAMA_MODELS_TO_PULL=${CHAT_MODEL:-llama3.2:3b} ${GUARD_MODEL:-qwen2.5:1.5b} ${EMBED_MODEL:-nomic-embed-text} ${EXTRA_MODELS:-}
+      - OLLAMA_MODELS_TO_PULL=${CHAT_MODEL:-llama3.2:3b} ${GUARD_MODEL:-qwen2.5:1.5b} ${EMBED_MODEL:-nomic-embed-text} ${DECISION_MODEL:-} ${EXTRA_MODELS:-}
+      - DECISION_MODEL=${DECISION_MODEL:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 2; done
         for m in $$OLLAMA_MODELS_TO_PULL; do echo "pulling $$m"; ollama pull "$$m" || exit 1; done
+        # load the decision model now so the first prompt doesn't wait for it (an empty prompt only loads it)
+        if [ -n "$$DECISION_MODEL" ]; then echo "loading $$DECISION_MODEL"; ollama run "$$DECISION_MODEL" "" </dev/null >/dev/null 2>&1 || true; fi
         echo "models ready"; ollama list
     depends_on:
       - ollama

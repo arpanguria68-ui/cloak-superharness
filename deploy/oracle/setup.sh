@@ -73,7 +73,7 @@ if [ "$(id -u)" -eq 0 ]; then chown -R 1000:1000 data; else chown -R 1000:1000 d
 
 echo "==> Build and start"
 docker compose up -d --build
-echo "==> Pulling models (first run downloads about 3.3 GB; this can take a while)"
+echo "==> Pulling models (first run downloads about 5.2 GB; this can take a while)"
 docker compose logs -f ollama-pull &
 LOGS=$!
 docker compose wait ollama-pull >/dev/null 2>&1 || true
