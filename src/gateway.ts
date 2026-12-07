@@ -8,6 +8,7 @@ import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
+import { callContext, finishCall, startCall, type GatewayCall } from "./gateway-traffic.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -37,6 +38,13 @@ export interface GatewayDeps {
   textModel?: TextModelSeeder;
   /** what a wrong-key answer tells the caller to do (default: the web app's Gateway card) */
   keyHelp?: string;
+  /**
+   * Let a caller with a valid key ask (header x-cloak-show-sent: 1) to get back, in a non-streamed
+   * reply's `cloak.sent`, the newest message as the provider received it: stand-ins, not real values.
+   */
+  showSent?: boolean;
+  /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
+  onCall?: (call: GatewayCall) => void;
 }
 
 type ContentPart = {
@@ -63,7 +71,15 @@ class GatewayError extends Error {
   }
 }
 
+/** The newest user message's text (after cloaking: what the provider receives) */
+function lastUserText(messages: ChatMessage[]): string {
+  const c = [...messages].reverse().find((m) => m.role === "user")?.content;
+  return typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n") : "";
+}
+
 function sendError(res: Response, err: GatewayError) {
+  const ctx = res.req ? callContext(res.req) : undefined;
+  if (ctx) ctx.error = err.message;
   res.status(err.status).json({ error: { message: err.message, type: err.type, code: err.code ?? null, param: null } });
 }
 
@@ -217,6 +233,30 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     return st;
   });
 
+  // Record every chat / messages call once it finishes (worked, blocked, failed or refused)
+  if (deps.onCall) {
+    const CALL_PATH = /^\/(?:(openai|anthropic)\/)?v1\/(chat\/completions|messages)$/;
+    app.use((req, res, next) => {
+      const m = req.method === "POST" ? CALL_PATH.exec(req.path) : null;
+      if (!m) return next();
+      const ctx = startCall(req, m[2] === "messages" ? "anthropic" : "openai");
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (!res.writableFinished && !ctx.error) ctx.error = "The app closed the connection before the reply finished.";
+        try {
+          deps.onCall!(finishCall(ctx, req.path, res.statusCode));
+        } catch {
+          // recording must never break a request
+        }
+      };
+      res.once("finish", finish);
+      res.once("close", finish);
+      next();
+    });
+  }
+
   const authenticate = (req: Request): { key: InternalKey; conn: Connection } => {
     const ip = req.ip ?? req.socket.remoteAddress ?? "?";
     const wait = authThrottle.lockedFor(`gw:${ip}`);
@@ -243,6 +283,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     windows.set(key.id, recent);
     if (windows.size > 5000) windows.clear();
     store.touchKey(key);
+    const ctx = callContext(req);
+    if (ctx) Object.assign(ctx, { keyId: key.id, keyName: key.name, owner: key.owner, connectionId: conn.id, connectionName: conn.name });
     return { key, conn };
   };
 
@@ -261,6 +303,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
   type RequestInfo = Parameters<NonNullable<GatewayDeps["onRequest"]>>[0];
   const report = (key: InternalKey, req: Request, info: RequestInfo) => {
     store.meter(key, "chat", info.replaced, Number(req.headers["content-length"]) || 0);
+    const ctx = callContext(req);
+    if (ctx) Object.assign(ctx, { replaced: info.replaced, stream: info.stream, ...(info.blocked ? { blockedBy: info.blocked } : {}) });
     deps.onRequest?.(info);
   };
 
@@ -380,6 +424,14 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const outBody: Record<string, unknown> = { ...body, model, messages };
       delete outBody.user; // often an email address
       const stream = body.stream === true;
+      const call = callContext(req);
+      if (call) {
+        call.model = model;
+        call.stream = stream;
+        call.sent = lastUserText(messages);
+        call.replaced = replaced;
+        call.forwardAt = Date.now();
+      }
       const abort = new AbortController();
       res.on("close", () => {
         if (!res.writableFinished) abort.abort();
@@ -392,6 +444,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         clearTimeout(timeout);
         throw new GatewayError(502, `Couldn't reach ${conn.name}: ${(err as Error).message}`, "upstream_error");
       }
+      if (call) call.providerDoneAt = Date.now();
       if (!up.ok) {
         clearTimeout(timeout);
         const txt = await up.text().catch(() => "");
@@ -410,7 +463,14 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
 
       if (!stream) {
         clearTimeout(timeout);
-        const json = (await up.json()) as { choices?: Array<{ message?: ChatMessage }> };
+        const json = (await up.json()) as { choices?: Array<{ message?: ChatMessage }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+        if (call) {
+          call.providerDoneAt = Date.now();
+          const c0 = json.choices?.[0]?.message?.content;
+          call.reply = typeof c0 === "string" ? c0 : undefined;
+          call.inputTokens = json.usage?.prompt_tokens;
+          call.outputTokens = json.usage?.completion_tokens;
+        }
         for (const ch of json.choices ?? []) {
           const msg = ch.message;
           if (!msg) continue;
@@ -420,6 +480,10 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = decodeOut(tc.function.arguments);
         }
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
+        if (deps.showSent && req.get("x-cloak-show-sent") === "1") {
+          // messages now hold what was forwarded (cloaked); the newest user message, as sent
+          (json as Record<string, unknown>).cloak = { sent: lastUserText(messages), replaced, model };
+        }
         res.json(json);
         return;
       }
@@ -459,6 +523,15 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const handle = (chunk: Chunk & Record<string, unknown>) => {
         template ??= { id: chunk.id, object: chunk.object ?? "chat.completion.chunk", created: chunk.created, model: chunk.model };
         const choices = chunk.choices ?? [];
+        if (call) {
+          const raw = choices.find((c) => (c.index ?? 0) === 0)?.delta?.content;
+          if (typeof raw === "string" && (call.reply?.length ?? 0) < 4000) call.reply = (call.reply ?? "") + raw;
+          const u = chunk.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+          if (u) {
+            call.inputTokens = u.prompt_tokens;
+            call.outputTokens = u.completion_tokens;
+          }
+        }
         for (const ch of choices) {
           const idx = ch.index ?? 0;
           const delta = ch.delta ?? {};
@@ -531,6 +604,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         }
       } finally {
         clearTimeout(timeout);
+        if (call) call.providerDoneAt = Date.now();
         if (withheld) await reader.cancel().catch(() => undefined);
       }
       if (!withheld) flushAll();
@@ -540,6 +614,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     } catch (err) {
       const e = err instanceof GatewayError ? err : new GatewayError(500, (err as Error).message, "server_error");
       if (res.headersSent) {
+        const ctx = callContext(req);
+        if (ctx) ctx.error = e.message;
         res.write(`data: ${JSON.stringify({ error: { message: e.message, type: e.type } })}\n\n`);
         res.end();
       } else sendError(res, e);

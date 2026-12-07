@@ -2149,3 +2149,231 @@ renderGuardFindings(null);
 initAuth();
 loadGuardrails();
 loadWords();
+
+// ======================================================================
+// Gateway traffic: calls apps made through /v1 (stand-in text only)
+// ======================================================================
+const TRAFFIC = {
+  parts: [
+    { key: "cloakMs", label: "Cloak (checks + hiding)", color: "var(--series-1)" },
+    { key: "providerMs", label: "AI service", color: "var(--series-2)" }
+  ],
+  status: {
+    ok: { chip: "good", label: "Worked" },
+    blocked: { chip: "warning", label: "Blocked" },
+    error: { chip: "critical", label: "Failed" },
+    refused: { chip: "critical", label: "Bad key" }
+  },
+  open: new Set(),
+  timer: null,
+  busy: false
+};
+
+function trafficTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function renderTrafficKpis(data) {
+  const host = document.getElementById("trafficKpis");
+  if (!host) return;
+  const s = data.summary;
+  if (!s.total) {
+    host.innerHTML = `<div class="viz-empty">No calls yet. Send a message from your app with a Cloak key, and it shows up here within a few seconds.</div>`;
+    return;
+  }
+  const failed = s.errors + s.blocked + s.refused;
+  const tiles = [
+    { label: "Calls", value: s.total.toLocaleString(), sub: data.scope === "everyone" ? "Everyone's (you're an admin)" : "Your keys" },
+    { label: "Worked", value: `${s.ok.toLocaleString()} ${failed === 0 ? statusChip("good", "All") : ""}`, sub: `${Math.round((s.ok / s.total) * 100)}% of calls` },
+    {
+      label: "Failed or blocked",
+      value: failed === 0 ? `0` : `${failed} ${statusChip("critical", "Check")}`,
+      sub: `${s.errors} failed, ${s.blocked} blocked${s.refused ? `, ${s.refused} bad key` : ""}`
+    },
+    { label: "Typical time", value: fmtMs(s.medianMs), sub: `Slowest 5%: ${fmtMs(s.p95Ms)}` },
+    { label: "Values hidden", value: s.valuesHidden.toLocaleString(), sub: "Swapped for stand-ins before sending" }
+  ];
+  host.innerHTML = tiles
+    .map((t) => `<div class="stat"><div class="stat-label">${escapeHtml(t.label)}</div><div class="stat-value">${t.value}</div><div class="stat-sub">${escapeHtml(t.sub)}</div></div>`)
+    .join("");
+}
+
+function renderTrafficChart(calls) {
+  const host = document.getElementById("trafficPlot");
+  renderLegend(document.getElementById("trafficLegend"), [...TRAFFIC.parts, { label: "Failed or blocked", color: "var(--status-critical)" }]);
+  if (!host) return;
+  host.innerHTML = "";
+  const runs = calls.slice(0, 40).reverse();
+  if (!runs.length) {
+    host.innerHTML = `<div class="viz-empty">Nothing to chart yet.</div>`;
+    return;
+  }
+  const W = Math.max(260, host.clientWidth || 480);
+  const H = 170;
+  const m = { top: 10, right: 6, bottom: 22, left: 48 };
+  const iw = W - m.left - m.right;
+  const ih = H - m.top - m.bottom;
+  const ticks = niceTicks(Math.max(...runs.map((r) => r.ms)));
+  const yMax = ticks[ticks.length - 1] || 1;
+  const y = (v) => m.top + ih - (v / yMax) * ih;
+  const band = iw / Math.max(runs.length, 10);
+  const barW = Math.min(22, Math.max(4, band * 0.62));
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": "Time per gateway call" });
+  for (const t of ticks) {
+    svg.appendChild(svgEl("line", { x1: m.left, x2: W - m.right, y1: y(t), y2: y(t), stroke: t === 0 ? "var(--viz-axis)" : "var(--viz-grid)", "stroke-width": 1 }));
+    svg.appendChild(svgEl("text", { x: m.left - 6, y: y(t) + 3.5, "text-anchor": "end", "font-size": 10, fill: "var(--muted)" }, t >= 1000 ? `${(t / 1000).toLocaleString()} s` : `${t} ms`));
+  }
+  runs.forEach((r, i) => {
+    const x = m.left + band * i + (band - barW) / 2;
+    const g = svgEl("g");
+    const bandRect = svgEl("rect", { x: m.left + band * i, y: m.top, width: band, height: ih, class: "hover-band", rx: 3 });
+    g.appendChild(bandRect);
+    if (r.status !== "ok") {
+      const h = Math.max(3, y(0) - y(r.ms));
+      g.appendChild(svgEl("path", { d: barPath(x, y(0) - h, barW, h, true, "up"), fill: "var(--status-critical)" }));
+    } else {
+      const cloak = r.cloakMs ?? 0;
+      const provider = r.providerMs ?? Math.max(0, r.ms - cloak);
+      const rest = Math.max(0, r.ms - cloak - provider);
+      const segs = [
+        { v: cloak + rest, color: TRAFFIC.parts[0].color },
+        { v: provider, color: TRAFFIC.parts[1].color }
+      ].filter((s) => s.v > 0);
+      let acc = 0;
+      segs.forEach((s, k) => {
+        const y0 = y(acc);
+        const y1 = y(acc + s.v);
+        acc += s.v;
+        const top = k === segs.length - 1;
+        const h = y0 - y1 - (top ? 0 : 2);
+        if (h > 0.5) g.appendChild(svgEl("path", { d: barPath(x, y1 + (top ? 0 : 2), barW, h, top, "up"), fill: s.color }));
+      });
+    }
+    const hit = svgEl("rect", { x: m.left + band * i, y: m.top, width: band, height: ih + m.bottom - 4, class: "hit" });
+    hit.addEventListener("mousemove", (e) => {
+      bandRect.classList.add("on");
+      showTooltip(e, `${trafficTime(r.at)} · ${r.connectionName ?? "no key"}`, [
+        { label: "Status", value: TRAFFIC.status[r.status]?.label ?? r.status },
+        { label: TRAFFIC.parts[0].label, value: fmtMs(r.cloakMs), color: TRAFFIC.parts[0].color },
+        { label: TRAFFIC.parts[1].label, value: fmtMs(r.providerMs), color: TRAFFIC.parts[1].color },
+        { label: "Total", value: fmtMs(r.ms) },
+        { label: "Values hidden", value: String(r.replaced) }
+      ]);
+    });
+    hit.addEventListener("mouseleave", () => {
+      bandRect.classList.remove("on");
+      hideTooltip();
+    });
+    g.appendChild(hit);
+    svg.appendChild(g);
+  });
+  host.appendChild(svg);
+}
+
+function renderTrafficByConn(summary) {
+  const host = document.getElementById("trafficByConn");
+  if (!host) return;
+  if (!summary.byConnection.length) {
+    host.innerHTML = `<div class="viz-empty">No calls yet.</div>`;
+    return;
+  }
+  host.innerHTML =
+    `<table class="data-table compact"><thead><tr><th>AI service</th><th class="num">Calls</th><th class="num">Failed</th><th class="num">Typical</th><th class="num">Slowest 5%</th><th class="num">Values hidden</th></tr></thead><tbody>` +
+    summary.byConnection
+      .map((c) => `<tr><td>${escapeHtml(c.name)}</td><td class="num">${c.calls}</td><td class="num">${c.failed}</td><td class="num">${fmtMs(c.medianMs)}</td><td class="num">${fmtMs(c.p95Ms)}</td><td class="num">${c.valuesHidden}</td></tr>`)
+      .join("") +
+    `</tbody></table>`;
+}
+
+function renderTrafficCalls(calls) {
+  const host = document.getElementById("trafficCalls");
+  if (!host) return;
+  if (!calls.length) {
+    host.innerHTML = `<div class="viz-empty">No calls yet.</div>`;
+    return;
+  }
+  host.innerHTML = calls
+    .slice(0, 50)
+    .map((c) => {
+      const st = TRAFFIC.status[c.status] ?? { chip: "warning", label: c.status };
+      const detail = [
+        c.sent !== undefined ? `<div class="traffic-label">What ${escapeHtml(c.connectionName ?? "the AI service")} received</div><pre class="code-box traffic-pre">${escapeHtml(c.sent || "(no text)")}</pre>` : "",
+        c.reply ? `<div class="traffic-label">What it sent back (before real values were put back)</div><pre class="code-box traffic-pre">${escapeHtml(c.reply)}</pre>` : "",
+        c.error ? `<div class="traffic-label">Problem</div><pre class="code-box traffic-pre">${escapeHtml(c.error)}</pre>` : "",
+        c.blockedBy ? `<div class="traffic-label">Blocked by</div><div>${escapeHtml(c.blockedBy)}</div>` : "",
+        `<div class="traffic-meta">${escapeHtml(
+          [
+            `Key: ${c.keyName ?? "none"}`,
+            c.model ? `Model: ${c.model}` : "",
+            c.api === "anthropic" ? "Anthropic style" : "OpenAI style",
+            c.stream ? "streamed" : "",
+            `HTTP ${c.httpStatus}`,
+            c.inputTokens !== undefined ? `Tokens in/out: ${c.inputTokens ?? "?"}/${c.outputTokens ?? "?"}` : ""
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        )}</div>`,
+        c.trace?.langfuse ? `<div class="traffic-meta"><a href="${escapeHtml(c.trace.langfuse)}" target="_blank" rel="noopener noreferrer">Open trace in Langfuse</a></div>` : "",
+        c.trace?.langsmith ? `<div class="traffic-meta">LangSmith run: <code>${escapeHtml(c.trace.langsmith)}</code></div>` : "",
+        c.trace?.error ? `<div class="traffic-meta">Trace not sent: ${escapeHtml(c.trace.error)}</div>` : ""
+      ].join("");
+      return `<details class="traffic-row" data-id="${escapeHtml(c.id)}"${TRAFFIC.open.has(c.id) ? " open" : ""}>
+        <summary>
+          <span class="traffic-time">${escapeHtml(trafficTime(c.at))}</span>
+          ${statusChip(st.chip, st.label)}
+          <span class="traffic-who">${escapeHtml(c.connectionName ?? "no valid key")}${c.model ? ` <span class="muted">${escapeHtml(c.model)}</span>` : ""}</span>
+          <span class="traffic-num">${c.replaced} hidden</span>
+          <span class="traffic-num">${escapeHtml(fmtMs(c.ms))}</span>
+        </summary>
+        <div class="traffic-detail">${detail}</div>
+      </details>`;
+    })
+    .join("");
+  host.querySelectorAll("details.traffic-row").forEach((d) =>
+    d.addEventListener("toggle", () => (d.open ? TRAFFIC.open.add(d.dataset.id) : TRAFFIC.open.delete(d.dataset.id)))
+  );
+}
+
+function renderTrafficTracing(t) {
+  const el = document.getElementById("trafficTracing");
+  if (!el) return;
+  const parts = [t.langfuse ? `Langfuse: on (${t.langfuse})` : "Langfuse: off", t.langsmith ? `LangSmith: on (project ${t.langsmith})` : "LangSmith: off"];
+  el.textContent = `Traces: ${parts.join(" · ")}. ${t.langfuse || t.langsmith ? "Each call is sent there with stand-ins only." : "Set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY, or LANGSMITH_TRACING=true and LANGSMITH_API_KEY, on the server to send each call there too."}`;
+}
+
+async function loadTraffic() {
+  if (TRAFFIC.busy) return;
+  TRAFFIC.busy = true;
+  try {
+    const res = await fetch("/api/gateway/traffic?limit=200");
+    if (!res.ok) return;
+    const data = await res.json();
+    renderTrafficKpis(data);
+    renderTrafficChart(data.calls);
+    renderTrafficByConn(data.summary);
+    renderTrafficCalls(data.calls);
+    renderTrafficTracing(data.tracing);
+  } catch {
+    // server unreachable: keep what is shown
+  } finally {
+    TRAFFIC.busy = false;
+  }
+}
+
+function startTraffic() {
+  loadTraffic();
+  clearInterval(TRAFFIC.timer);
+  TRAFFIC.timer = setInterval(() => {
+    if (document.visibilityState === "visible" && document.getElementById("trafficAuto")?.checked) loadTraffic();
+  }, 5000);
+}
+
+document.getElementById("trafficRefreshBtn")?.addEventListener("click", loadTraffic);
+document.getElementById("trafficClearBtn")?.addEventListener("click", async () => {
+  if (!window.confirm("Clear the gateway traffic list? Traces already sent to Langfuse or LangSmith stay there.")) return;
+  await fetch("/api/gateway/traffic/clear", { method: "POST" });
+  TRAFFIC.open.clear();
+  loadTraffic();
+});
+startTraffic();

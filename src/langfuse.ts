@@ -561,3 +561,89 @@ export async function traceRoundtripWithLangfuse(
     observations
   };
 }
+
+/** Gateway call as the traffic view records it (stand-in text only) */
+export interface GatewayCallTraceInput {
+  id: string;
+  at: string;
+  api: string;
+  keyName?: string;
+  connectionName?: string;
+  model?: string;
+  stream: boolean;
+  status: string;
+  httpStatus: number;
+  error?: string;
+  blockedBy?: string;
+  replaced: number;
+  ms: number;
+  cloakMs?: number;
+  providerMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  sent?: string;
+  reply?: string;
+}
+
+/**
+ * One gateway call as a Langfuse trace: the call, the cloaking step and the provider generation.
+ * Only stand-in text, counts and timings are sent. Does nothing unless Langfuse is set up.
+ */
+export async function traceGatewayCallWithLangfuse(call: GatewayCallTraceInput): Promise<{ traced: boolean; traceUrl?: string; error?: string }> {
+  const { enabled, publicKey, secretKey, baseUrl } = resolveLangfuseConfig();
+  if (!enabled || !publicKey || !secretKey) return { traced: false };
+  const traceId = crypto.randomBytes(16).toString("hex");
+  const rootSpanId = crypto.randomBytes(8).toString("hex");
+  const startMs = Date.parse(call.at);
+  const cloakMs = call.cloakMs ?? 0;
+  const providerMs = call.providerMs ?? Math.max(0, call.ms - cloakMs);
+  const failed = call.status !== "ok";
+  const meta = { privacyMode: "cloaked-only", api: call.api, key: call.keyName ?? "", provider: call.connectionName ?? "", status: call.status, httpStatus: call.httpStatus };
+  const observations: LangfuseTraceReport["observations"] = [
+    {
+      name: "cloak_gateway_call",
+      type: "chain",
+      durationMs: call.ms,
+      input: { model: call.model, provider: call.connectionName, valuesHidden: call.replaced, sent: call.sent ?? "" },
+      output: failed ? { status: call.status, error: call.error ?? call.blockedBy ?? "" } : { status: call.status, reply: call.reply ?? "" }
+    },
+    { name: "cloak_request", type: "tool", durationMs: cloakMs, input: { api: call.api }, output: { valuesHidden: call.replaced, blockedBy: call.blockedBy ?? null } },
+    { name: "provider_call", type: "generation", durationMs: providerMs, input: { model: call.model, sent: call.sent ?? "" }, output: { reply: call.reply ?? "", error: call.error ?? null } }
+  ];
+  const offsets: Array<[number, number]> = [
+    [0, call.ms],
+    [0, cloakMs],
+    [cloakMs, cloakMs + providerMs]
+  ];
+  const spans: OtelSpan[] = observations.map((obs, idx) => {
+    const isRoot = idx === 0;
+    const [sOff, eOff] = offsets[idx];
+    const attrs: OtelAttribute[] = [
+      strAttr("langfuse.observation.type", obs.type),
+      strAttr("langfuse.observation.input", JSON.stringify(obs.input)),
+      strAttr("langfuse.observation.output", JSON.stringify(obs.output)),
+      strAttr("langfuse.observation.metadata.privacyMode", "cloaked-only")
+    ];
+    if (isRoot) {
+      attrs.push(strAttr("langfuse.trace.name", "cloak_gateway_call"), strAttr("langfuse.trace.session.id", call.keyName ?? "gateway"), strAttr("langfuse.trace.metadata", JSON.stringify(meta)));
+    }
+    if (obs.type === "generation") {
+      if (call.model) attrs.push(strAttr("langfuse.observation.model.name", call.model), strAttr("gen_ai.request.model", call.model));
+      if (call.inputTokens !== undefined) attrs.push(intAttr("gen_ai.usage.input_tokens", call.inputTokens));
+      if (call.outputTokens !== undefined) attrs.push(intAttr("gen_ai.usage.output_tokens", call.outputTokens));
+    }
+    return {
+      traceId,
+      spanId: isRoot ? rootSpanId : crypto.randomBytes(8).toString("hex"),
+      ...(isRoot ? {} : { parentSpanId: rootSpanId }),
+      name: obs.name,
+      kind: 1,
+      startTimeUnixNano: toNano(startMs + sOff),
+      endTimeUnixNano: toNano(startMs + Math.max(sOff + 1, eOff)),
+      attributes: attrs,
+      status: failed && idx !== 1 ? { code: 2, message: call.error ?? call.status } : { code: 1 }
+    };
+  });
+  const sent = await sendToLangfuse(baseUrl, publicKey, secretKey, traceId, spans, observations, startMs, offsets, call.keyName ?? "gateway");
+  return sent.ok ? { traced: true, traceUrl: `${baseUrl}/trace/${traceId}` } : { traced: false, error: sent.error };
+}

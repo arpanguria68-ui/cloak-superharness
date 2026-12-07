@@ -23,6 +23,7 @@ import express from "express";
 import { CloakState, hmacKey } from "./cache.js";
 import { decisionTextDetector, makeDecider } from "./decision.js";
 import { mountGateway } from "./gateway.js";
+import { mountChatPage } from "./gateway-page.js";
 import { GatewayStore, validateBaseUrl, type ConnectionKind, type PublicConnection } from "./gateway-store.js";
 import { classifyInjectionWithLmStudio } from "./guard-model.js";
 import { DEFAULT_RULES } from "./guardrails.js";
@@ -433,9 +434,7 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "100mb" }));
-  app.get("/", (_req, res) => {
-    res.type("text/plain").send("Cloak gateway is running. Point your app at /v1 (OpenAI) or this address (Anthropic) with your ck_ key.\n");
-  });
+  mountChatPage(app);
   mountGateway(app, {
     store: home.store,
     baseSalt: () => home.salt,
@@ -445,7 +444,8 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
     vaultFor,
     textModel: promptSeederFromEnv(env, { rules: rules ?? null, textDetector: opts.textDetector, log: opts.log }),
     onRequest: opts.onRequest,
-    keyHelp: "Use the ck_ key cloak-gateway printed when it started (cloak-gateway list shows it)."
+    keyHelp: "Use the ck_ key cloak-gateway printed when it started (cloak-gateway list shows it).",
+    showSent: true
   });
   return app;
 }
@@ -743,6 +743,7 @@ async function main() {
     const pub = publicBase(port);
     const base = pub ?? `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}`;
     console.log(`\nCloak gateway is running at ${base}\n`);
+    console.log(`Chat in a browser: open ${base} and paste your key.\n`);
     if (pub) console.log(`In this codespace: set port ${port} to Public (Ports tab) so harnesses outside can reach it.\nEvery request still needs the ck_ key.\n`);
     for (const p of parkedProviders(home)) console.log(`${harnessSetup(base, p)}\n`);
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") console.log(`Listening on ${host}: other machines can reach it with the key.\n`);

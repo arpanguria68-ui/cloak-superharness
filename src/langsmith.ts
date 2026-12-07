@@ -371,3 +371,70 @@ export async function traceRoundtripWithLangSmith(
     spans
   };
 }
+
+/**
+ * One gateway call as a LangSmith run (chain) with the provider call as a child llm run.
+ * Only stand-in text, counts and timings are sent. Does nothing unless LangSmith tracing is on.
+ */
+export async function traceGatewayCallWithLangSmith(call: {
+  at: string;
+  api: string;
+  keyName?: string;
+  connectionName?: string;
+  model?: string;
+  status: string;
+  httpStatus: number;
+  error?: string;
+  blockedBy?: string;
+  replaced: number;
+  ms: number;
+  cloakMs?: number;
+  providerMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  sent?: string;
+  reply?: string;
+}): Promise<{ traced: boolean; runId?: string; error?: string }> {
+  const { enabled, apiKey, project, endpoint } = resolveLangSmithConfig();
+  if (!enabled || !apiKey) return { traced: false };
+  const rootId = crypto.randomUUID();
+  const startMs = Date.parse(call.at);
+  const cloakMs = call.cloakMs ?? 0;
+  const providerMs = call.providerMs ?? Math.max(0, call.ms - cloakMs);
+  const failed = call.status !== "ok";
+  const extra = { metadata: { privacyMode: "cloaked-only", flow: "gateway-call", api: call.api, key: call.keyName ?? "", provider: call.connectionName ?? "", status: call.status, httpStatus: call.httpStatus, valuesHidden: call.replaced } };
+  const res = await postLangSmithRuns(
+    [
+      {
+        id: rootId,
+        trace_id: rootId,
+        name: "cloak_gateway_call",
+        run_type: "chain",
+        inputs: { model: call.model, provider: call.connectionName, sent: call.sent ?? "" },
+        outputs: failed ? { status: call.status } : { reply: call.reply ?? "" },
+        start_time: isoOffset(startMs, 0),
+        end_time: isoOffset(startMs, call.ms),
+        session_name: project,
+        extra,
+        ...(failed ? { error: call.error ?? call.blockedBy ?? call.status } : {})
+      },
+      {
+        id: crypto.randomUUID(),
+        trace_id: rootId,
+        parent_run_id: rootId,
+        name: "provider_call",
+        run_type: "llm",
+        inputs: { model: call.model, sent: call.sent ?? "" },
+        outputs: { reply: call.reply ?? "", usage: { prompt_tokens: call.inputTokens, completion_tokens: call.outputTokens } },
+        start_time: isoOffset(startMs, cloakMs),
+        end_time: isoOffset(startMs, cloakMs + providerMs),
+        session_name: project,
+        extra,
+        ...(call.error ? { error: call.error } : {})
+      }
+    ],
+    endpoint,
+    apiKey
+  );
+  return res.ok ? { traced: true, runId: rootId } : { traced: false, error: res.error };
+}

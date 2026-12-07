@@ -23,6 +23,8 @@ npm start
 
 Cloak works as a connector for agent harnesses, IDEs, SDKs and automation tools. It provides remote MCP with OAuth (Claude.ai and Desktop custom connectors, ChatGPT), MCP with a bearer key (Claude Code, Cursor, VS Code, Windsurf, Agents SDK, LangChain, n8n), the Anthropic Messages API (Claude Code via `ANTHROPIC_BASE_URL`, Anthropic SDKs) and OpenAI Chat Completions. See [CONNECTORS.md](CONNECTORS.md). The Gateway card's **Connect a harness** picker generates each setup with your address and key.
 
+**Gateway traffic** (right side of the web app) lists every call apps make through the gateway, refreshed every 5 seconds: worked, failed, blocked or bad key, time split between Cloak and the AI service, values hidden, tokens, and per call what the service received and sent back. Text is kept only as the service saw it (stand-ins, never real values), in memory until restart. Admins see everyone's calls, other users their own. With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, or `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`, each call is also sent there as a trace, stand-ins only.
+
 ## Gateway: use Cloak from any app
 
 Superharness is also an OpenAI-compatible endpoint. Apps send requests with a Cloak key. Every
@@ -94,6 +96,9 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   (`https://<codespace>-8788.app.github.dev`). Set the port to Public in the Ports tab so
   harnesses outside can call it; every request still needs the `ck_` key. Load the bundled
   decision model first: `set -a; . data/models.env; set +a; npm run gateway`.
+- **Chat in a browser:** open the gateway's address (e.g. `http://127.0.0.1:8788`, or the
+  codespace URL) and paste your `ck_` key. Under each reply, "What <service> saw" shows the
+  message with stand-ins, exactly as the service received it.
 - **Commands:** `cloak-gateway add` (another service, or replace one), `list`,
   `new-key <name>` (the old local key stops working), `remove <name>`, `forget <word>`
   (stop hiding a word that was wrongly saved as private; restart a running gateway). Options: `--port`

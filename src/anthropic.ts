@@ -5,6 +5,7 @@ import type { CloakState } from "./cache.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
+import { callContext } from "./gateway-traffic.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -59,8 +60,19 @@ type Slot = { scope: "query" | "data" | "trusted"; get: () => string; set: (v: s
 
 const ANTHROPIC_ERROR: Record<number, string> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 415: "invalid_request_error", 422: "invalid_request_error", 429: "rate_limit_error" };
 
+/** The newest user message's text (after cloaking: what the provider receives) */
+function lastUserText(messages: unknown): string {
+  if (!Array.isArray(messages)) return "";
+  const m = [...messages].reverse().find((x) => (x as { role?: string })?.role === "user") as { content?: unknown } | undefined;
+  const c = m?.content;
+  if (typeof c === "string") return c;
+  return Array.isArray(c) ? c.map((b) => ((b as Block)?.type === "text" && typeof (b as Block).text === "string" ? (b as Block).text : "")).filter(Boolean).join("\n") : "";
+}
+
 function sendAnthropicError(res: Response, err: unknown) {
   const e = err as { status?: number; message?: string };
+  const rec = res.req ? callContext(res.req) : undefined;
+  if (rec) rec.error = e.message ?? "error";
   const status = typeof e.status === "number" ? e.status : 500;
   if (res.headersSent) {
     // mid-stream: report as an SSE error event
@@ -345,6 +357,14 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       }
       const native = conn.kind === "anthropic";
       const model = modelFor(req, conn, native);
+      const rec = callContext(req);
+      if (rec) {
+        rec.model = model;
+        rec.stream = stream;
+        rec.sent = lastUserText(req.body.messages);
+        rec.replaced = prep.replaced;
+        rec.forwardAt = Date.now();
+      }
       const decodeOut = (s: string) => decodeText(s, state).restored;
       const longest = state.vault.allFakesLongestFirst()[0]?.fake.length ?? 0;
       const holdback = Math.min(longest, 160) + 8;
@@ -383,6 +403,9 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         }
         return up;
       };
+      const providerDone = () => {
+        if (rec) rec.providerDoneAt = Date.now();
+      };
 
       res.setHeader("x-cloak-values-replaced", String(prep.replaced));
       let up: globalThis.Response;
@@ -398,7 +421,14 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       if (!stream) {
         clearTimeout(timeout);
         const raw = (await up.json()) as Record<string, unknown>;
+        providerDone();
         const msg = native ? raw : fromChatCompletion(raw, model);
+        if (rec) {
+          rec.reply = ((msg.content as Block[] | undefined) ?? []).map((b) => (b.type === "text" && typeof b.text === "string" ? b.text : "")).join("");
+          const u = msg.usage as { input_tokens?: number; output_tokens?: number } | undefined;
+          rec.inputTokens = u?.input_tokens;
+          rec.outputTokens = u?.output_tokens;
+        }
         for (const b of (msg.content as Block[] | undefined) ?? []) {
           if (b.type === "text" && typeof b.text === "string") b.text = guardResponse(decodeOut(b.text), prep.rules).text;
           else if (b.type === "tool_use") b.input = decodeDeep(b.input, state);
@@ -518,6 +548,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         }
       } finally {
         clearTimeout(timeout);
+        providerDone();
       }
       ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: prep.replaced, ms: Date.now() - started, stream });
       res.end();
