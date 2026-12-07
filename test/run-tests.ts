@@ -3200,6 +3200,29 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
       const msg = ((await r.json()) as { error: { message: string } }).error.message;
       assert.match(msg, /cloak-gateway list/);
       assert.ok(!/Gateway card/.test(msg), msg);
+
+      // the chat page: served at / with a strict policy, its script from this gateway only
+      const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+      const page = await fetch(`${base}/`);
+      assert.equal(page.status, 200);
+      assert.match(await page.text(), /<script src="\/chat\.js"><\/script>/);
+      assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+      assert.match(await (await fetch(`${base}/chat.js`)).text(), /x-cloak-show-sent/);
+
+      // what the page shows under a reply: the message as the provider got it (stand-ins only)
+      const key = g.parkedProviders(home)[0].key;
+      const ask = (show: boolean) =>
+        fetch(`${base}/v1/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${key}`, ...(show ? { "x-cloak-show-sent": "1" } : {}) },
+          body: JSON.stringify({ model: "default", messages: [{ role: "user", content: "Email Meera Iyer at meera.iyer@example.com today." }] })
+        }).then((r) => r.json() as Promise<{ choices: Array<{ message: { content: string } }>; cloak?: { sent: string; replaced: number } }>);
+      const shown = await ask(true);
+      assert.ok(shown.cloak, "cloak.sent is returned when asked");
+      assert.ok(!/meera/i.test(shown.cloak!.sent) && /today\./.test(shown.cloak!.sent), shown.cloak!.sent);
+      assert.ok(shown.cloak!.replaced >= 1);
+      assert.match(shown.choices[0].message.content, /Meera Iyer at meera\.iyer@example\.com/);
+      assert.equal((await ask(false)).cloak, undefined, "not added unless asked");
     } finally {
       srv.close();
     }

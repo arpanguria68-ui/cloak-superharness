@@ -94,6 +94,9 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   (`https://<codespace>-8788.app.github.dev`). Set the port to Public in the Ports tab so
   harnesses outside can call it; every request still needs the `ck_` key. Load the bundled
   decision model first: `set -a; . data/models.env; set +a; npm run gateway`.
+- **Chat in a browser:** open the gateway's address (e.g. `http://127.0.0.1:8788`, or the
+  codespace URL) and paste your `ck_` key. Under each reply, "What <service> saw" shows the
+  message with stand-ins, exactly as the service received it.
 - **Commands:** `cloak-gateway add` (another service, or replace one), `list`,
   `new-key <name>` (the old local key stops working), `remove <name>`, `forget <word>`
   (stop hiding a word that was wrongly saved as private; restart a running gateway). Options: `--port`

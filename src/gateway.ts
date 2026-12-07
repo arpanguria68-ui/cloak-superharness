@@ -37,6 +37,11 @@ export interface GatewayDeps {
   textModel?: TextModelSeeder;
   /** what a wrong-key answer tells the caller to do (default: the web app's Gateway card) */
   keyHelp?: string;
+  /**
+   * Let a caller with a valid key ask (header x-cloak-show-sent: 1) to get back, in a non-streamed
+   * reply's `cloak.sent`, the newest message as the provider received it: stand-ins, not real values.
+   */
+  showSent?: boolean;
 }
 
 type ContentPart = {
@@ -420,6 +425,13 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = decodeOut(tc.function.arguments);
         }
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
+        if (deps.showSent && req.get("x-cloak-show-sent") === "1") {
+          // messages now hold what was forwarded (cloaked); the newest user message, as sent
+          const last = [...messages].reverse().find((m) => m.role === "user");
+          const c = last?.content;
+          const sent = typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n") : "";
+          (json as Record<string, unknown>).cloak = { sent, replaced, model };
+        }
         res.json(json);
         return;
       }
