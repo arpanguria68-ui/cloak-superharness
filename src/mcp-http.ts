@@ -9,6 +9,7 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { LoginThrottle } from "./auth.js";
 import type { CloakState } from "./cache.js";
 import type { ColumnClassifier } from "./column-model.js";
+import type { TextModelSeeder } from "./text-model.js";
 import type { GatewayStore, InternalKey } from "./gateway-store.js";
 import type { GuardRule } from "./guardrails.js";
 import { createCloakMcpServer, jsonlAudit, type AuditRecord } from "./mcp.js";
@@ -32,6 +33,8 @@ export interface McpHttpDeps {
   workspaceDir: (owner: string) => string;
   schemaStoreFor: (owner: string) => SchemaStore;
   classifier?: ColumnClassifier;
+  /** local text / decision model for typed text (adds to the rules before cloaking) */
+  textModel?: TextModelSeeder;
   /** value-free audit log (JSON lines) */
   auditFile?: string;
   version: string;
@@ -146,6 +149,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
       rules: deps.rulesFor(key.owner),
       schemaStore: deps.schemaStoreFor(key.owner),
       classifier: deps.classifier,
+      textModel: deps.textModel,
       allowImages: key.allowImages,
       actor: key.owner,
       version: deps.version,

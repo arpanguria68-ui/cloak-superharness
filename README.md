@@ -60,8 +60,8 @@ The rules (patterns, checksums, name scanner) catch structured data and most nam
 prompt can still hold things only a model notices: a lower-case or accented name ("zoë
 ångström-lindqvist"), a nickname, a small company, a home town. Plug in your own model and it
 checks every message first. Whatever it finds is added to the vault, then cloaked everywhere it
-appears with consistent fakes. It applies to the OpenAI-compatible gateway and the Anthropic
-Messages API.
+appears with consistent fakes. It applies to the OpenAI-compatible gateway, the Anthropic
+Messages API, both MCP servers (free text) and the workbench question.
 
 ```bash
 # any OpenAI-compatible chat model: Ollama, LM Studio, vLLM, your fine-tune
@@ -149,6 +149,32 @@ synthetic prompts:
   "TR4471920").
 - It kept the ordinary words ("open", "Use", "Keep", "Pending KYC").
 - Each word took 0.4 to 1.9 seconds. The words of one message are judged in parallel.
+
+### The decision model in the gateway, MCP and the workbench
+
+The same decision model checks typed text everywhere else when it is set in the environment: the
+OpenAI-compatible gateway, the Anthropic Messages API, the remote MCP server at `/mcp`, the local
+MCP server (`cloak-mcp`, free text in files and tool results) and the workbench question. It works
+alongside the text model above; with both set, what either finds is cloaked.
+
+```bash
+CLOAK_DECISION_URL=http://localhost:11434/v1   # any OpenAI-compatible server, on this machine
+CLOAK_DECISION_MODEL=qwen2.5:1.5b
+```
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CLOAK_DECISION_METHOD` | `auto` | `logprobs`, `json` or `auto`, as `--decision-method` above |
+| `CLOAK_DECISION_THRESHOLD` | `0.5` | Cloak a word when P(personal) is at least this |
+| `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
+| `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
+| `CLOAK_DECISION_KEY` | | API key for the decision server, if it needs one |
+| `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |
+| `CLOAK_DECISION_REQUIRED` | off | Refuse the request (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
+
+Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
+remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
+history is not judged again each turn.
 
 ## MCP server: Cloak inside Claude Desktop, Cursor and other agents
 
@@ -326,8 +352,8 @@ Limits:
 - **Codespaces machines have no GPU.** Local models run on CPU, so choose a 4-core or larger
   machine and a small model. `bash .devcontainer/models.sh` installs Ollama, pulls `qwen2.5:1.5b`
   and `nomic-embed-text` (about 1.3 GB) and writes `data/models.env`; after a restart of the
-  `cloak` terminal, the workbench (LM Studio provider), V2 embeddings, the injection guard, the text
-  model and the column classifier use them. For speed, point the gateway at a provider instead.
+  `cloak` terminal, the workbench (LM Studio provider), V2 embeddings, the injection guard, the
+  decision model for typed text and the column classifier use them. For speed, point the gateway at a provider instead.
 
 ## Oracle Cloud Free Tier: hosted, metered test service
 

@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The local models that look at typed text before it is cloaked, set up once from the environment
+ * and shared by every way in: the gateway (/v1), the Anthropic API, MCP (remote and local) and the
+ * workbench question.
+ *
+ *  - Text model (CLOAK_TEXT_MODEL_URL): one call per chunk, returns the personal values it sees.
+ *  - Decision model (CLOAK_DECISION_URL): SemIf-style, one question per candidate word the rules
+ *    didn't catch ("person / organisation / address / ID / contact / not personal"), one pass each.
+ *
+ * Both only ADD to the rules: what they find is seeded in the vault, so the normal encoder replaces it
+ * with consistent fakes everywhere it appears. With both set up, their findings are combined.
+ */
+import { decisionTextDetector, makeDecider, type DecisionMethod } from "./decision.js";
+import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
+
+export interface DecisionModelConfig {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  method: DecisionMethod | "auto";
+  timeoutMs?: number;
+  /** keep a word when P(personal) is at least this (default 0.5) */
+  threshold?: number;
+  /** candidate words asked about per text (default 15) */
+  maxWords?: number;
+  /** the server may be off this machine / private network (it reads text before it is cloaked) */
+  allowRemote: boolean;
+  /** refuse the request when the model can't answer, instead of using the rules alone */
+  required: boolean;
+}
+
+const on = (v: string | undefined) => /^(1|true|yes)$/i.test(v ?? "");
+
+/** Configuration from the environment, or undefined when no decision model is set up */
+export function decisionModelFromEnv(env = process.env): DecisionModelConfig | undefined {
+  const baseUrl = env.CLOAK_DECISION_URL?.trim();
+  if (!baseUrl) return undefined;
+  const model = env.CLOAK_DECISION_MODEL?.trim();
+  if (!model) throw new Error("CLOAK_DECISION_URL is set but CLOAK_DECISION_MODEL is not: name the model to ask.");
+  const method = (env.CLOAK_DECISION_METHOD?.trim().toLowerCase() || "auto") as DecisionModelConfig["method"];
+  if (!["auto", "logprobs", "json"].includes(method)) throw new Error(`CLOAK_DECISION_METHOD must be auto, logprobs or json, not "${env.CLOAK_DECISION_METHOD}".`);
+  const threshold = env.CLOAK_DECISION_THRESHOLD?.trim() ? Number(env.CLOAK_DECISION_THRESHOLD) : undefined;
+  if (threshold !== undefined && !(threshold > 0 && threshold <= 1)) throw new Error("CLOAK_DECISION_THRESHOLD must be a number above 0 and at most 1.");
+  const maxWords = env.CLOAK_DECISION_MAX_WORDS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS)) : undefined;
+  if (maxWords !== undefined && !(maxWords >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS must be 1 or more.");
+  return {
+    baseUrl,
+    model,
+    apiKey: env.CLOAK_DECISION_KEY || undefined,
+    method,
+    timeoutMs: Number(env.CLOAK_DECISION_TIMEOUT_MS) || undefined,
+    threshold,
+    maxWords,
+    allowRemote: on(env.CLOAK_DECISION_ALLOW_REMOTE),
+    required: on(env.CLOAK_DECISION_REQUIRED)
+  };
+}
+
+/**
+ * Runs several detectors on the same text and returns everything they found. A detector that fails
+ * is skipped, unless it is required; when all of them fail, the error is passed on (the seeder then
+ * uses the rules alone, or refuses the request when a model is required).
+ */
+export function combineDetectors(parts: Array<{ detect: TextDetector; required?: boolean }>): TextDetector {
+  if (parts.length === 1) return parts[0].detect;
+  return async (text) => {
+    const results = await Promise.allSettled(parts.map((p) => p.detect(text)));
+    const spans: TextSpan[] = [];
+    let firstError: unknown;
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      if (r.status === "fulfilled") spans.push(...r.value);
+      else {
+        if (parts[i].required) throw r.reason;
+        firstError ??= r.reason;
+      }
+    }
+    if (firstError !== undefined && spans.length === 0 && results.every((r) => r.status === "rejected")) throw firstError;
+    return spans;
+  };
+}
+
+/**
+ * The seeder for typed text, built from the environment (text model and/or decision model), or
+ * undefined when neither is set up. `textDetector` replaces the env text model (tests, embedding).
+ */
+export function promptSeederFromEnv(env = process.env, opts?: { textDetector?: TextDetector; log?: (line: string) => void }): TextModelSeeder | undefined {
+  const log = opts?.log ?? (() => {});
+  const parts: Array<{ detect: TextDetector; required?: boolean }> = [];
+
+  if (opts?.textDetector) parts.push({ detect: opts.textDetector });
+  else {
+    const t = textModelFromEnv(env);
+    if (t) {
+      parts.push({ detect: makeTextDetector(t), required: t.required });
+      log(`Text model for prompts: ${t.kind} at ${new URL(t.baseUrl).host}${t.model ? ` (${t.model})` : ""}${t.required ? ", required" : ""}`);
+    }
+  }
+
+  const d = decisionModelFromEnv(env);
+  if (d) {
+    if (!d.allowRemote && !isPrivateEndpoint(d.baseUrl)) {
+      throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
+    }
+    const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
+    parts.push({ detect: decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords }), required: d.required });
+    log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
+  }
+
+  if (!parts.length) return undefined;
+  return textModelSeeder(combineDetectors(parts), { required: parts.some((p) => p.required) });
+}

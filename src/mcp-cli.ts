@@ -24,6 +24,7 @@ import { DEFAULT_GUARD_MODEL } from "./guard-model.js";
 import { createCloakMcpServer, jsonlAudit } from "./mcp.js";
 import { SchemaStore } from "./schema-store.js";
 import { list, mergePolicy, type Policy, type Settings } from "./mcp-policy.js";
+import { promptSeederFromEnv } from "./prompt-models.js";
 
 // stdout carries the MCP protocol: any library log line there would corrupt it
 console.log = console.error;
@@ -182,6 +183,8 @@ async function main() {
     schemaStore: new SchemaStore(path.join(path.dirname(vaultPath), "schemas.json")),
     classifier,
     classifierSamples: s.classifierSamples,
+    // CLOAK_TEXT_MODEL_URL / CLOAK_DECISION_URL: local models for free text (logged to stderr: stdout is the MCP channel)
+    textModel: promptSeederFromEnv(process.env, { log: (l) => console.error(`[cloak-mcp] ${l}`) }),
     askUncertain: s.askUncertain,
     allowKeepSensitive: s.allowKeepSensitive
   });

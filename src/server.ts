@@ -20,7 +20,8 @@ import { getLangfuseEnvStatus, tracePipelineWithLangfuse, traceRoundtripWithLang
 import { getLangSmithEnvStatus, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
-import { makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector } from "./text-model.js";
+import type { TextDetector } from "./text-model.js";
+import { promptSeederFromEnv } from "./prompt-models.js";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
@@ -135,14 +136,9 @@ export function createApp(opts?: {
       : opts?.guardrailsPath ?? process.env.CLOAK_GUARDRAILS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "guardrails.json") : undefined)
   );
   const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
-  // Optional custom model for personal data in typed text (gateway + Anthropic API): adds to the rules
-  const textModelCfg = opts?.textDetector ? undefined : textModelFromEnv();
-  const textModel = opts?.textDetector
-    ? textModelSeeder(opts.textDetector)
-    : textModelCfg
-      ? textModelSeeder(makeTextDetector(textModelCfg), { required: textModelCfg.required })
-      : undefined;
-  if (textModelCfg) console.log(`[cloak] Text model for prompts: ${textModelCfg.kind} at ${new URL(textModelCfg.baseUrl).host}${textModelCfg.model ? ` (${textModelCfg.model})` : ""}${textModelCfg.required ? ", required" : ""}`);
+  // Optional local models for personal data in typed text (text model and/or SemIf-style decision
+  // model), shared by the gateway, the Anthropic API, remote MCP and the workbench: they add to the rules
+  const textModel = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, log: (l) => console.log(`[cloak] ${l}`) });
   const isModelRule = (r: GuardRule) => r.enabled && r.kind === "builtin" && r.detector === "llm_injection";
   // LM Studio loads a model on first use (can take minutes); start it early so the first request isn't the one that waits
   const warmModels = (rules: GuardRule[]) => {
@@ -342,6 +338,7 @@ export function createApp(opts?: {
           workspaceDir: (owner) => path.join(workspaceRoot, safeOwner(owner)),
           schemaStoreFor,
           classifier: columnClassifier,
+          textModel,
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
           publicUrl: publicUrl(),
@@ -738,6 +735,16 @@ export function createApp(opts?: {
         provider: "mock",
         model: "cloak-echo-sim-v1"
       };
+
+      // Local text / decision model on the question (the table goes through the column rules)
+      if (textModel) {
+        try {
+          await textModel([pre.query], state);
+        } catch (e) {
+          res.status(503).json({ error: (e as Error).message });
+          return;
+        }
+      }
 
       const trace =
         variant === "v1"

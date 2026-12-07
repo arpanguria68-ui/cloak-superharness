@@ -15,6 +15,7 @@ import { CloakState } from "./cache.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
+import type { TextModelSeeder } from "./text-model.js";
 import { activeProfiles, effectiveHandling, labelFor, summarise } from "./compliance.js";
 import { type ColumnClassifier, shapeOf, uncertainEvidence, verdictsToRules } from "./column-model.js";
 import { classifyColumns, ontology } from "./context.js";
@@ -67,6 +68,8 @@ export interface CloakMcpOptions {
   askUncertain?: boolean;
   /** allow the user to mark a confidently detected sensitive column "keep" (off by default) */
   allowKeepSensitive?: boolean;
+  /** local text / decision model for free text: what it finds is cloaked along with the rules' finds */
+  textModel?: TextModelSeeder;
 }
 
 /** One audit line per tool call. Never holds a value, a file path or a tool argument. */
@@ -380,6 +383,13 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
         const { rules: columnRules } = await rulesForTable(norm);
         const out = await engine.cloakTable(norm, { columnRules });
         return JSON.stringify(out.cloakedRows, null, /\n/.test(trimmed) ? 2 : undefined);
+      }
+    }
+    if (opts.textModel) {
+      try {
+        await opts.textModel([t], state);
+      } catch (e) {
+        throw new ToolError((e as Error).message);
       }
     }
     return (await encodeText(t, state)).cloaked;

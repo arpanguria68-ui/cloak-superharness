@@ -25,7 +25,7 @@ if [ -f data/models.env ]; then
   if command -v ollama >/dev/null 2>&1 && ! curl -sf http://127.0.0.1:11434/api/tags >/dev/null; then
     nohup ollama serve >/tmp/ollama.log 2>&1 &
   fi
-  echo "Cloak: local models from data/models.env (${CLOAK_TEXT_MODEL:-?}, embeddings ${LMSTUDIO_EMBED_MODEL:-?})"
+  echo "Cloak: local models from data/models.env (${CLOAK_DECISION_MODEL:-${CLOAK_TEXT_MODEL:-?}}, embeddings ${LMSTUDIO_EMBED_MODEL:-?})"
 fi
 if [ -n "${CODESPACE_NAME:-}" ]; then
   echo "Cloak: open https://${CODESPACE_NAME}-${PORT:-8787}.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN:-app.github.dev} (private: only you, signed in to GitHub)"
