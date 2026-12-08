@@ -8,8 +8,9 @@ import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
-import { callContext, finishCall, startCall, type GatewayCall } from "./gateway-traffic.js";
+import { callContext, finishCall, markFirstToken, startCall, type GatewayCall } from "./gateway-traffic.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
+import { systemNoteFromEnv, withSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -46,6 +47,9 @@ export interface GatewayDeps {
   showSent?: boolean;
   /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
   onCall?: (call: GatewayCall) => void;
+  /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
+   *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
+  systemNote?: string | null;
 }
 
 type ContentPart = {
@@ -234,6 +238,7 @@ export class StreamDecoder {
 
 export function mountGateway(app: express.Express, deps: GatewayDeps) {
   const { store } = deps;
+  const systemNote = deps.systemNote === undefined ? systemNoteFromEnv() : deps.systemNote ?? undefined;
   const vaults = new Map<string, CloakState>();
   const windows = new Map<string, number[]>();
   const authThrottle = new LoginThrottle();
@@ -436,7 +441,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const { base, headers } = upstream(conn);
       const requested = typeof body.model === "string" ? body.model.trim() : "";
       const model = !requested || requested === "default" ? conn.defaultModel || "local-model" : requested;
-      const outBody: Record<string, unknown> = { ...body, model, messages };
+      // the gateway's system prompt goes in after cloaking: never checked, cloaked or traced as the person's text
+      const outBody: Record<string, unknown> = { ...body, model, messages: withSystemNote(messages, systemNote) };
       delete outBody.user; // often an email address
       const stream = body.stream === true;
       const call = callContext(req);
@@ -540,6 +546,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const handle = (chunk: Chunk & Record<string, unknown>) => {
         template ??= { id: chunk.id, object: chunk.object ?? "chat.completion.chunk", created: chunk.created, model: chunk.model };
         const choices = chunk.choices ?? [];
+        if (choices.some((c) => c.delta?.content || c.delta?.tool_calls?.length || REASONING_FIELDS.some((f) => c.delta?.[f]))) markFirstToken(call);
         if (call) {
           const raw = choices.find((c) => (c.index ?? 0) === 0)?.delta?.content;
           if (typeof raw === "string" && (call.reply?.length ?? 0) < 4000) call.reply = (call.reply ?? "") + raw;
@@ -655,6 +662,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     rulesFor: deps.rulesFor,
     classify: deps.classify,
     textModel: deps.textModel,
+    systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder
   });

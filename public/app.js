@@ -2257,6 +2257,7 @@ function renderTrafficChart(calls) {
         { label: "Status", value: TRAFFIC.status[r.status]?.label ?? r.status },
         { label: TRAFFIC.parts[0].label, value: fmtMs(r.cloakMs), color: TRAFFIC.parts[0].color },
         { label: TRAFFIC.parts[1].label, value: fmtMs(r.providerMs), color: TRAFFIC.parts[1].color },
+        ...(r.firstTokenMs !== undefined ? [{ label: "First token from AI service", value: fmtMs(r.firstTokenMs) }] : []),
         { label: "Total", value: fmtMs(r.ms) },
         { label: "Values hidden", value: String(r.replaced) }
       ]);
@@ -2309,6 +2310,9 @@ function renderTrafficCalls(calls) {
             c.api === "anthropic" ? "Anthropic style" : "OpenAI style",
             c.stream ? "streamed" : "",
             `HTTP ${c.httpStatus}`,
+            c.cloakMs !== undefined ? `Cloak ${fmtMs(c.cloakMs)}` : "",
+            c.firstTokenMs !== undefined ? `First token ${fmtMs(c.firstTokenMs)}` : "",
+            c.providerMs !== undefined ? `AI service ${fmtMs(c.providerMs)}` : "",
             c.inputTokens !== undefined ? `Tokens in/out: ${c.inputTokens ?? "?"}/${c.outputTokens ?? "?"}` : ""
           ]
             .filter(Boolean)

@@ -95,6 +95,13 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   ("[model changed: …]", `<system-reminder>…</system-reminder>`) is not read by the local models
   as typed text, and the traffic view shows your own newest message, not the note. Model ids,
   paths and versions ("qwen2.5:3b", "vendor/model-2") are never asked about as names.
+- **The gateway's system prompt:** every forwarded request starts with a short fixed note, added
+  after cloaking, telling the AI service that some values are stand-ins to copy exactly and not
+  comment on. It is merged into the first system message (one system message: some models refuse
+  two) and never changes, so provider prompt caching keeps working. `CLOAK_SYSTEM_PROMPT` replaces
+  the text, `off` removes it (`SYSTEM_PROMPT` in the Oracle bundle's `.env`).
+- **First token:** streamed calls in the traffic view show how long the AI service took to send its
+  first token (text, reasoning or a tool call), next to the Cloak time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.
 - **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
   own (one short message), then both together: it shows the message, exactly what the service

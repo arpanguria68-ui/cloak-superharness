@@ -5,8 +5,9 @@ import type { CloakState } from "./cache.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
-import { callContext } from "./gateway-traffic.js";
+import { callContext, markFirstToken } from "./gateway-traffic.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
+import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -40,6 +41,8 @@ export interface AnthropicCtx {
   classify: InjectionClassifier;
   /** optional custom model for personal data in typed text */
   textModel?: TextModelSeeder;
+  /** the gateway's system prompt for forwarded requests (system-note.ts) */
+  systemNote?: string;
   /** gateway error class (status, message, type, code) */
   makeError: (status: number, message: string, type?: string, code?: string) => Error & { status: number };
   StreamDecoder: new (state: CloakState, holdback: number, decode: (s: string) => string) => { push(s: string): string; flush(): string };
@@ -421,12 +424,14 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
 
       res.setHeader("x-cloak-values-replaced", String(prep.replaced));
       let up: globalThis.Response;
+      // the gateway's system prompt goes in after cloaking: never checked, cloaked or traced as the person's text
+      const fwd = withAnthropicSystemNote(req.body, ctx.systemNote);
       if (native) {
         const { base, headers } = nativeHeaders(req, conn);
-        up = await call(`${base}/messages`, headers, { ...req.body, model });
+        up = await call(`${base}/messages`, headers, { ...fwd, model });
       } else {
         const { base, headers } = ctx.upstream(conn);
-        up = await call(`${base}/chat/completions`, headers, toChatCompletions(req.body, model));
+        up = await call(`${base}/chat/completions`, headers, toChatCompletions(fwd, model));
       }
 
       // ---------- non-streamed
@@ -481,6 +486,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
               if (cb?.type === "tool_use") toolJson.set(index, "");
               send(ev.event, data);
             } else if (ev.event === "content_block_delta") {
+              markFirstToken(rec);
               const delta = data.delta as { type?: string; text?: string; partial_json?: string };
               if (delta?.type === "text_delta") {
                 const out = decoderFor(index).push(delta.text ?? "");
@@ -525,6 +531,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
             if (chunk.usage) usage = { input_tokens: chunk.usage.prompt_tokens ?? 0, output_tokens: chunk.usage.completion_tokens ?? 0 };
             const ch = chunk.choices?.[0];
             if (!ch) continue;
+            const d = ch.delta as Record<string, unknown> | undefined;
+            if (d && (d.content || (d.tool_calls as unknown[] | undefined)?.length || d.reasoning_content || d.reasoning)) markFirstToken(rec);
             const text = ch.delta?.content;
             if (typeof text === "string" && text) {
               if (textIndex < 0) {

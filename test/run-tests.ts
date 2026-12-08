@@ -3554,8 +3554,9 @@ test("62. Harness notes, model names and email stand-ins: the person's question 
     const auth = { authorization: `Bearer ${secret}` };
     const r = await call("/v1/chat/completions", { model: "default", messages: [{ role: "user", content: question }, { role: "user", content: note }] }, auth);
     assert.equal(r.status, 200);
-    assert.equal(got[0][1].content, note, "the note reaches the provider as written: model names intact");
-    assert.ok(!/Meera|meera\.iyer/.test(got[0][0].content), got[0][0].content);
+    const users = got[0].filter((m) => m.role === "user"); // the gateway's own system prompt comes first
+    assert.equal(users[1].content, note, "the note reaches the provider as written: model names intact");
+    assert.ok(!/Meera|meera\.iyer/.test(users[0].content), users[0].content);
     assert.ok(seen.some((s) => s.text === question && s.typed === true), "the question is read as typed");
     assert.ok(!seen.some((s) => s.text === note && s.typed !== false), "the note is not read as typed");
     let t: { calls: Array<{ sent: string }> } = { calls: [] };
@@ -3570,6 +3571,90 @@ test("62. Harness notes, model names and email stand-ins: the person's question 
     const a = await call("/v1/messages", { model: "default", max_tokens: 50, messages: [{ role: "user", content: [{ type: "text", text: question }, { type: "text", text: "<system-reminder>Model is qwen2.5:3b</system-reminder>" }] }] }, { ...auth, "anthropic-version": "2023-06-01" });
     assert.equal(a.status, 200);
     assert.ok(!seen.some((s) => /system-reminder/.test(s.text) && s.typed !== false), "the reminder block is not read as typed");
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
+
+test("63. Gateway system prompt and first-token timing: the note goes first, after cloaking, on both APIs; streamed calls record when the first token came", async () => {
+  const { DEFAULT_SYSTEM_NOTE, systemNoteFromEnv, withSystemNote, withAnthropicSystemNote } = await import("../src/system-note.js");
+  assert.equal(systemNoteFromEnv({}), DEFAULT_SYSTEM_NOTE);
+  assert.equal(systemNoteFromEnv({ CLOAK_SYSTEM_PROMPT: "  " }), DEFAULT_SYSTEM_NOTE);
+  assert.equal(systemNoteFromEnv({ CLOAK_SYSTEM_PROMPT: "off" }), undefined);
+  assert.equal(systemNoteFromEnv({ CLOAK_SYSTEM_PROMPT: "Be brief.\nUse British spelling." }), "Be brief.\nUse British spelling.");
+  // one system message: merged into the harness's, or added at the start
+  assert.deepEqual(withSystemNote([{ role: "system", content: "You are X." }, { role: "user", content: "hi" }], "N"), [{ role: "system", content: "N\n\nYou are X." }, { role: "user", content: "hi" }]);
+  assert.deepEqual(withSystemNote([{ role: "user", content: "hi" }], "N"), [{ role: "system", content: "N" }, { role: "user", content: "hi" }]);
+  assert.deepEqual(withSystemNote([{ role: "user", content: "hi" }], undefined), [{ role: "user", content: "hi" }]);
+  assert.deepEqual(withAnthropicSystemNote({ system: [{ type: "text", text: "S" }] }, "N").system, [{ type: "text", text: "N" }, { type: "text", text: "S" }]);
+  assert.equal(withAnthropicSystemNote({}, "N").system, "N");
+
+  const got: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      got.push({ url: req.url ?? "", body });
+      if (body.stream) {
+        res.setHeader("content-type", "text/event-stream");
+        const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+        send({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant" } }] });
+        setTimeout(() => {
+          send({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta: { reasoning_content: "thinking" } }] });
+          setTimeout(() => {
+            send({ id: "s", object: "chat.completion.chunk", choices: [{ index: 0, delta: { content: "Done." }, finish_reason: "stop" }] });
+            res.end("data: [DONE]\n\n");
+          }, 60);
+        }, 40);
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "Done." }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "s63", gatewayPath: null, guardrailsPath: null });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`${base}${url}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "mock-1" })).json();
+    const { secret } = await (await post("/api/gateway/keys", { name: "note", connectionId: con.connection.id })).json();
+    const auth = { authorization: `Bearer ${secret}` };
+    const question = "Email Meera Iyer at meera.iyer@example.com about Friday.";
+
+    // OpenAI style, with the harness's own system prompt: one system message, the note first
+    assert.equal((await post("/v1/chat/completions", { model: "default", messages: [{ role: "system", content: "You are a helpful assistant for Meera Iyer." }, { role: "user", content: question }] }, auth)).status, 200);
+    const sys = got[0].body.messages as Array<{ role: string; content: string }>;
+    assert.equal(sys.filter((m) => m.role === "system").length, 1);
+    assert.ok(sys[0].content.startsWith(DEFAULT_SYSTEM_NOTE), sys[0].content);
+    assert.ok(!/Meera|meera/.test(JSON.stringify(sys)), "the harness's system prompt is still cloaked; the note is added after");
+
+    // streamed: first token (here reasoning) recorded before the reply finished
+    const s = await post("/v1/chat/completions", { model: "default", stream: true, messages: [{ role: "user", content: question }] }, auth);
+    assert.match(await s.text(), /\[DONE\]/);
+    assert.equal((got[1].body.messages as Array<{ role: string; content: string }>)[0].content, DEFAULT_SYSTEM_NOTE);
+
+    // Anthropic style, sent on as Chat Completions: the note leads the system message
+    const a = await post("/v1/messages", { model: "default", max_tokens: 50, stream: true, system: "Reply in one line.", messages: [{ role: "user", content: question }] }, { ...auth, "anthropic-version": "2023-06-01" });
+    assert.equal(a.status, 200);
+    await a.text();
+    assert.equal((got[2].body.messages as Array<{ role: string; content: string }>)[0].content, `${DEFAULT_SYSTEM_NOTE}\n\nReply in one line.`);
+
+    let t: { calls: Array<{ stream: boolean; api: string; firstTokenMs?: number; providerMs?: number }> } = { calls: [] };
+    for (let i = 0; i < 50 && t.calls.length < 3; i++) {
+      t = await (await fetch(`${base}/api/gateway/traffic`)).json();
+      if (t.calls.length < 3) await new Promise((r) => setTimeout(r, 20));
+    }
+    const [anth, streamed, plain] = t.calls; // newest first
+    assert.equal(plain.firstTokenMs, undefined, "a non-streamed call has no first-token time");
+    for (const c of [streamed, anth]) {
+      assert.ok(c.firstTokenMs !== undefined && c.firstTokenMs >= 30, `first token after the upstream's first delay: ${c.firstTokenMs}`);
+      assert.ok(c.providerMs! - c.firstTokenMs! >= 40, `first token well before the end: ${c.firstTokenMs} of ${c.providerMs}`);
+    }
   } finally {
     server.close();
     upstream.close();
