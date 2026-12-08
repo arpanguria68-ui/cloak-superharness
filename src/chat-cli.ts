@@ -46,7 +46,7 @@ Local decision model (SemIf-style; judges words the rules didn't cloak):
   --decision-url <url>    OpenAI-compatible local server (LM Studio, llama-server, vLLM, Ollama)
   --decision-model <id>   Model on that server
   --decision-method <m>   auto (default) | logprobs | json
-  --threshold <p>         Cloak a word when P(personal) >= p (default 0.5)
+  --threshold <p>         Cloak a word when P(personal) >= p (default 0.3)
   --rules <file>          Your rules (cloak-rules.md or .json): words to hide, keep, block, and
                           guidance for the decision model. Default: CLOAK_RULES_FILE
   --allow-remote-decision Allow a decision server that isn't on this machine or a private network
@@ -92,7 +92,7 @@ function fail(msg: string): never {
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { decisionMethod: "auto", threshold: 0.5, allowRemoteDecision: false, roots: [], profiles: [], prompts: [] };
+  const a: Args = { decisionMethod: "auto", threshold: 0.3, allowRemoteDecision: false, roots: [], profiles: [], prompts: [] };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = () => {
@@ -269,7 +269,7 @@ function traceLines(traces: DecisionTrace[]): string {
   if (!traces.length) return "  (no words to judge, or the decision model is off)";
   return traces
     .sort((a, b) => b.pPersonal - a.pPersonal)
-    .map((t) => `  ${t.pPersonal >= 0.5 ? "cloaked" : "kept   "}  P=${t.pPersonal.toFixed(2)}  ${(t.label || "-").padEnd(7)}  ${t.method}  ${t.ms} ms  ${t.span}`)
+    .map((t) => `  ${t.label ? "cloaked" : "kept   "}  P=${t.pPersonal.toFixed(2)}  ${(t.label || "-").padEnd(7)}  ${t.method}  ${t.ms} ms  ${t.span}`)
     .join("\n");
 }
 

@@ -5,8 +5,8 @@
  * workbench question.
  *
  *  - Text model (CLOAK_TEXT_MODEL_URL): one call per chunk, returns the personal values it sees.
- *  - Decision model (CLOAK_DECISION_URL): SemIf-style, one question per candidate word the rules
- *    didn't catch ("person / organisation / address / ID / contact / not personal"), one pass each.
+ *  - Decision model (CLOAK_DECISION_URL): SemIf-style, per candidate word the rules didn't catch a
+ *    yes/no question ("personal?"), then for a yes which kind (address / person / organisation / ID / contact).
  *
  * Both only ADD to the rules: what they find is seeded in the vault, so the normal encoder replaces it
  * with consistent fakes everywhere it appears. With both set up, their findings are combined.
@@ -21,7 +21,7 @@ export interface DecisionModelConfig {
   apiKey?: string;
   method: DecisionMethod | "auto";
   timeoutMs?: number;
-  /** keep a word when P(personal) is at least this (default 0.5) */
+  /** keep a word when P(personal) is at least this (default 0.3) */
   threshold?: number;
   /** candidate words asked about per text (default 15) */
   maxWords?: number;

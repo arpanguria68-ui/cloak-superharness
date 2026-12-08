@@ -1,0 +1,29 @@
+{
+  "about": "Held-back check: only scored after a question format is chosen on cases.json. Made-up people, numbers and places.",
+  "cases": [
+    { "text": "Ask meenal to share the vendor list before lunch.", "span": "meenal", "personal": true, "label": "PERSON" },
+    { "text": "Forward the complaint to Siddharth so he can call the customer.", "span": "Siddharth", "personal": true, "label": "PERSON" },
+    { "text": "Write a thank-you card to Ngozi for covering my shift.", "span": "Ngozi", "personal": true, "label": "PERSON" },
+    { "text": "Mrs Thakkar wants to change the nominee on her fixed deposit.", "span": "Thakkar", "personal": true, "label": "PERSON" },
+    { "text": "Tell Hope her passport copy is blurry.", "span": "Hope", "personal": true, "label": "PERSON" },
+    { "text": "We hope the new release fixes the login bug.", "span": "hope", "personal": false, "label": "" },
+    { "text": "Ask Mark for the signed lease by tomorrow.", "span": "Mark", "personal": true, "label": "PERSON" },
+    { "text": "Mark the ticket as resolved once the patch is live.", "span": "Mark", "personal": false, "label": "" },
+    { "text": "His employer, Northwind Logistics, needs a salary certificate.", "span": "Northwind Logistics", "personal": true, "label": "ORG" },
+    { "text": "She moved to Viman Nagar last month and needs her address updated.", "span": "Viman Nagar", "personal": true, "label": "ADDRESS" },
+    { "text": "Account 0042 1187 6634 shows two failed debits, check with the holder.", "span": "0042 1187 6634", "personal": true, "label": "ID" },
+    { "text": "Message pooja_k21 on Instagram about the giveaway prize.", "span": "pooja_k21", "personal": true, "label": "CONTACT" },
+    { "text": "Deploy the Grafana dashboard to the staging cluster.", "span": "Grafana", "personal": false, "label": "" },
+    { "text": "Convert the report to PDF and upload it to SharePoint.", "span": "SharePoint", "personal": false, "label": "" },
+    { "text": "Summarise what Sundar Pichai announced at the keynote.", "span": "Sundar Pichai", "personal": false, "label": "" },
+    { "text": "Plan a team outing to Lonavala in the monsoon.", "span": "Lonavala", "personal": false, "label": "" },
+    { "text": "Explain how the Reserve Bank sets the repo rate.", "span": "Reserve Bank", "personal": false, "label": "" },
+    { "text": "The Branch Head must approve loans above 10 lakh.", "span": "Branch Head", "personal": false, "label": "" },
+    { "text": "Write release notes for version 4.2 of the Atlas app.", "span": "Atlas", "personal": false, "label": "" },
+    { "text": "Draft the agenda for the June board meeting.", "span": "June", "personal": false, "label": "" },
+    { "text": "June called to say her card was swallowed by the ATM.", "span": "June", "personal": true, "label": "PERSON" },
+    { "text": "Translate the welcome email into Tamil and Marathi.", "span": "Marathi", "personal": false, "label": "" },
+    { "text": "Use Python and pandas to clean the export.", "span": "pandas", "personal": false, "label": "" },
+    { "text": "Book the Oberoi ballroom for the annual awards night.", "span": "Oberoi", "personal": false, "label": "" }
+  ]
+}

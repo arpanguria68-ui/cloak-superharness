@@ -12,7 +12,7 @@
  * "auto" tries logprobs once and falls back to json for good if the server returns none.
  *
  * Cloak uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
- * one call per candidate, one pass each, a label and a confidence together.
+ * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
 import { isNameStopword } from "./names.js";
@@ -168,15 +168,25 @@ export type Decider = ReturnType<typeof makeDecider>;
 
 // ------------------------------------------------------------------ typed prompts
 
-const OPTIONS = [
+// Two questions per word, measured on eval/decision with qwen2.5:3b. One question with six options
+// (five kinds + "not personal") called every ordinary word personal: small models rarely pick the
+// last option and lean to "B". So: first yes/no, with "yes" second, so any leftover lean errs
+// towards cloaking; then, only for a yes, which kind (the label picks the stand-in's shape), with
+// the most common kind (a name) at "B".
+export const PERSONAL_QUESTION = (span: string) => `In this message, does "${span}" refer to a specific private individual, or to something that is theirs?`;
+export const PERSONAL_OPTIONS = [
+  "no: it is not about a specific private individual (an ordinary word or verb, a month, a language, a product, app or software, a brand or company mentioned in general, a public place or city mentioned as a place, a famous or public figure, or a job title)",
+  "yes: it points to a specific private individual (their name, nickname, private address or home area, ID or account number, contact detail or handle, or the employer, bank, school or clinic they personally use)"
+];
+export const KIND_QUESTION = (span: string) => `In this message, what kind of personal data is "${span}"?`;
+export const KIND_OPTIONS = [
+  "a private address or the town or area where a person lives",
   "the name of a private person (first name, surname, nickname or full name, in any language or spelling, even in lower case)",
   "an organisation tied to a private person (their employer, bank, school, clinic, landlord)",
-  "a private address or the town or area where a person lives",
   "an ID, account, policy, case or reference number of a person",
-  "a contact detail (email, phone, username, handle)",
-  "not personal data (an ordinary word, verb or instruction, a product, public place, public figure, job title, or generic term)"
+  "a contact detail (email, phone, username, handle)"
 ];
-const OPTION_LABELS = ["PERSON", "ORG", "ADDRESS", "ID", "CONTACT", ""];
+const KIND_LABELS = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
 
 const STOP = new Set(
   ("a an the i me my we our you your he him his she her they them their it its this that these those is are was were be been am do does did have has had " +
@@ -336,6 +346,13 @@ export interface DecisionTrace {
  * judged once. When the time for a text runs out, questions already with the model still finish and
  * are remembered for the next request; the words not answered in time are cloaked.
  */
+/** A word judged: how likely it is personal, and its kind ("" when it isn't) */
+interface Judgement {
+  pPersonal: number;
+  label: string;
+  method: DecisionMethod;
+  ms: number;
+}
 export function decisionTextDetector(
   decide: Decider,
   opts?: {
@@ -356,15 +373,15 @@ export function decisionTextDetector(
     cacheSize?: number;
   }
 ): TextDetector {
-  const threshold = opts?.threshold ?? 0.5;
+  const threshold = opts?.threshold ?? 0.3;
   const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
   const turn = limiter(opts?.concurrency ?? 4);
   const budget = opts?.budgetMs ?? 15_000;
   const radius = opts?.excerptChars ?? 160;
   const cacheSize = opts?.cacheSize ?? 1000;
   // answers (or answers on their way) by word and surroundings; a failed one is forgotten
-  const answers = new Map<string, Promise<Decision>>();
-  const remember = (key: string, p: Promise<Decision>) => {
+  const answers = new Map<string, Promise<Judgement>>();
+  const remember = (key: string, p: Promise<Judgement>) => {
     if (cacheSize <= 0) return;
     answers.set(key, p);
     if (answers.size > cacheSize) answers.delete(answers.keys().next().value!);
@@ -383,7 +400,7 @@ export function decisionTextDetector(
       timer = setTimeout(() => reject((late = new Error(`the decision model took more than ${budget} ms`))), budget);
     });
     deadline.catch(() => {});
-    const ask = (span: string): Promise<Decision> => {
+    const ask = (span: string): Promise<Judgement> => {
       const state = excerpt(text, span, radius);
       const key = `${span}\u0000${state.replace(/\d/g, "0")}`;
       let p = answers.get(key);
@@ -391,10 +408,21 @@ export function decisionTextDetector(
         answers.delete(key); // most recently used last
         answers.set(key, p);
       } else {
-        p = turn(() => {
-          if (late) throw late; // out of time before the model got to it: don't start it
-          return decide(state, `${context}In this message, what is "${span}"?`, OPTIONS);
-        });
+        const question = (q: string, options: string[]) =>
+          turn(() => {
+            if (late) throw late; // out of time before the model got to it: don't start it
+            return decide(state, `${context}${q}`, options);
+          });
+        p = (async () => {
+          const yes = await question(PERSONAL_QUESTION(span), PERSONAL_OPTIONS);
+          const pPersonal = yes.probs[1];
+          if (pPersonal < threshold) return { pPersonal, label: "", method: yes.method, ms: yes.ms };
+          const kind = await question(KIND_QUESTION(span), KIND_OPTIONS);
+          let label = KIND_LABELS[kind.choice];
+          // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
+          if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
+          return { pPersonal, label, method: kind.method, ms: yes.ms + kind.ms };
+        })();
         remember(key, p);
       }
       return Promise.race([p, deadline]);
@@ -402,7 +430,7 @@ export function decisionTextDetector(
     try {
       await Promise.all(
         cands.map(async (span) => {
-          let d: Decision;
+          let d: Judgement;
           try {
             d = await ask(span);
           } catch (e) {
@@ -414,13 +442,9 @@ export function decisionTextDetector(
             spans.push({ text: span, label });
             return;
           }
-          const pPersonal = 1 - d.probs[OPTIONS.length - 1];
-          const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
-          // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
-          let label = OPTION_LABELS[best];
-          if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
-          traces.push({ span, label: pPersonal >= threshold ? label : "", pPersonal, method: d.method, ms: d.ms });
-          if (pPersonal >= threshold) spans.push({ text: span, label });
+          const { pPersonal, label } = d;
+          traces.push({ span, label, pPersonal, method: d.method, ms: d.ms });
+          if (label) spans.push({ text: span, label });
         })
       );
     } finally {

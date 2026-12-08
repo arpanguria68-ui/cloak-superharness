@@ -14,6 +14,34 @@ import { runVariant1 } from "../src/variants/variant1.js";
 import { runVariant2 } from "../src/variants/variant2.js";
 import { runVariant3 } from "../src/variants/variant3.js";
 
+/**
+ * Stand-in decision model for the typed-prompt detector: judge(word) gives the kind ("" = not
+ * personal) and it answers both of Cloak's questions (yes/no, then which kind)
+ */
+const KIND_ORDER = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
+const askedWord = (q: string) => q.match(/(?:does|data is) "([^"]+)"/)?.[1] ?? "";
+function decisionAnswer(q: string, judge: (span: string) => string): number {
+  const label = judge(askedWord(q));
+  if (/what kind of personal data/.test(q)) return Math.max(0, KIND_ORDER.indexOf(label));
+  return label ? 1 : 0; // yes is the second option
+}
+function judgeBy(judge: (span: string) => string, method: "json" | "logprobs" = "json") {
+  return Object.assign(
+    async (_s: string, q: string, options: string[]) => {
+      const choice = decisionAnswer(q, judge);
+      const probs = options.map((_, i) => (i === choice ? 0.95 : 0.05 / (options.length - 1)));
+      return { probs, choice, method, ms: 1 };
+    },
+    { currentMethod: () => method }
+  );
+}
+/** The same, as an OpenAI-style logprobs reply from a model server */
+function decisionReply(body: { messages: Array<{ content: unknown }> }, judge: (span: string) => string): string {
+  const letter = "ABCDE"[decisionAnswer(String(body.messages.at(-1)!.content), judge)];
+  const other = letter === "A" ? "B" : "A";
+  return JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] });
+}
+
 test("1. Determinism, no-leak, and vault collision safety", () => {
   const state = new CloakState({ salt: "fixed-test-salt" });
   const f1 = encodeValue("Aarav Sharma", "PersonName", state, { identitySeed: "CUST-1" });
@@ -2459,11 +2487,7 @@ test("50. SemIf-style decisions: option probabilities from logprobs or JSON, aut
   }
 
   // detector: personal when P(not personal) is low; label from the most likely kind
-  const fake = Object.assign(async (_s: string, q: string, options: string[]) => {
-    const span = q.match(/"(.+)"/)![1];
-    const probs = options.map((_, i) => (span === "bjørn" ? (i === 0 ? 0.9 : 0.02) : i === options.length - 1 ? 0.95 : 0.01));
-    return { probs, choice: probs.indexOf(Math.max(...probs)), method: "logprobs" as const, ms: 1 };
-  }, { currentMethod: () => "logprobs" as const });
+  const fake = judgeBy((span) => (span === "bjørn" ? "PERSON" : ""), "logprobs");
   let traces: unknown[] = [];
   const spans = await decisionTextDetector(fake, { onTrace: (t) => (traces = t) })("ask bjørn about Lake Tiber");
   assert.deepEqual(spans, [{ text: "bjørn", label: "PERSON" }]);
@@ -2489,16 +2513,13 @@ test("51. cloak-chat harness: typed names (rules + decision model) and file valu
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-chat-"));
   fs.writeFileSync(path.join(dir, "clients.csv"), "Full Name,Email,Balance\nMeera Pillai,meera.pillai@example.in,52000\nDev Anand Rao,dev.rao@example.in,91000\n");
 
-  // decision server: logprobs, "personal" (A) for one lower-case name only
+  // decision server: logprobs, personal for one lower-case name only
   const decision = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const body = JSON.parse(raw);
-      const q = body.messages[1].content as string;
-      const personal = /what is "haruka watanabe-sato"/.test(q);
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: personal ? "A" : "F" }, logprobs: { content: [{ token: personal ? "A" : "F", logprob: Math.log(0.9), top_logprobs: [{ token: "A", logprob: Math.log(personal ? 0.9 : 0.05) }, { token: "F", logprob: Math.log(personal ? 0.05 : 0.9) }] }] } }] }));
+      res.end(decisionReply(JSON.parse(raw), (span) => (span === "haruka watanabe-sato" ? "PERSON" : "")));
     });
   });
   // provider: first asks for the file, then answers using what it saw
@@ -2622,12 +2643,10 @@ test("53. Decision model everywhere: gateway, workbench and MCP free text cloak 
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = JSON.parse(raw);
-      const span = String(body.messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
-      asked.push(span);
-      const letter = PEOPLE.includes(span) ? "A" : "F";
-      const other = letter === "A" ? "F" : "A";
+      const q = String(body.messages.at(-1).content);
+      if (!/what kind of personal data/.test(q)) asked.push(askedWord(q));
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+      res.end(decisionReply(body, (span) => (PEOPLE.includes(span) ? "PERSON" : "")));
     });
   });
   const received: string[] = [];
@@ -2809,9 +2828,10 @@ test("55. Your rules file (markdown or JSON): Hide terms cloaked and restored, K
   assert.ok(!evaluateText("internally we only use it", "query", block).blocked);
   // Keep + Guidance reach the decision model: Keep words are never asked about, notes come with every question
   const asked: string[] = [];
-  const decide = async (_s: string, q: string, options: string[]) => {
+  const notPersonal = judgeBy(() => "");
+  const decide = async (s: string, q: string, options: string[]) => {
     asked.push(q);
-    return { probs: options.map((_, i) => (i === options.length - 1 ? 1 : 0)), choice: options.length - 1, method: "json" as const, ms: 1 };
+    return notPersonal(s, q, options);
   };
   await decisionTextDetector(decide, { guidance: r.guidance, skip: keepFilter(r) })("Ask Northwind and bjørn about it.");
   assert.ok(asked.every((q) => q.startsWith("Notes from the data owner (follow them):\nVillage names in our data are home addresses.")));
@@ -3113,11 +3133,8 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const span = String(JSON.parse(raw).messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
-      const letter = /haruka|tanaka/i.test(span) ? "A" : "F";
-      const other = letter === "A" ? "F" : "A";
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+      res.end(decisionReply(JSON.parse(raw), (span) => (/haruka|tanaka/i.test(span) ? "PERSON" : "")));
     });
   });
   const upstream = http.createServer((req, res) => {
@@ -3172,7 +3189,7 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     const { candidateSpans, decisionTextDetector } = await import("../src/decision.js");
     const cands = candidateSpans("Write a two-line reminder for haruka tanaka about the three-day plan.");
     assert.ok(cands.includes("haruka tanaka") && !cands.some((c) => /two-line|three-day/.test(c)), cands.join(" | "));
-    const contactFirst = Object.assign(async (_s: string, q: string) => ({ probs: /haruka/.test(q) ? [0.1, 0, 0, 0.1, 0.7, 0.1] : [0, 0, 0, 0, 0.9, 0.1], choice: 4, method: "json" as const, ms: 1 }), { currentMethod: () => "json" as const });
+    const contactFirst = judgeBy(() => "CONTACT");
     const found = await decisionTextDetector(contactFirst as never)("Write to haruka tanaka at haruka@x.example or 98765 43210");
     assert.deepEqual(found.find((s) => s.text === "haruka tanaka")?.label, "PERSON");
 
@@ -3376,7 +3393,7 @@ test("60. Harness traffic: models read only typed text, ordinary words aren't as
   const partly = Object.assign(
     (s: string, q: string, o: string[], stop?: AbortSignal) =>
       q.includes('"bjørn"')
-        ? Promise.resolve({ probs: [0.9, 0.02, 0.02, 0.02, 0.02, 0.02], choice: 0, method: "json" as const, ms: 1 })
+        ? judgeBy(() => "PERSON")(s, q, o)
         : hangs(s, q, o, stop),
     { currentMethod: () => "json" as const }
   );
@@ -3416,10 +3433,9 @@ test("61. Decision model speed: short questions with the fixed part first, answe
   const { decisionTextDetector, makeDecider } = await import("../src/decision.js");
   const asked: Array<{ state: string; q: string }> = [];
   const quick = Object.assign(
-    async (state: string, q: string) => {
+    async (state: string, q: string, options: string[]) => {
       asked.push({ state, q });
-      const name = /"(Meera|Priya)"/.test(q);
-      return { probs: name ? [0.97, 0.01, 0, 0, 0, 0.02] : [0.01, 0.01, 0, 0, 0, 0.98], choice: name ? 0 : 5, method: "logprobs" as const, ms: 1 };
+      return judgeBy((span) => (/^(Meera|Priya)$/.test(span) ? "PERSON" : ""), "logprobs")(state, q, options);
     },
     { currentMethod: () => "logprobs" as const }
   );
@@ -3470,7 +3486,7 @@ test("61. Decision model speed: short questions with the fixed part first, answe
     async () => {
       calls++;
       await gate;
-      return { probs: [0.01, 0.01, 0, 0, 0, 0.98], choice: 5, method: "logprobs" as const, ms: 1 };
+      return { probs: [0.98, 0.02], choice: 0, method: "logprobs" as const, ms: 1 };
     },
     { currentMethod: () => "logprobs" as const }
   );
@@ -3659,4 +3675,52 @@ test("63. Gateway system prompt and first-token timing: the note goes first, aft
     server.close();
     upstream.close();
   }
+});
+
+test("64. Variant 3 retrieval: a phone written another way finds its row, and a question naming column values gets every matching row", async () => {
+  const state = new CloakState({ salt: "v3-retrieval" });
+  const csv = [
+    "MemberId,Name,Mobile,Tier,Region,Remarks",
+    "M-1,Ishaan Verma,+919811100001,Gold,North,Asked about lounge access at the airport",
+    "M-2,Farah Sheikh,+919811100002,Bronze,South,Changed billing address last month",
+    "M-3,Tanvi Rao,+919811100003,Gold,South,Wants a paper statement every quarter",
+    "M-4,Kabir Malhotra,+919811100004,Silver,North,Complained about slow branch service",
+    "M-5,Diya Menon,+919811100005,Gold,North,Requested a higher daily withdrawal limit",
+    "M-6,Rohan Das,+919811100006,Bronze,North,Card replaced after it was damaged",
+    "M-7,Anika Joshi,+919811100007,Silver,South,Moved savings to a fixed deposit",
+    "M-8,Vivaan Kapoor,+919811100008,Gold,South,Closed an old joint account"
+  ].join("\n");
+  const table = parseDelimitedText(csv, "Members");
+  const mockProvider = { provider: "mock" as const, model: "cloak-echo-sim-v1" };
+
+  // One number written two ways is one value: the same stand-in either way
+  const compact = encodeValue("+919811100004", "Phone", state);
+  assert.equal(encodeValue("+91 98111 00004", "Phone", state), compact);
+  assert.equal(encodeValue("+91-98111-00004", "Phone", state), compact);
+
+  const phone = await runVariant3([table], "Who has the mobile number +91 98111 00004?", mockProvider, state);
+  assert.deepEqual(phone.retrievedRowIndices, [3], "the row with that number, from a column that is not a join key");
+
+  // Every Gold member in the North, not the top few by score
+  const gold = await runVariant3([table], "List the Gold members in the North region.", mockProvider, state);
+  assert.deepEqual([...gold.retrievedRowIndices].sort(), [0, 4]);
+  const all = await runVariant3([table], "Which members are Gold tier?", mockProvider, state);
+  assert.deepEqual([...all.retrievedRowIndices].sort(), [0, 2, 4, 7]);
+  assert.ok(!JSON.stringify(all.outboundPayload).includes("Ishaan Verma"), "names stay cloaked");
+});
+
+test("65. Decision model questions: yes/no first, the kind only for a yes", async () => {
+  const { decisionTextDetector, PERSONAL_OPTIONS, KIND_OPTIONS } = await import("../src/decision.js");
+  assert.ok(PERSONAL_OPTIONS[0].startsWith("no:") && PERSONAL_OPTIONS[1].startsWith("yes:"), "yes is the second option");
+  assert.match(KIND_OPTIONS[1], /^the name of a private person/, "a name, the most common kind, is option B");
+  const asked: string[] = [];
+  const judge = judgeBy((span) => ({ zephyrine: "PERSON", KX77AB: "CONTACT" })[span] ?? "");
+  const spy = Object.assign(async (s: string, q: string, o: string[]) => (asked.push(q), judge(s, q, o)), { currentMethod: () => "json" as const });
+  const found = await decisionTextDetector(spy)("ask zephyrine about KX77AB and the Orbital report");
+  assert.deepEqual(found.sort((a, b) => a.text.localeCompare(b.text)), [
+    { text: "KX77AB", label: "CONTACT" },
+    { text: "zephyrine", label: "PERSON" }
+  ]);
+  const kinds = asked.filter((q) => /what kind of personal data/.test(q)).map(askedWord).sort();
+  assert.deepEqual(kinds, ["KX77AB", "zephyrine"], "the kind is asked only about words judged personal");
 });

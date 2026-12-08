@@ -191,10 +191,17 @@ Inside the chat:
 
 Use `--prompt` (repeatable) and `--transcript out.md` to run it without typing, for example in tests.
 
-**The decision model works like SemIf / OpenJev.** It is asked one question per word, with a fixed
-list of options: a person's name, an organisation tied to a person, an address or town, an ID, a
-contact detail, or not personal data. It answers with a probability for each option, so one pass
-gives both "is it personal" and "what kind".
+**The decision model works like SemIf / OpenJev.** Each word gets a yes/no question first: does
+it point to a specific private individual, or something of theirs? Only for a yes comes a second
+question: which kind (an address or home area, a person's name, an organisation tied to a person,
+an ID, or a contact detail). The kind picks the shape of the stand-in.
+
+- **Why two questions:** one question with all six options made `qwen2.5:3b` call every ordinary
+  word personal (19 of 19 in `eval/decision/cases.json`: Mumbai, Kubernetes, Jira). Small models
+  rarely pick the last option and lean towards "B". With yes/no, and "yes" as option B, it flags 5
+  of 19 and misses none at the default cut-off of 0.3. On a held-back set it flags 4 of 13 and misses
+  1 of 11 (a home area). A personal word costs two calls, about 2.3 s instead of 1 s on the A1 VM.
+  Rerun with `eval/decision/bench-qwen.mjs` after changing the model or the questions.
 
 - **Which words it is asked about:** capitalised runs, words with letters beyond ASCII ("bjørn",
   "ångström-lindqvist"), the words after cues such as "ask", "for", "neighbour" or "mrs.", and
@@ -235,7 +242,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | Variable | Default | What it does |
 |---|---|---|
 | `CLOAK_DECISION_METHOD` | `auto` | `logprobs`, `json` or `auto`, as `--decision-method` above |
-| `CLOAK_DECISION_THRESHOLD` | `0.5` | Cloak a word when P(personal) is at least this |
+| `CLOAK_DECISION_THRESHOLD` | `0.3` | Cloak a word when P(personal) is at least this |
 | `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
 | `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
 | `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits); questions already with the model finish and their answers are used next time |
@@ -602,7 +609,7 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 **What to expect from the free VM**
 - On 4 ARM cores, a 3B model answers at roughly 8–12 tokens per second and the 1.5B guard and classifier at about twice that. That's fine for testing; use a provider key on the Gateway card for production speed.
-- The decision model asks one question per word the rules didn't catch. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (for example to 0.95) in `.env` and run `docker compose up -d`. Speed and accuracy of `qwen2.5:3b` on the A1 VM are not measured yet. After a reboot, the first prompt also waits for the model to load.
+- The decision model asks about each word the rules didn't catch: yes/no, then the kind for a yes. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (default 0.3; for example 0.6) in `.env` and run `docker compose up -d`. Measured on the A1 VM with `qwen2.5:3b`: about 1 s per ordinary word and 2.3 s per personal word (`eval/decision/`). After a reboot, the first prompt also waits for the model to load.
 - Only `CLOAK_DOMAIN` is accepted as a host name. The app, Ollama and the vault are never exposed directly.
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
 - Updating: `git pull && docker compose up -d --build`.

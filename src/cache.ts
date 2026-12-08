@@ -119,7 +119,10 @@ export class Vault {
   }
 
   private realKey(concept: string, real: string): string {
-    return hmacKey(this.salt, `${concept}::${real}`);
+    // One phone number written two ways ("+91 98350 12320", "+919835012320") is one value:
+    // key it by its digits so both get the same stand-in
+    const digits = concept === "Phone" ? real.replace(/\D/g, "") : "";
+    return hmacKey(this.salt, `${concept}::${digits.length >= 7 ? digits : real}`);
   }
 
   getByReal(concept: string, real: string): VaultRecord | undefined {
