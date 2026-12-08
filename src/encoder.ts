@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { CloakState, hmacKey } from "./cache.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
-import { FakeContext, generateFakeForConcept, inferIndianStatePrefix } from "./fakes.js";
+import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { detectRegexHits } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
@@ -38,6 +38,21 @@ function hasUsableSubstringOverlap(real: string, fake: string): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Would the fake give away part of the real value? For an email on a domain that identifies no one
+ * (gmail.com, example.com) only the part before "@" counts: the fake may share or keep the domain.
+ */
+function leaksReal(real: string, fake: string, concept: string): boolean {
+  if (concept === "Email") {
+    const at = real.lastIndexOf("@");
+    const fat = fake.lastIndexOf("@");
+    if (at > 0 && fat > 0 && isNonIdentifyingEmailDomain(real.slice(at + 1))) {
+      return hasUsableSubstringOverlap(real.slice(0, at), fake.slice(0, fat));
+    }
+  }
+  return hasUsableSubstringOverlap(real, fake);
 }
 
 export function encodeValue(
@@ -85,7 +100,7 @@ export function encodeValue(
     const candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
     if (!candidate || candidate === "[SUPPRESSED]") continue;
     // 1. No-leak guard
-    if (hasUsableSubstringOverlap(real, candidate)) continue;
+    if (leaksReal(real, candidate, concept)) continue;
     // 2. No-collision guard
     const collided = state.vault.getByFake(candidate);
     if (collided && (collided.real !== real || collided.concept !== concept)) continue;

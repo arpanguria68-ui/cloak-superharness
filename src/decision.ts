@@ -200,11 +200,27 @@ const COMPOUNDS = new Set(
 const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|hundred|half|single|double|triple|multi|first|second|third|last|next)-|-(line|lines|day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|page|pages|step|steps|word|words|time|times|way|level|point|part|stage|phase|person|seat|star)$/;
 
 /**
+ * A lower-case run joined by "/", "\" or ":", or with a dotted number in it, is a model id, path,
+ * version or URL ("qwen2.5:3b", "thinkingmachines/inkling-2-small", "src/server.ts", "v1.2.3"), not
+ * someone. Blanked (same length) before looking for candidates. A run with a capital stays
+ * ("Ref:KX77AB", "Meera/Rohan"), and so does an email (no "/", ":" or dotted number in it).
+ */
+const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
+export function maskTechnical(text: string): string {
+  return text.replace(TECHNICAL, (run) => {
+    const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    const technical = /\p{L}/u.test(core) && (/[^\s][/\\:][^\s]/u.test(core) || /\d\.\d|\p{L}\d*\.\d/u.test(core));
+    return technical ? " ".repeat(run.length) : run;
+  });
+}
+
+/**
  * Words and short phrases a person could be hiding in: capitalised runs ("Oluwaseun Adebayo-Okafor"),
  * words with letters beyond ASCII ("bjørn", "ångström-lindqvist"), the words after a cue ("ask
  * haruka", "for zoë ...") and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
  */
-export function candidateSpans(text: string, max = 15): string[] {
+export function candidateSpans(input: string, max = 15): string[] {
+  const text = maskTechnical(input);
   const out: string[] = [];
   // how likely a candidate is to be someone: a word after a cue ("email Meera") 3, a run of names,
   // letters beyond ASCII or a code 2, one capitalised word 1. Only matters when there are more than max.

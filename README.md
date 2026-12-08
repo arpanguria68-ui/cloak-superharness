@@ -87,6 +87,14 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
 - **What leaves your computer:** only stand-ins. In a real test the harness asked for a note to
   "Priya Sharma (priya.sharma@example.com, +91 98765 43210)"; NVIDIA received "Vikram Kaur
   (om.nair@corp.invalid, +919293703632)" and the harness got the reply back with the real name.
+  Email stand-ins now keep the kind of address: a Gmail, Outlook or other public-mailbox address
+  keeps its domain (only the name part changes), an `example.*` address gets another `example.*`
+  domain (no more `.test` / `.invalid`, which models commented on), and an employer's domain gets
+  an `example.*` one.
+- **Harness notes are not your question:** a note a harness adds as a user message
+  ("[model changed: …]", `<system-reminder>…</system-reminder>`) is not read by the local models
+  as typed text, and the traffic view shows your own newest message, not the note. Model ids,
+  paths and versions ("qwen2.5:3b", "vendor/model-2") are never asked about as names.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.
 - **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
   own (one short message), then both together: it shows the message, exactly what the service

@@ -55,10 +55,40 @@ const COMPANIES = [
 const POOLS = resolvePools({ first: FIRST_NAMES, last: LAST_NAMES, streets: STREETS, companies: COMPANIES, cities: CITIES_BY_STATE.DEFAULT });
 
 const RESERVED_EMAIL_DOMAINS = ["example.com", "example.in", "example.org"];
-// For real addresses already on an example.* domain (test data, demos): a fake there would share
-// "example" with the real value, fail the no-overlap check every time and end as an opaque TOK-
-// token. Other RFC 2606 / 6761 reserved names instead.
-const ALT_EMAIL_DOMAINS = ["mail.test", "inbox.test", "corp.invalid"];
+
+/**
+ * Mailbox providers millions of people share: the domain says nothing about who someone is, so a
+ * fake keeps it (only the part before "@" is replaced). The model then sees the same kind of address
+ * the person wrote, and what it says about it ("a Gmail address") stays true once decoded.
+ */
+const PUBLIC_MAIL_DOMAINS = new Set(
+  ("gmail.com googlemail.com outlook.com hotmail.com live.com msn.com yahoo.com yahoo.in yahoo.co.in yahoo.co.uk ymail.com " +
+    "icloud.com me.com mac.com aol.com proton.me protonmail.com pm.me zoho.com zohomail.in rediffmail.com gmx.com gmx.de gmx.net " +
+    "web.de yandex.com yandex.ru mail.com mail.ru qq.com 163.com 126.com naver.com fastmail.com hey.com tutanota.com").split(/\s+/)
+);
+
+/** Reserved for documentation and tests (RFC 2606 / 6761): never anyone's real mailbox */
+function isReservedDomain(domain: string): boolean {
+  return /(^|\.)example(\.(com|net|org|in))?$/.test(domain) || /\.(test|invalid|localhost|example)$/.test(domain);
+}
+
+/**
+ * An email domain that identifies no one (a public mailbox provider, or a reserved example domain):
+ * the no-leak check compares only the part before "@" when the real address is on one of these.
+ */
+export function isNonIdentifyingEmailDomain(domain: string): boolean {
+  const d = domain.trim().toLowerCase();
+  return PUBLIC_MAIL_DOMAINS.has(d) || isReservedDomain(d);
+}
+
+/** The fake's domain: a public provider is kept; an example domain gets another one (not .test or
+ * .invalid, which models comment on and which would then be wrong about the real address once decoded);
+ * any other domain (an employer's, a school's) gets a reserved example domain */
+function fakeEmailDomain(realDomain: string, b: Buffer): string {
+  if (PUBLIC_MAIL_DOMAINS.has(realDomain)) return realDomain;
+  const pool = isReservedDomain(realDomain) ? RESERVED_EMAIL_DOMAINS.filter((d) => d !== realDomain) : RESERVED_EMAIL_DOMAINS;
+  return pool[seededInt(b, 10, pool.length)];
+}
 
 function seededHashBytes(seed: string, attempt = 0): Buffer {
   return crypto.createHash("sha256").update(`${seed}::attempt=${attempt}`).digest();
@@ -155,9 +185,8 @@ export function generateFakeForConcept(
       return `${first} ${last}-${String(seededInt(b, 12, 900) + 100)}`;
     }
     case "Email": {
-      const realDomain = (ctx.realValue.split("@")[1] ?? "").toLowerCase();
-      const domains = realDomain.includes("example") ? ALT_EMAIL_DOMAINS : RESERVED_EMAIL_DOMAINS;
-      const domain = domains[seededInt(b, 10, domains.length)];
+      const realDomain = (ctx.realValue.split("@")[1] ?? "").trim().toLowerCase();
+      const domain = fakeEmailDomain(realDomain, b);
       const tag = attempt === 0 ? "" : `.${seededInt(b, 14, 999)}`;
       return `${first.toLowerCase()}.${last.toLowerCase()}${tag}@${domain}`;
     }

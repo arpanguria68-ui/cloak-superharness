@@ -9,6 +9,7 @@ import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
 import { callContext, finishCall, startCall, type GatewayCall } from "./gateway-traffic.js";
+import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -71,10 +72,21 @@ class GatewayError extends Error {
   }
 }
 
-/** The newest user message's text (after cloaking: what the provider receives) */
+/** A message's text parts */
+function textsOf(m: ChatMessage): string[] {
+  const c = m?.content;
+  return typeof c === "string" ? [c] : Array.isArray(c) ? c.map((p) => (typeof p?.text === "string" ? p.text : "")).filter(Boolean) : [];
+}
+
+/** The person's newest message, not a harness note (see harness-notes.ts) */
+function newestUserIndex(messages: ChatMessage[]): number {
+  return newestTypedUserIndex(messages, (m) => m?.role, textsOf);
+}
+
+/** The person's newest message's text (after cloaking: what the provider receives) */
 function lastUserText(messages: ChatMessage[]): string {
-  const c = [...messages].reverse().find((m) => m.role === "user")?.content;
-  return typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n") : "";
+  const i = newestUserIndex(messages);
+  return i < 0 ? "" : textsOf(messages[i]).join("\n");
 }
 
 function sendError(res: Response, err: GatewayError) {
@@ -111,25 +123,25 @@ function decodeDataUrl(data: string): Buffer {
 async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[] }> {
   const slots: Slot[] = [];
   const files: AttachedTable[] = [];
-  let lastUser = -1;
   messages.forEach((m, i) => {
-    if (m.role === "user") lastUser = i;
+    if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
   });
+  const lastUser = newestUserIndex(messages);
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
     const role = String(m.role ?? "");
     const scope: Slot["scope"] = role === "user" ? (i === lastUser ? "query" : "data") : role === "tool" || role === "function" ? "data" : "trusted";
-    const typed = role === "user";
+    // a harness note in a user message is not typed by the person: the local models skip it
+    const typed = (t: string) => role === "user" && !isHarnessNote(t);
     if (typeof m.content === "string") {
-      slots.push({ role, scope, typed, get: () => m.content as string, set: (v) => (m.content = v) });
+      slots.push({ role, scope, typed: typed(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     } else if (Array.isArray(m.content)) {
       for (let p = 0; p < m.content.length; p++) {
         const part = m.content[p];
         const t = part?.type;
         if (t === "text" || t === "input_text") {
-          slots.push({ role, scope, typed, get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
+          slots.push({ role, scope, typed: typed(String(part.text ?? "")), get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
         } else if (t === "file") {
           const f = part.file ?? {};
           if (!f.file_data) throw new GatewayError(400, "Attach files inline (file_data). Uploaded file ids can't be checked for personal data.", "invalid_request_error", "file_id_unsupported");
