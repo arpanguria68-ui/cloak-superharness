@@ -5,7 +5,9 @@ import type { CloakState } from "./cache.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
-import { callContext } from "./gateway-traffic.js";
+import { callContext, markFirstToken } from "./gateway-traffic.js";
+import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
+import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -39,6 +41,8 @@ export interface AnthropicCtx {
   classify: InjectionClassifier;
   /** optional custom model for personal data in typed text */
   textModel?: TextModelSeeder;
+  /** the gateway's system prompt for forwarded requests (system-note.ts) */
+  systemNote?: string;
   /** gateway error class (status, message, type, code) */
   makeError: (status: number, message: string, type?: string, code?: string) => Error & { status: number };
   StreamDecoder: new (state: CloakState, holdback: number, decode: (s: string) => string) => { push(s: string): string; flush(): string };
@@ -61,13 +65,23 @@ type Slot = { scope: "query" | "data" | "trusted"; typed?: boolean; get: () => s
 
 const ANTHROPIC_ERROR: Record<number, string> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 415: "invalid_request_error", 422: "invalid_request_error", 429: "rate_limit_error" };
 
-/** The newest user message's text (after cloaking: what the provider receives) */
+/** A message's text blocks */
+function textsOf(m: unknown): string[] {
+  const c = (m as { content?: unknown })?.content;
+  if (typeof c === "string") return [c];
+  return Array.isArray(c) ? c.map((b) => ((b as Block)?.type === "text" && typeof (b as Block).text === "string" ? (b as Block).text! : "")).filter(Boolean) : [];
+}
+
+/** The person's newest message, not a harness note (see harness-notes.ts) */
+function newestUserIndex(messages: unknown[]): number {
+  return newestTypedUserIndex(messages, (m) => (m as { role?: string })?.role, textsOf);
+}
+
+/** The person's newest message's text (after cloaking: what the provider receives) */
 function lastUserText(messages: unknown): string {
   if (!Array.isArray(messages)) return "";
-  const m = [...messages].reverse().find((x) => (x as { role?: string })?.role === "user") as { content?: unknown } | undefined;
-  const c = m?.content;
-  if (typeof c === "string") return c;
-  return Array.isArray(c) ? c.map((b) => ((b as Block)?.type === "text" && typeof (b as Block).text === "string" ? (b as Block).text : "")).filter(Boolean).join("\n") : "";
+  const i = newestUserIndex(messages);
+  return i < 0 ? "" : textsOf(messages[i]).join("\n");
 }
 
 function sendAnthropicError(res: Response, err: unknown) {
@@ -95,10 +109,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   else if (Array.isArray(sys)) for (const b of sys as Block[]) if (b?.type === "text") slots.push({ scope: "trusted", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
 
   const msgs = body.messages as AMessage[];
-  let lastUser = -1;
-  msgs.forEach((m, i) => {
-    if (m?.role === "user") lastUser = i;
-  });
+  const lastUser = newestUserIndex(msgs);
   const media = (b: Block) => {
     if (!key.allowImages) throw err(400, "Images and PDF documents can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
     void b;
@@ -106,7 +117,8 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   const walkContent = (content: Block[], scope: Slot["scope"], typed = false) => {
     for (const b of content) {
       if (!b || typeof b !== "object") continue;
-      if (b.type === "text") slots.push({ scope, typed, get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
+      // a harness note (<system-reminder>…, "[model changed: …]") is not typed by the person
+      if (b.type === "text") slots.push({ scope, typed: typed && !isHarnessNote(String(b.text ?? "")), get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
       else if (b.type === "tool_result") {
         if (typeof b.content === "string") slots.push({ scope: "data", get: () => b.content as string, set: (v) => (b.content = v) });
         else if (Array.isArray(b.content)) walkContent(b.content, "data");
@@ -123,7 +135,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (!m || typeof m !== "object") throw err(400, `messages[${i}] must be an object.`);
     const scope: Slot["scope"] = m.role === "user" ? (i === lastUser ? "query" : "data") : "trusted";
     const typed = m.role === "user";
-    if (typeof m.content === "string") slots.push({ scope, typed, get: () => m.content as string, set: (v) => (m.content = v) });
+    if (typeof m.content === "string") slots.push({ scope, typed: typed && !isHarnessNote(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     else if (Array.isArray(m.content)) walkContent(m.content, scope, typed);
   });
   return { slots, toolInputs };
@@ -412,12 +424,14 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
 
       res.setHeader("x-cloak-values-replaced", String(prep.replaced));
       let up: globalThis.Response;
+      // the gateway's system prompt goes in after cloaking: never checked, cloaked or traced as the person's text
+      const fwd = withAnthropicSystemNote(req.body, ctx.systemNote);
       if (native) {
         const { base, headers } = nativeHeaders(req, conn);
-        up = await call(`${base}/messages`, headers, { ...req.body, model });
+        up = await call(`${base}/messages`, headers, { ...fwd, model });
       } else {
         const { base, headers } = ctx.upstream(conn);
-        up = await call(`${base}/chat/completions`, headers, toChatCompletions(req.body, model));
+        up = await call(`${base}/chat/completions`, headers, toChatCompletions(fwd, model));
       }
 
       // ---------- non-streamed
@@ -472,6 +486,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
               if (cb?.type === "tool_use") toolJson.set(index, "");
               send(ev.event, data);
             } else if (ev.event === "content_block_delta") {
+              markFirstToken(rec);
               const delta = data.delta as { type?: string; text?: string; partial_json?: string };
               if (delta?.type === "text_delta") {
                 const out = decoderFor(index).push(delta.text ?? "");
@@ -516,6 +531,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
             if (chunk.usage) usage = { input_tokens: chunk.usage.prompt_tokens ?? 0, output_tokens: chunk.usage.completion_tokens ?? 0 };
             const ch = chunk.choices?.[0];
             if (!ch) continue;
+            const d = ch.delta as Record<string, unknown> | undefined;
+            if (d && (d.content || (d.tool_calls as unknown[] | undefined)?.length || d.reasoning_content || d.reasoning)) markFirstToken(rec);
             const text = ch.delta?.content;
             if (typeof text === "string" && text) {
               if (textIndex < 0) {

@@ -212,11 +212,14 @@ export function decodeText(
     out = out.split(sentinel).join(real);
   }
 
-  // 4. Post-decode residual fake check (detect if synthetic RFC 2606 email or fake token slipped through)
+  // 4. Post-decode residual fake check: an email stand-in that slipped through (one the vault knows, as
+  //    a stand-in may keep a public domain like gmail.com) or one on a reserved domain (the model made
+  //    one up). A real address the vault knows is never flagged, even on example.com
   const residualWarnings: string[] = [];
   const remainingHits = detectRegexHits(out);
   for (const h of remainingHits) {
-    if (/@(example\.|(mail|inbox)\.test\b|corp\.invalid\b)/i.test(h.match)) {
+    if (!h.match.includes("@") || state.vault.isKnownReal(h.match)) continue;
+    if (state.vault.getByFake(h.match) || /@(example\.|(mail|inbox)\.test\b|corp\.invalid\b)/i.test(h.match)) {
       residualWarnings.push(`Unrestored synthetic email artifact detected: ${h.match}`);
     }
   }

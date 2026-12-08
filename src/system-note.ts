@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * The gateway's own system prompt, added to every request it forwards, after cloaking. It tells the
+ * provider's model that some values are stand-ins, so it copies them exactly (they decode only when
+ * written as given) and doesn't remark on them ("this is a test address"), which would read wrongly
+ * once the real value is put back. Fixed text, always first: providers that cache prompt prefixes
+ * keep hitting their cache.
+ *
+ * CLOAK_SYSTEM_PROMPT: unset = the default below; "off" = none; any other text replaces it.
+ */
+export const DEFAULT_SYSTEM_NOTE =
+  "Privacy note from the gateway: some names, email addresses, phone numbers, IDs and similar values in this conversation are consistent stand-ins for the real ones. " +
+  "Treat each one as the real value, copy it exactly as written whenever you use it, and don't comment on whether it looks like a placeholder, test or example value.";
+
+export function systemNoteFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const v = env.CLOAK_SYSTEM_PROMPT;
+  if (v === undefined || !v.trim()) return DEFAULT_SYSTEM_NOTE;
+  if (/^(off|none|false|0)$/i.test(v.trim())) return undefined;
+  return v.trim().replace(/\\n/g, "\n");
+}
+
+type ChatMsg = { role?: string; content?: unknown; [k: string]: unknown };
+
+/** Chat Completions: the note goes first in the first system message, or as a new one at the start
+ *  (one system message: some models' templates refuse a second) */
+export function withSystemNote<M extends ChatMsg>(messages: M[], note: string | undefined): M[] {
+  if (!note) return messages;
+  const first = messages[0];
+  if (first?.role === "system" || first?.role === "developer") {
+    const c = first.content;
+    const content = typeof c === "string" ? `${note}\n\n${c}` : Array.isArray(c) ? [{ type: "text", text: note }, ...c] : note;
+    return [{ ...first, content }, ...messages.slice(1)];
+  }
+  return [{ role: "system", content: note } as M, ...messages];
+}
+
+/** Anthropic Messages: the note goes first in `system` */
+export function withAnthropicSystemNote(body: Record<string, unknown>, note: string | undefined): Record<string, unknown> {
+  if (!note) return body;
+  const sys = body.system;
+  const system = typeof sys === "string" && sys ? `${note}\n\n${sys}` : Array.isArray(sys) && sys.length ? [{ type: "text", text: note }, ...sys] : note;
+  return { ...body, system };
+}

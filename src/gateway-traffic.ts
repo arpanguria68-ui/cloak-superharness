@@ -33,6 +33,8 @@ export interface GatewayCall {
   cloakMs?: number;
   /** time the provider took, from forwarding to its full reply */
   providerMs?: number;
+  /** streamed calls: from forwarding to the provider's first token (text, reasoning or tool call) */
+  firstTokenMs?: number;
   inputTokens?: number;
   outputTokens?: number;
   /** newest user message as the provider received it (stand-ins) */
@@ -57,6 +59,7 @@ export interface CallContext {
   blockedBy?: string;
   forwardAt?: number;
   providerDoneAt?: number;
+  firstTokenAt?: number;
   inputTokens?: number;
   outputTokens?: number;
   sent?: string;
@@ -77,6 +80,11 @@ export function startCall(req: Request, api: CallContext["api"]): CallContext {
   const ctx: CallContext = { api, started: Date.now() };
   (req as WithCtx)[CTX] = ctx;
   return ctx;
+}
+
+/** Note when the provider's first token arrives (once per call) */
+export function markFirstToken(ctx: CallContext | undefined): void {
+  if (ctx && ctx.firstTokenAt === undefined) ctx.firstTokenAt = Date.now();
 }
 
 /** Turn a finished request's context into a record */
@@ -103,6 +111,7 @@ export function finishCall(ctx: CallContext, path: string, httpStatus: number): 
     ms: now - ctx.started,
     cloakMs: ctx.forwardAt ? ctx.forwardAt - ctx.started : undefined,
     providerMs: ctx.forwardAt && ctx.providerDoneAt ? ctx.providerDoneAt - ctx.forwardAt : undefined,
+    firstTokenMs: ctx.forwardAt && ctx.firstTokenAt ? ctx.firstTokenAt - ctx.forwardAt : undefined,
     inputTokens: ctx.inputTokens,
     outputTokens: ctx.outputTokens,
     sent: capText(ctx.sent),

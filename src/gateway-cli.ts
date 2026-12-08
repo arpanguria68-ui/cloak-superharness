@@ -28,6 +28,7 @@ import { GatewayStore, validateBaseUrl, type ConnectionKind, type PublicConnecti
 import { classifyInjectionWithLmStudio } from "./guard-model.js";
 import { DEFAULT_RULES } from "./guardrails.js";
 import { decisionModelFromEnv, promptSeederFromEnv } from "./prompt-models.js";
+import { systemNoteFromEnv } from "./system-note.js";
 import type { TextDetector } from "./text-model.js";
 import { blockGuardRules, describeUserRules, loadUserRules, type UserRules } from "./user-rules.js";
 
@@ -445,7 +446,8 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
     textModel: promptSeederFromEnv(env, { rules: rules ?? null, textDetector: opts.textDetector, log: opts.log }),
     onRequest: opts.onRequest,
     keyHelp: "Use the ck_ key cloak-gateway printed when it started (cloak-gateway list shows it).",
-    showSent: true
+    showSent: true,
+    systemNote: systemNoteFromEnv(env) ?? null
   });
   return app;
 }

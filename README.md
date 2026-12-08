@@ -87,6 +87,21 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
 - **What leaves your computer:** only stand-ins. In a real test the harness asked for a note to
   "Priya Sharma (priya.sharma@example.com, +91 98765 43210)"; NVIDIA received "Vikram Kaur
   (om.nair@corp.invalid, +919293703632)" and the harness got the reply back with the real name.
+  Email stand-ins now keep the kind of address: a Gmail, Outlook or other public-mailbox address
+  keeps its domain (only the name part changes), an `example.*` address gets another `example.*`
+  domain (no more `.test` / `.invalid`, which models commented on), and an employer's domain gets
+  an `example.*` one.
+- **Harness notes are not your question:** a note a harness adds as a user message
+  ("[model changed: …]", `<system-reminder>…</system-reminder>`) is not read by the local models
+  as typed text, and the traffic view shows your own newest message, not the note. Model ids,
+  paths and versions ("qwen2.5:3b", "vendor/model-2") are never asked about as names.
+- **The gateway's system prompt:** every forwarded request starts with a short fixed note, added
+  after cloaking, telling the AI service that some values are stand-ins to copy exactly and not
+  comment on. It is merged into the first system message (one system message: some models refuse
+  two) and never changes, so provider prompt caching keeps working. `CLOAK_SYSTEM_PROMPT` replaces
+  the text, `off` removes it (`SYSTEM_PROMPT` in the Oracle bundle's `.env`).
+- **First token:** streamed calls in the traffic view show how long the AI service took to send its
+  first token (text, reasoning or a tool call), next to the Cloak time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.
 - **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
   own (one short message), then both together: it shows the message, exactly what the service
@@ -486,8 +501,8 @@ Limits:
 |---|---|
 | `caddy` | The only thing reachable from outside: HTTPS on 80/443 with automatic Let's Encrypt certificates. |
 | `cloak` | The web app, the OpenAI-compatible gateway (`/v1`), remote MCP (`/mcp`) and per-key metering. |
-| `ollama` | Small open models on the CPU. `llama3.2:3b` is the gateway's default chat model for testing and also the column classifier, `qwen2.5:1.5b` runs the injection guard, and `nomic-embed-text` provides embeddings. About 3.3 GB to download. |
-| `ollama-pull` | Runs once: downloads the models in `CHAT_MODEL`, `GUARD_MODEL`, `EMBED_MODEL` and `EXTRA_MODELS`, then exits. |
+| `ollama` | Small open models on the CPU. `llama3.2:3b` is the gateway's default chat model for testing and also the column classifier, `qwen2.5:1.5b` runs the injection guard, `nomic-embed-text` provides embeddings, and `qwen2.5:3b` is the decision model for typed prompts (`DECISION_MODEL`; leave it empty to turn it off). About 5.2 GB to download. Models stay loaded for 24 hours after their last request (`OLLAMA_KEEP_ALIVE`). |
+| `ollama-pull` | Runs once: downloads the models in `CHAT_MODEL`, `GUARD_MODEL`, `EMBED_MODEL`, `DECISION_MODEL` and `EXTRA_MODELS`, loads the decision model so the first prompt doesn't wait for it, then exits. |
 
 **1. Create the VM.**
 - In the OCI console, go to Compute → Instances → Create: shape `VM.Standard.A1.Flex` with 4 OCPU and 24 GB, image Ubuntu 22.04 or 24.04 (aarch64), and add your SSH key.
@@ -587,6 +602,7 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 **What to expect from the free VM**
 - On 4 ARM cores, a 3B model answers at roughly 8–12 tokens per second and the 1.5B guard and classifier at about twice that. That's fine for testing; use a provider key on the Gateway card for production speed.
+- The decision model asks one question per word the rules didn't catch. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (for example to 0.95) in `.env` and run `docker compose up -d`. Speed and accuracy of `qwen2.5:3b` on the A1 VM are not measured yet. After a reboot, the first prompt also waits for the model to load.
 - Only `CLOAK_DOMAIN` is accepted as a host name. The app, Ollama and the vault are never exposed directly.
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
 - Updating: `git pull && docker compose up -d --build`.

@@ -8,7 +8,9 @@ import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
-import { callContext, finishCall, startCall, type GatewayCall } from "./gateway-traffic.js";
+import { callContext, finishCall, markFirstToken, startCall, type GatewayCall } from "./gateway-traffic.js";
+import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
+import { systemNoteFromEnv, withSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -45,6 +47,9 @@ export interface GatewayDeps {
   showSent?: boolean;
   /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
   onCall?: (call: GatewayCall) => void;
+  /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
+   *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
+  systemNote?: string | null;
 }
 
 type ContentPart = {
@@ -71,10 +76,21 @@ class GatewayError extends Error {
   }
 }
 
-/** The newest user message's text (after cloaking: what the provider receives) */
+/** A message's text parts */
+function textsOf(m: ChatMessage): string[] {
+  const c = m?.content;
+  return typeof c === "string" ? [c] : Array.isArray(c) ? c.map((p) => (typeof p?.text === "string" ? p.text : "")).filter(Boolean) : [];
+}
+
+/** The person's newest message, not a harness note (see harness-notes.ts) */
+function newestUserIndex(messages: ChatMessage[]): number {
+  return newestTypedUserIndex(messages, (m) => m?.role, textsOf);
+}
+
+/** The person's newest message's text (after cloaking: what the provider receives) */
 function lastUserText(messages: ChatMessage[]): string {
-  const c = [...messages].reverse().find((m) => m.role === "user")?.content;
-  return typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (typeof p.text === "string" ? p.text : "")).filter(Boolean).join("\n") : "";
+  const i = newestUserIndex(messages);
+  return i < 0 ? "" : textsOf(messages[i]).join("\n");
 }
 
 function sendError(res: Response, err: GatewayError) {
@@ -111,25 +127,25 @@ function decodeDataUrl(data: string): Buffer {
 async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[] }> {
   const slots: Slot[] = [];
   const files: AttachedTable[] = [];
-  let lastUser = -1;
   messages.forEach((m, i) => {
-    if (m.role === "user") lastUser = i;
+    if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
   });
+  const lastUser = newestUserIndex(messages);
 
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
     const role = String(m.role ?? "");
     const scope: Slot["scope"] = role === "user" ? (i === lastUser ? "query" : "data") : role === "tool" || role === "function" ? "data" : "trusted";
-    const typed = role === "user";
+    // a harness note in a user message is not typed by the person: the local models skip it
+    const typed = (t: string) => role === "user" && !isHarnessNote(t);
     if (typeof m.content === "string") {
-      slots.push({ role, scope, typed, get: () => m.content as string, set: (v) => (m.content = v) });
+      slots.push({ role, scope, typed: typed(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     } else if (Array.isArray(m.content)) {
       for (let p = 0; p < m.content.length; p++) {
         const part = m.content[p];
         const t = part?.type;
         if (t === "text" || t === "input_text") {
-          slots.push({ role, scope, typed, get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
+          slots.push({ role, scope, typed: typed(String(part.text ?? "")), get: () => String(part.text ?? ""), set: (v) => (part.text = v) });
         } else if (t === "file") {
           const f = part.file ?? {};
           if (!f.file_data) throw new GatewayError(400, "Attach files inline (file_data). Uploaded file ids can't be checked for personal data.", "invalid_request_error", "file_id_unsupported");
@@ -222,6 +238,7 @@ export class StreamDecoder {
 
 export function mountGateway(app: express.Express, deps: GatewayDeps) {
   const { store } = deps;
+  const systemNote = deps.systemNote === undefined ? systemNoteFromEnv() : deps.systemNote ?? undefined;
   const vaults = new Map<string, CloakState>();
   const windows = new Map<string, number[]>();
   const authThrottle = new LoginThrottle();
@@ -424,7 +441,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const { base, headers } = upstream(conn);
       const requested = typeof body.model === "string" ? body.model.trim() : "";
       const model = !requested || requested === "default" ? conn.defaultModel || "local-model" : requested;
-      const outBody: Record<string, unknown> = { ...body, model, messages };
+      // the gateway's system prompt goes in after cloaking: never checked, cloaked or traced as the person's text
+      const outBody: Record<string, unknown> = { ...body, model, messages: withSystemNote(messages, systemNote) };
       delete outBody.user; // often an email address
       const stream = body.stream === true;
       const call = callContext(req);
@@ -528,6 +546,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const handle = (chunk: Chunk & Record<string, unknown>) => {
         template ??= { id: chunk.id, object: chunk.object ?? "chat.completion.chunk", created: chunk.created, model: chunk.model };
         const choices = chunk.choices ?? [];
+        if (choices.some((c) => c.delta?.content || c.delta?.tool_calls?.length || REASONING_FIELDS.some((f) => c.delta?.[f]))) markFirstToken(call);
         if (call) {
           const raw = choices.find((c) => (c.index ?? 0) === 0)?.delta?.content;
           if (typeof raw === "string" && (call.reply?.length ?? 0) < 4000) call.reply = (call.reply ?? "") + raw;
@@ -643,6 +662,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     rulesFor: deps.rulesFor,
     classify: deps.classify,
     textModel: deps.textModel,
+    systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder
   });
