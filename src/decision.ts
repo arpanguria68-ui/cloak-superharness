@@ -168,15 +168,20 @@ export type Decider = ReturnType<typeof makeDecider>;
 
 // ------------------------------------------------------------------ typed prompts
 
-// Two questions per word, measured on eval/decision with qwen2.5:3b. One question with six options
-// (five kinds + "not personal") called every ordinary word personal: small models rarely pick the
-// last option and lean to "B". So: first yes/no, with "yes" second, so any leftover lean errs
-// towards cloaking; then, only for a yes, which kind (the label picks the stand-in's shape), with
-// the most common kind (a name) at "B".
-export const PERSONAL_QUESTION = (span: string) => `In this message, does "${span}" refer to a specific private individual, or to something that is theirs?`;
+// Two questions per word, measured on eval/decision. One question with six options (five kinds +
+// "not personal") called every ordinary word personal: small models rarely pick the last option and
+// lean to "B". So: first yes/no, with "yes" second, so any leftover lean errs towards cloaking;
+// then, only for a yes, which kind (the label picks the stand-in's shape), with the most common
+// kind (a name) at "B".
+// The yes/no question asks plainly "is it a name or a personal detail". The earlier wording ("a
+// specific private individual?") made Gemma 4 answer no to plain first names (22 of 93 missed);
+// this one missed none of the 184 personal words across the four sets with gemma4:e2b
+// (eval/decision/bench-prompts.mjs).
+export const PERSONAL_QUESTION = (span: string) =>
+  `In this message, is "${span}" a person's name or nickname, or a personal detail about someone (their home address or area, an ID or account number, a phone, email or handle, or the employer, bank, school or clinic they use)?`;
 export const PERSONAL_OPTIONS = [
-  "no: it is not about a specific private individual (an ordinary word or verb, a month, a language, a product, app or software, a brand or company mentioned in general, a public place or city mentioned as a place, a famous or public figure, or a job title)",
-  "yes: it points to a specific private individual (their name, nickname, private address or home area, ID or account number, contact detail or handle, or the employer, bank, school or clinic they personally use)"
+  "no: an ordinary word or verb, a month, a language, a product, app or software, a brand or company mentioned in general, a public city or place mentioned as a place, a famous or public figure, or a job title",
+  "yes: a person's name (even a lone first name, surname or nickname, in any case), a home address or home area, an ID, account or reference number, a phone, email or handle, or the employer, bank, school or clinic of a particular person"
 ];
 export const KIND_QUESTION = (span: string) => `In this message, what kind of personal data is "${span}"?`;
 export const KIND_OPTIONS = [
@@ -187,6 +192,25 @@ export const KIND_OPTIONS = [
   "a contact detail (email, phone, username, handle)"
 ];
 const KIND_LABELS = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
+
+// What the words just before a candidate say about it, settled without the model. On the
+// eval/decision dev set these took qwen2.5:3b from 14 to 2 missed personal words of 93: the model
+// reads "works at HDFC" as the bank and "moved to Wakad" as a place. They only ever add cloaking.
+/** "lives in X", "moved to X", "his flat in X": where someone lives */
+const HOME_CUE = /\b(?:lives?|living|stays?|staying|moved|shifted|resides?|residing)\s+(?:in|at|to|near)\s+$|\b(?:flat|house|home|place|address)\s+(?:in|at|is)\s+$/i;
+/** "works at X", "banks with X", "her doctor at X", "my son's school, X": an organisation of theirs */
+const ORG_CUE = /\b(?:works?|working|worked|employed|studies|studying|banks?|banking|treated|enrolled)\s+(?:at|with|by|in)\s+$|\b(?:employer|school|college|clinic|hospital|doctor|landlord|agency)(?:'s)?\s*,?\s+(?:at\s+)?$/i;
+/** capital letters then four or more digits: a reference number ("CLM-778213", "PX88213") */
+const REF_CODE = /^(?=(?:\D*\d){4})[A-Z]{1,5}-?\d[\dA-Z-]*$/;
+export function contextHint(text: string, span: string): string {
+  if (REF_CODE.test(span)) return "ID";
+  const at = text.indexOf(span);
+  if (at < 0) return "";
+  const before = text.slice(Math.max(0, at - 40), at);
+  if (HOME_CUE.test(before)) return "ADDRESS";
+  if (ORG_CUE.test(before)) return "ORG";
+  return "";
+}
 
 const STOP = new Set(
   ("a an the i me my we our you your he him his she her they them their it its this that these those is are was were be been am do does did have has had " +
@@ -331,8 +355,8 @@ export interface DecisionTrace {
   span: string;
   label: string;
   pPersonal: number;
-  /** "error": the model gave no answer for this word, so it was cloaked anyway (fail closed) */
-  method: DecisionMethod | "error";
+  /** "error": the model gave no answer for this word, so it was cloaked anyway (fail closed); "hint": settled by the words before it, no model call */
+  method: DecisionMethod | "error" | "hint";
   ms: number;
 }
 
@@ -350,7 +374,7 @@ export interface DecisionTrace {
 interface Judgement {
   pPersonal: number;
   label: string;
-  method: DecisionMethod;
+  method: DecisionMethod | "hint";
   ms: number;
 }
 export function decisionTextDetector(
@@ -401,6 +425,8 @@ export function decisionTextDetector(
     });
     deadline.catch(() => {});
     const ask = (span: string): Promise<Judgement> => {
+      const hinted = contextHint(text, span);
+      if (hinted) return Promise.resolve({ pPersonal: 1, label: hinted, method: "hint", ms: 0 });
       const state = excerpt(text, span, radius);
       const key = `${span}\u0000${state.replace(/\d/g, "0")}`;
       let p = answers.get(key);
@@ -452,7 +478,8 @@ export function decisionTextDetector(
     }
     opts?.onTrace?.(traces);
     // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
-    if (cands.length > 0 && traces.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
+    const asked = traces.filter((t) => t.method !== "hint");
+    if (asked.length > 0 && asked.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
     return spans;
   };
 }

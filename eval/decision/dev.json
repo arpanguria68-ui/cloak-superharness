@@ -1,0 +1,899 @@
+{
+ "about": "Made-up messages; personal = should be cloaked, label = the kind. Built by make-cases.mjs. Dev set: choose questions on this.",
+ "cases": [
+  {
+   "text": "Schedule a review with Dr. Gill for Thursday.",
+   "span": "Gill",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Remind the team that the audit starts in May.",
+   "span": "May",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Thank Björk for covering my shift yesterday.",
+   "span": "Björk",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a birthday message for Bjørn from the whole team.",
+   "span": "Bjørn",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Please ask Anirban Ghosh to send the signed form by Friday.",
+   "span": "Anirban Ghosh",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ping @sam.design on Slack about the failed build.",
+   "span": "@sam.design",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Book a cab from Goa to the hotel for the conference.",
+   "span": "Goa",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Reply to @dev_rohit88 on Twitter about the outage.",
+   "span": "@dev_rohit88",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Summarise the speech Virat Kohli gave at the summit.",
+   "span": "Virat Kohli",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask the CFO to approve loans above 10 lakh.",
+   "span": "CFO",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "He has a flat in Lotus Residency, Pune and wants a home visit.",
+   "span": "Lotus Residency",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "My aunt lives in Hadapsar and needs a new address on her account.",
+   "span": "Hadapsar",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Please ask priyanka to send the signed form by Friday.",
+   "span": "priyanka",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "She works at Greenleaf Clinic and needs her salary slip.",
+   "span": "Greenleaf Clinic",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "my neighbour Venkataraman keeps parking in front of our gate, write a note",
+   "span": "Venkataraman",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Reply to @tanu_writes on Twitter about the outage.",
+   "span": "@tanu_writes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Send the medical report to Mark before the appointment.",
+   "span": "Mark",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Draft a job description for a Branch Head.",
+   "span": "Branch Head",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The customer stays near Salt Lake and wants the nearest branch.",
+   "span": "Salt Lake",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Send the medical report to Will before the appointment.",
+   "span": "Will",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Remind Søren that the lease renewal is due next week.",
+   "span": "Søren",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "File the GST return before the 20th.",
+   "span": "GST",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Thank Sneha Patil for covering my shift yesterday.",
+   "span": "Sneha Patil",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ping @nisha.reads on Slack about the failed build.",
+   "span": "@nisha.reads",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask Dawn for the signed lease by tomorrow.",
+   "span": "Dawn",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a short history of Rishikesh for the newsletter.",
+   "span": "Rishikesh",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Compare the quarterly results of Infosys and its rivals.",
+   "span": "Infosys",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Export the sheet to Notion and share the link.",
+   "span": "Notion",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Remind Björk that the lease renewal is due next week.",
+   "span": "Björk",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Why did SBI shares fall today?",
+   "span": "SBI",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "His employer, Vertex Analytics, wants a reference letter.",
+   "span": "Vertex Analytics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Will the meeting move if the client is late?",
+   "span": "Will",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "She works at Vertex Analytics and needs her salary slip.",
+   "span": "Vertex Analytics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Tell Emeka the meeting moved to 3pm.",
+   "span": "Emeka",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "It will be a sunny day for the offsite.",
+   "span": "sunny",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Please ask Thandiwe to send the signed form by Friday.",
+   "span": "Thandiwe",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Please ask Gurpreet to send the signed form by Friday.",
+   "span": "Gurpreet",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ask the Compliance Officer to approve loans above 10 lakh.",
+   "span": "Compliance Officer",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "We start at dawn to beat the traffic.",
+   "span": "dawn",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a quick guide to Power BI for new joiners.",
+   "span": "Power BI",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Book a cab from Marine Drive to the hotel for the conference.",
+   "span": "Marine Drive",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Reply to @nisha.reads on Twitter about the outage.",
+   "span": "@nisha.reads",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Book a cab from Rishikesh to the hotel for the conference.",
+   "span": "Rishikesh",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Draft a job description for a Compliance Officer.",
+   "span": "Compliance Officer",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Look up ticket ACC-90812 for the customer who called.",
+   "span": "ACC-90812",
+   "personal": true,
+   "label": "ID"
+  },
+  {
+   "text": "Thank Oluwaseun for covering my shift yesterday.",
+   "span": "Oluwaseun",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Book a cab from Taj Mahal to the hotel for the conference.",
+   "span": "Taj Mahal",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Reply to @kiki_99 on Twitter about the outage.",
+   "span": "@kiki_99",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Write a short history of Darjeeling for the newsletter.",
+   "span": "Darjeeling",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask Joy for the signed lease by tomorrow.",
+   "span": "Joy",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "my neighbour José Ortega keeps parking in front of our gate, write a note",
+   "span": "José Ortega",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Thank Rutuja for covering my shift yesterday.",
+   "span": "Rutuja",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ping @dev_rohit88 on Slack about the failed build.",
+   "span": "@dev_rohit88",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Use the Phoenix template for the quarterly newsletter.",
+   "span": "Phoenix",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Please ask Fatima to send the signed form by Friday.",
+   "span": "Fatima",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "The layout needs more grace and spacing.",
+   "span": "grace",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "My aunt lives in Jayanagar and needs a new address on her account.",
+   "span": "Jayanagar",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Add a dash of sage to the canteen menu.",
+   "span": "sage",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Tell José Ortega the meeting moved to 3pm.",
+   "span": "José Ortega",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "my neighbour Gurpreet keeps parking in front of our gate, write a note",
+   "span": "Gurpreet",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "The customer stays near Hadapsar and wants the nearest branch.",
+   "span": "Hadapsar",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Write a birthday message for Søren from the whole team.",
+   "span": "Søren",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Remind Aaliyah that the lease renewal is due next week.",
+   "span": "Aaliyah",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a short history of Goa for the newsletter.",
+   "span": "Goa",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The customer stays near Andheri East and wants the nearest branch.",
+   "span": "Andheri East",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Email Mr. Kulkarni the revised quote.",
+   "span": "Kulkarni",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Thank lakshmi for covering my shift yesterday.",
+   "span": "lakshmi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "His employer, HDFC, wants a reference letter.",
+   "span": "HDFC",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Email Mr. Chatterjee the revised quote.",
+   "span": "Chatterjee",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a short bio of Ratan Tata for a school project.",
+   "span": "Ratan Tata",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Draft a job description for a Chief Risk Officer.",
+   "span": "Chief Risk Officer",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ping @tanu_writes on Slack about the failed build.",
+   "span": "@tanu_writes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Please ask Chidi to send the signed form by Friday.",
+   "span": "Chidi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a birthday message for Sneha Patil from the whole team.",
+   "span": "Sneha Patil",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Tell Thandiwe the meeting moved to 3pm.",
+   "span": "Thandiwe",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Her doctor at Kotak needs the old reports.",
+   "span": "Kotak",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "My aunt lives in Kothrud and needs a new address on her account.",
+   "span": "Kothrud",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Write a quick guide to pandas for new joiners.",
+   "span": "pandas",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "His employer, Meridian Diagnostics, wants a reference letter.",
+   "span": "Meridian Diagnostics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Write a short bio of Greta Thunberg for a school project.",
+   "span": "Greta Thunberg",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Thank Aaliyah for covering my shift yesterday.",
+   "span": "Aaliyah",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "He has a flat in Maple Court, Pune and wants a home visit.",
+   "span": "Maple Court",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "my neighbour priyanka keeps parking in front of our gate, write a note",
+   "span": "priyanka",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Export the sheet to Excel and share the link.",
+   "span": "Excel",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Book a cab from Charminar to the hotel for the conference.",
+   "span": "Charminar",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The customer stays near Aundh and wants the nearest branch.",
+   "span": "Aundh",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Ask the Chief Risk Officer to approve loans above 10 lakh.",
+   "span": "Chief Risk Officer",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "She works at Meridian Diagnostics and needs her salary slip.",
+   "span": "Meridian Diagnostics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Write a short bio of Sundar Pichai for a school project.",
+   "span": "Sundar Pichai",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask the Branch Head to approve loans above 10 lakh.",
+   "span": "Branch Head",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Her doctor at HDFC needs the old reports.",
+   "span": "HDFC",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Write a quick guide to Zoho Books for new joiners.",
+   "span": "Zoho Books",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask Hope for the signed lease by tomorrow.",
+   "span": "Hope",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Remind Aditi that the lease renewal is due next week.",
+   "span": "Aditi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a birthday message for Aditi from the whole team.",
+   "span": "Aditi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Reply to @sam.design on Twitter about the outage.",
+   "span": "@sam.design",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Draft a job description for a CFO.",
+   "span": "CFO",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "She works at Kotak and needs her salary slip.",
+   "span": "Kotak",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Remind Bjørn that the lease renewal is due next week.",
+   "span": "Bjørn",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Summarise the speech Sachin Tendulkar gave at the summit.",
+   "span": "Sachin Tendulkar",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Translate this paragraph into Hindi for the letter.",
+   "span": "Hindi",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Her doctor at Axis Bank needs the old reports.",
+   "span": "Axis Bank",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Schedule a review with Dr. Iyer for Thursday.",
+   "span": "Iyer",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Summarise the speech Mukesh Ambani gave at the summit.",
+   "span": "Mukesh Ambani",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Send the medical report to Jack before the appointment.",
+   "span": "Jack",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Export the sheet to Postgres and share the link.",
+   "span": "Postgres",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Remind Mohammed Al-Rashid that the lease renewal is due next week.",
+   "span": "Mohammed Al-Rashid",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Send the medical report to Bill before the appointment.",
+   "span": "Bill",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a birthday message for Oluwaseun from the whole team.",
+   "span": "Oluwaseun",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "She works at Northwind Traders and needs her salary slip.",
+   "span": "Northwind Traders",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Ping @kiki_99 on Slack about the failed build.",
+   "span": "@kiki_99",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Write a quick guide to WhatsApp for new joiners.",
+   "span": "WhatsApp",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Tell Chidi the meeting moved to 3pm.",
+   "span": "Chidi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Please ask Harpreet Kaur to send the signed form by Friday.",
+   "span": "Harpreet Kaur",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Export the sheet to Figma and share the link.",
+   "span": "Figma",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Prices rose sharply last quarter, summarise why.",
+   "span": "rose",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Email Mr. Haddad the revised quote.",
+   "span": "Haddad",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "His employer, Greenleaf Clinic, wants a reference letter.",
+   "span": "Greenleaf Clinic",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Draft a job description for a Store Manager.",
+   "span": "Store Manager",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Schedule a review with Dr. Pillai for Thursday.",
+   "span": "Pillai",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Export the sheet to SharePoint and share the link.",
+   "span": "SharePoint",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a short history of Marine Drive for the newsletter.",
+   "span": "Marine Drive",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a short history of Taj Mahal for the newsletter.",
+   "span": "Taj Mahal",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Tell Venkataraman the meeting moved to 3pm.",
+   "span": "Venkataraman",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Move the Orion project deadline to March.",
+   "span": "Orion",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a short history of Lonavala for the newsletter.",
+   "span": "Lonavala",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask the Store Manager to approve loans above 10 lakh.",
+   "span": "Store Manager",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "my neighbour Anirban Ghosh keeps parking in front of our gate, write a note",
+   "span": "Anirban Ghosh",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "His employer, Axis Bank, wants a reference letter.",
+   "span": "Axis Bank",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "my neighbour Fatima keeps parking in front of our gate, write a note",
+   "span": "Fatima",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Explain the Desai committee recommendations in simple terms.",
+   "span": "Desai committee",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask Pearl for the signed lease by tomorrow.",
+   "span": "Pearl",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "He has a flat in Silver Oak Apartments, Pune and wants a home visit.",
+   "span": "Silver Oak Apartments",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Remind lakshmi that the lease renewal is due next week.",
+   "span": "lakshmi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Her claim number is CLM-778213, please check the status.",
+   "span": "CLM-778213",
+   "personal": true,
+   "label": "ID"
+  },
+  {
+   "text": "Write a short bio of Barack Obama for a school project.",
+   "span": "Barack Obama",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Book a cab from Darjeeling to the hotel for the conference.",
+   "span": "Darjeeling",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Book a cab from Lonavala to the hotel for the conference.",
+   "span": "Lonavala",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "He has a flat in Shanti Niketan Society, Pune and wants a home visit.",
+   "span": "Shanti Niketan Society",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Write a birthday message for Mohammed Al-Rashid from the whole team.",
+   "span": "Mohammed Al-Rashid",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Her doctor at Northwind Traders needs the old reports.",
+   "span": "Northwind Traders",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "My aunt lives in Gachibowli and needs a new address on her account.",
+   "span": "Gachibowli",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Tell Harpreet Kaur the meeting moved to 3pm.",
+   "span": "Harpreet Kaur",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "My aunt lives in Andheri East and needs a new address on her account.",
+   "span": "Andheri East",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "my neighbour Emeka keeps parking in front of our gate, write a note",
+   "span": "Emeka",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Write a short history of Charminar for the newsletter.",
+   "span": "Charminar",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a quick guide to Grafana for new joiners.",
+   "span": "Grafana",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Summarise the speech Narendra Modi gave at the summit.",
+   "span": "Narendra Modi",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a birthday message for Rutuja from the whole team.",
+   "span": "Rutuja",
+   "personal": true,
+   "label": "PERSON"
+  }
+ ]
+}

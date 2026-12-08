@@ -19,7 +19,7 @@ import { runVariant3 } from "../src/variants/variant3.js";
  * personal) and it answers both of Cloak's questions (yes/no, then which kind)
  */
 const KIND_ORDER = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
-const askedWord = (q: string) => q.match(/(?:does|data is) "([^"]+)"/)?.[1] ?? "";
+const askedWord = (q: string) => q.match(/(?:message, is|data is) "([^"]+)"/)?.[1] ?? "";
 function decisionAnswer(q: string, judge: (span: string) => string): number {
   const label = judge(askedWord(q));
   if (/what kind of personal data/.test(q)) return Math.max(0, KIND_ORDER.indexOf(label));
@@ -3723,4 +3723,30 @@ test("65. Decision model questions: yes/no first, the kind only for a yes", asyn
   ]);
   const kinds = asked.filter((q) => /what kind of personal data/.test(q)).map(askedWord).sort();
   assert.deepEqual(kinds, ["KX77AB", "zephyrine"], "the kind is asked only about words judged personal");
+});
+
+test("66. Decision hints: the words before a candidate settle home areas, employers and reference codes without the model", async () => {
+  const { decisionTextDetector, contextHint } = await import("../src/decision.js");
+  assert.equal(contextHint("She moved to Wakad last month.", "Wakad"), "ADDRESS");
+  assert.equal(contextHint("He has a flat in Palm Grove, Pune.", "Palm Grove"), "ADDRESS");
+  assert.equal(contextHint("She works at Bluefin Logistics now.", "Bluefin Logistics"), "ORG");
+  assert.equal(contextHint("Rahul banks with Kotak.", "Kotak"), "ORG");
+  assert.equal(contextHint("Check claim CLM-778213 today.", "CLM-778213"), "ID");
+  // a place, a brand and a product named for themselves get no hint
+  for (const [t, s] of [["Plan a trip to Lonavala.", "Lonavala"], ["Compare Kotak with HDFC.", "Kotak"], ["Upgrade to Postgres 16.", "Postgres"]]) assert.equal(contextHint(t, s), "", s);
+
+  const asked: string[] = [];
+  const spy = Object.assign(async (s: string, q: string, o: string[]) => (asked.push(askedWord(q)), judgeBy(() => "")(s, q, o)), { currentMethod: () => "json" as const });
+  let traces: Array<{ span: string; method: string }> = [];
+  const found = await decisionTextDetector(spy, { onTrace: (t) => (traces = t) })("Ask Zephyrine, who moved to Wakad and works at Bluefin Logistics, about claim CLM-778213.");
+  assert.deepEqual(found.sort((a, b) => a.text.localeCompare(b.text)), [
+    { text: "Bluefin Logistics", label: "ORG" },
+    { text: "CLM-778213", label: "ID" },
+    { text: "Wakad", label: "ADDRESS" }
+  ]);
+  assert.ok(!asked.some((w) => ["Wakad", "Bluefin Logistics", "CLM-778213"].includes(w)), `hinted words are not asked about: ${asked.join(", ")}`);
+  assert.ok(traces.filter((t) => t.method === "hint").length === 3);
+  // a model that is down is still reported when some words were settled by hints
+  const down = Object.assign(async () => { throw new Error("connection refused"); }, { currentMethod: () => "json" as const });
+  await assert.rejects(decisionTextDetector(down)("Ask Zephyrine, who moved to Wakad."), /connection refused/);
 });

@@ -191,17 +191,35 @@ Inside the chat:
 
 Use `--prompt` (repeatable) and `--transcript out.md` to run it without typing, for example in tests.
 
-**The decision model works like SemIf / OpenJev.** Each word gets a yes/no question first: does
-it point to a specific private individual, or something of theirs? Only for a yes comes a second
+**The decision model works like SemIf / OpenJev.** Each word gets a yes/no question first: is it
+a person's name or nickname, or a personal detail about someone? Only for a yes comes a second
 question: which kind (an address or home area, a person's name, an organisation tied to a person,
 an ID, or a contact detail). The kind picks the shape of the stand-in.
 
 - **Why two questions:** one question with all six options made `qwen2.5:3b` call every ordinary
   word personal (19 of 19 in `eval/decision/cases.json`: Mumbai, Kubernetes, Jira). Small models
   rarely pick the last option and lean towards "B". With yes/no, and "yes" as option B, it flags 5
-  of 19 and misses none at the default cut-off of 0.3. On a held-back set it flags 4 of 13 and misses
-  1 of 11 (a home area). A personal word costs two calls, about 2.3 s instead of 1 s on the A1 VM.
-  Rerun with `eval/decision/bench-qwen.mjs` after changing the model or the questions.
+  of 19 and misses none at the default cut-off of 0.3. A personal word costs two calls.
+- **Which model:** `gemma4:e2b-it-qat` (Google's 4-bit build of Gemma 4 E2B), measured against
+  `qwen2.5:3b` and five other small models on the four sets in `eval/decision` (184 personal words,
+  134 ordinary ones), with the hints below, at the cut-off of 0.3:
+
+  | Model | Personal words missed | Ordinary words flagged | One question, 4 ARM cores |
+  |---|---|---|---|
+  | `gemma4:e2b-it-qat` | 1 | 20 | about 1.0 s |
+  | `qwen2.5:3b` | 2 | 40 | about 1.2 s |
+
+  The question's wording matters as much as the model. Asked "a specific private individual?",
+  Gemma 4 answered no to plain first names (22 of 93 missed); asked "a person's name or a personal
+  detail?", it missed none. Gemma 3 4B, Nemotron 3 Nano 4B, Nemotron 3.5 Bolt and Qwen 3.5 4B were
+  slower on this CPU (5 to 14 s a word) or missed more. Rerun with `eval/decision/bench-prompts.mjs`
+  (wordings) and `bench-qwen.mjs` (both questions) after changing the model or the questions.
+- **Hints before the model:** the words just before a candidate settle three cases with no model
+  call: a home area ("lives in X", "moved to X", "flat in X"), an organisation of theirs ("works at
+  X", "banks with X", "her doctor at X") and a reference code (capitals then 4+ digits). The model
+  reads "works at HDFC" as the bank. On the larger generated set (`make-cases.mjs`) this took missed
+  personal words from 14 of 93 to 2 (dev) and from 4 of 54 to 0 (held out). Ordinary words still
+  flagged: about a third, mostly famous people and job titles; add the ones you use to Keep.
 
 - **Which words it is asked about:** capitalised runs, words with letters beyond ASCII ("bjørn",
   "ångström-lindqvist"), the words after cues such as "ask", "for", "neighbour" or "mrs.", and
