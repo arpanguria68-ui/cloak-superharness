@@ -136,7 +136,8 @@ services:
     command:
       - |
         for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 2; done
-        for m in $$OLLAMA_MODELS_TO_PULL; do echo "pulling $$m"; ollama pull "$$m" || exit 1; done
+        # a model already in the volume is kept as is, so a local one (ollama create, e.g. a fine-tune) works too
+        for m in $$OLLAMA_MODELS_TO_PULL; do if ollama show "$$m" >/dev/null 2>&1; then echo "have $$m"; else echo "pulling $$m"; ollama pull "$$m" || exit 1; fi; done
         # load the decision model now so the first prompt doesn't wait for it (an empty prompt only loads it)
         if [ -n "$$DECISION_MODEL" ]; then echo "loading $$DECISION_MODEL"; ollama run "$$DECISION_MODEL" "" </dev/null >/dev/null 2>&1 || true; fi
         echo "models ready"; ollama list
