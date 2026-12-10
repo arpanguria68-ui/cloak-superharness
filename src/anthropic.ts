@@ -13,6 +13,7 @@ import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
+import { cloakImage, type OcrClient } from "./image-cloak.js";
 
 /**
  * Anthropic Messages API (/v1/messages) through Cloak, so Claude Code (ANTHROPIC_BASE_URL), the
@@ -41,6 +42,8 @@ export interface AnthropicCtx {
   classify: InjectionClassifier;
   /** optional custom model for personal data in typed text */
   textModel?: TextModelSeeder;
+  /** OCR sidecar: base64 images a key allows are cloaked instead of passed through */
+  ocr?: OcrClient;
   /** the gateway's system prompt for forwarded requests (system-note.ts) */
   systemNote?: string;
   /** gateway error class (status, message, type, code) */
@@ -104,6 +107,7 @@ const isMedia = (b: Block) => b.type === "image" || (b.type === "document" && b.
 function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: AnthropicCtx["makeError"]) {
   const slots: Slot[] = [];
   const toolInputs: Block[] = [];
+  const images: Block[] = [];
   const sys = body.system;
   if (typeof sys === "string") slots.push({ scope: "trusted", get: () => body.system as string, set: (v) => (body.system = v) });
   else if (Array.isArray(sys)) for (const b of sys as Block[]) if (b?.type === "text") slots.push({ scope: "trusted", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
@@ -127,7 +131,10 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
         const src = b.source;
         slots.push({ scope: "data", get: () => src.data ?? "", set: (v) => (src.data = v) });
       } else if (b.type === "document" && b.source?.type === "content" && Array.isArray(b.source.content)) walkContent(b.source.content, "data");
-      else if (isMedia(b)) media(b);
+      else if (isMedia(b)) {
+        media(b);
+        if (b.type === "image" && b.source?.type === "base64" && typeof b.source.data === "string") images.push(b);
+      }
       // thinking / redacted_thinking / server tool blocks: passed through untouched
     }
   };
@@ -138,7 +145,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (typeof m.content === "string") slots.push({ scope, typed: typed && !isHarnessNote(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     else if (Array.isArray(m.content)) walkContent(m.content, scope, typed);
   });
-  return { slots, toolInputs };
+  return { slots, toolInputs, images };
 }
 
 async function mapStrings(v: unknown, fn: (s: string) => Promise<string> | string): Promise<unknown> {
@@ -297,7 +304,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     if (!Array.isArray(body.messages) || body.messages.length === 0) throw makeError(400, "messages: must be a non-empty list.");
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
     const rules = ctx.rulesFor(key.owner);
-    const { slots, toolInputs } = collectAnthropic(body, key, makeError);
+    const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
     const querySlots = slots.filter((s) => s.scope === "query");
     const dataSlots = slots.filter((s) => s.scope === "data");
     const queryText = querySlots.map((s) => s.get()).join("\n");
@@ -335,6 +342,22 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         replaced += enc.matchCount;
         return enc.cloaked;
       });
+    }
+    if (ctx.ocr) {
+      for (const b of images) {
+        const src = b.source!;
+        let r;
+        try {
+          r = await cloakImage(Buffer.from(String(src.data), "base64"), state, ctx.ocr, ctx.textModel);
+        } catch (e) {
+          throw makeError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "api_error", "ocr_unavailable");
+        }
+        replaced += r.replaced;
+        if (r.replaced) {
+          src.data = r.image.toString("base64");
+          src.media_type = "image/png";
+        }
+      }
     }
     // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
     return { blocked: undefined, rules, replaced, sentText: slots.map((s) => s.get()).join("\n") };

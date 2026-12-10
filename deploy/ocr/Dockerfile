@@ -1,0 +1,17 @@
+# Cloak OCR sidecar. OCR_ENGINE=mirage (default, Cactus Mirage) or rapid (RapidOCR: PP-OCR models on
+# ONNX Runtime; PaddlePaddle itself crashes on ARM servers). Both are installed, with their weights
+# fetched at build time (into the service user's cache) so it needs no network when it runs.
+FROM python:3.12-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends fonts-dejavu-core libgl1 libglib2.0-0 libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir "cactus-compute==4.*" "rapidocr==3.*" onnxruntime pillow numpy
+RUN useradd -m -r -u 10001 ocr
+USER ocr
+ENV HF_HUB_DISABLE_TELEMETRY=1
+RUN python -c "import cactus; cactus.Mirage()" && python -c "from rapidocr import RapidOCR; RapidOCR()"
+ENV HF_HUB_OFFLINE=1
+WORKDIR /app
+COPY server.py .
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"
+CMD ["python", "server.py"]

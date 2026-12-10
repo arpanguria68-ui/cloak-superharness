@@ -17,6 +17,7 @@ import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
+import { cloakImage, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 
 /**
  * OpenAI-compatible gateway. Apps point their base URL at /v1 (or /openai/v1) and use an internal
@@ -50,6 +51,14 @@ export interface GatewayDeps {
   /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
    *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
   systemNote?: string | null;
+  /** OCR sidecar (image-cloak.ts): inline images a key allows are cloaked instead of passed through */
+  ocr?: OcrClient;
+}
+
+/** An inline image in the request, to be read and painted over */
+export interface ImageSlot {
+  data: Buffer;
+  set: (png: Buffer) => void;
 }
 
 type ContentPart = {
@@ -124,8 +133,9 @@ function decodeDataUrl(data: string): Buffer {
 }
 
 /** Walk the messages: text slots in place, file parts expanded, images refused unless allowed */
-async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[] }> {
+async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[] }> {
   const slots: Slot[] = [];
+  const images: ImageSlot[] = [];
   const files: AttachedTable[] = [];
   messages.forEach((m, i) => {
     if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
@@ -168,6 +178,21 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           }
         } else if (t === "image_url" || t === "input_image" || t === "input_audio") {
           if (!key.allowImages) throw new GatewayError(400, "Images and audio can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
+          // an inline image (chat: image_url.url, responses: image_url string) is read and cloaked when
+          // OCR is set up; remote URLs and audio pass through as before
+          const holder = part as ContentPart & { image_url?: string | { url?: string } };
+          const url = typeof holder.image_url === "string" ? holder.image_url : holder.image_url?.url;
+          const img = t !== "input_audio" && url ? parseImageDataUrl(url) : null;
+          if (img) {
+            images.push({
+              data: img.data,
+              set: (png) => {
+                const u = `data:image/png;base64,${png.toString("base64")}`;
+                if (typeof holder.image_url === "string") holder.image_url = u;
+                else if (holder.image_url) holder.image_url.url = u;
+              }
+            });
+          }
         }
       }
     }
@@ -178,7 +203,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
       }
     }
   }
-  return { slots, files };
+  return { slots, files, images };
 }
 
 /** Render a cloaked sheet as CSV text the model can read */
@@ -388,7 +413,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const rules = deps.rulesFor(key.owner);
 
       // 1. Find every piece of text and attached sheet
-      const { slots, files } = await collect(messages, key);
+      const { slots, files, images } = await collect(messages, key);
 
       // 2. Guardrails before anything is cloaked or sent: newest user message as the query,
       //    history / tool output / attached text and sheet cells as data
@@ -426,6 +451,18 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         const enc = await encodeText(text, state);
         replaced += enc.matchCount;
         s.set(enc.cloaked);
+      }
+      if (deps.ocr) {
+        for (const im of images) {
+          let r;
+          try {
+            r = await cloakImage(im.data, state, deps.ocr, deps.textModel);
+          } catch (e) {
+            throw new GatewayError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "ocr_unavailable", "ocr_unavailable");
+          }
+          replaced += r.replaced;
+          if (r.replaced) im.set(r.image);
+        }
       }
       const engine = new CloakEngine(state);
       for (let i = 0; i < files.length; i++) {
@@ -662,6 +699,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     rulesFor: deps.rulesFor,
     classify: deps.classify,
     textModel: deps.textModel,
+    ocr: deps.ocr,
     systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder

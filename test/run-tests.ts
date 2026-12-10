@@ -4064,3 +4064,45 @@ test("73. vLLM-style decision server: logprobs answers, reasoning_effort refused
   assert.ok(isPrivateEndpoint("http://10.0.0.7:8000/v1") && isPrivateEndpoint("http://100.101.102.103:8000/v1") && isPrivateEndpoint("http://vllm:8000/v1"));
   assert.ok(!isPrivateEndpoint("http://100.200.1.1:8000/v1") && !isPrivateEndpoint("https://gpu.example.com/v1"));
 });
+
+test("74. Images: OCR'd personal values get their stand-ins painted over, consistent with the text, and a failed OCR is not sent", async () => {
+  const { cloakImage, changedSpan, subBox, parseImageDataUrl } = await import("../src/image-cloak.js");
+  // word edges: a stand-in sharing a first letter never leaves the real value's letter showing
+  assert.deepEqual(changedSpan("Name: Ananya Krishnan", "Name: Aarav Mehta"), { start: 6, end: 21, text: "Aarav Mehta" });
+  assert.equal(changedSpan("Total due: 60,600", "Total due: 60,600"), null);
+  const box = subBox({ text: "Name: Ananya Krishnan", box: [100, 50, 310, 80] }, 6, 21);
+  assert.ok(box[0] < 100 + 6 * 10 && box[2] >= 310, `covers the name: ${box}`);
+  assert.equal(parseImageDataUrl("https://example.com/a.png"), null);
+  assert.equal(parseImageDataUrl("data:image/jpeg;base64,AAAA")?.mime, "image/jpeg");
+
+  const lines = [
+    { text: "IDENTITY CARD", box: [10, 10, 200, 30] as [number, number, number, number] },
+    { text: "Name: Ananya Krishnan", box: [10, 40, 220, 60] as [number, number, number, number] },
+    { text: "PAN: BQRPK4821M", box: [10, 70, 170, 90] as [number, number, number, number] },
+    { text: "Email: ananya.k@example.com", box: [10, 100, 280, 120] as [number, number, number, number] }
+  ];
+  let rendered: Array<{ box: number[]; text: string | null }> = [];
+  const ocr = {
+    read: async () => ({ width: 300, height: 130, lines }),
+    render: async (_img: Buffer, edits: Array<{ box: number[]; text: string | null }>) => ((rendered = edits), Buffer.from("PAINTED"))
+  };
+  const state = new CloakState({ salt: "image-salt" });
+  const r = await cloakImage(Buffer.from("ORIGINAL"), state, ocr);
+  assert.equal(r.image.toString(), "PAINTED");
+  assert.equal(r.replaced, 3, JSON.stringify(rendered));
+  for (const real of ["Ananya", "Krishnan", "BQRPK4821M", "ananya.k"]) assert.ok(!r.text.includes(real), `${real} left in ${r.text}`);
+  assert.ok(r.text.startsWith("IDENTITY CARD\nName: "), r.text);
+  // the same person in typed text gets the same stand-in as in the image
+  const typed = await encodeText("Please verify Ananya Krishnan", state);
+  const fakeName = state.vault.getByReal("PersonName", "Ananya Krishnan")!.fake;
+  assert.ok(typed.cloaked.includes(fakeName) && r.text.includes(fakeName));
+  assert.equal(rendered.find((e) => e.box[1] < 60 && e.box[1] > 30)?.text, fakeName);
+
+  // nothing personal: the image goes unchanged, no render call
+  rendered = [];
+  const plain = await cloakImage(Buffer.from("ORIGINAL"), state, { ...ocr, read: async () => ({ width: 1, height: 1, lines: [lines[0]] }) });
+  assert.equal(plain.image.toString(), "ORIGINAL");
+  assert.equal(rendered.length, 0);
+  // OCR down: an error, never the unchecked image
+  await assert.rejects(cloakImage(Buffer.from("x"), state, { ...ocr, read: async () => { throw new Error("connect ECONNREFUSED"); } }), /ECONNREFUSED/);
+});

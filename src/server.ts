@@ -24,6 +24,7 @@ import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, e
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
+import { ocrClientFromEnv } from "./image-cloak.js";
 import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -368,6 +369,7 @@ export function createApp(opts?: {
     ownerExists: (userId) => authOff || !!userStore.get(userId),
     vaultFor: ownerVault,
     textModel,
+    ocr: ocrClientFromEnv(process.env),
     onCall: onGatewayCall
   });
 
