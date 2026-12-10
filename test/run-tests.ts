@@ -3750,3 +3750,24 @@ test("66. Decision hints: the words before a candidate settle home areas, employ
   const down = Object.assign(async () => { throw new Error("connection refused"); }, { currentMethod: () => "json" as const });
   await assert.rejects(decisionTextDetector(down)("Ask Zephyrine, who moved to Wakad."), /connection refused/);
 });
+
+test("67. An address built from a cloaked name follows that name's stand-in (one person, not two)", async () => {
+  const state = new CloakState({ salt: "email-name-salt" });
+  const name = encodeValue("Meera Iyer", "PersonName", state);
+  const words = name.toLowerCase().replace(/\./g, "").split(" "); // stand-ins may carry a middle initial
+  const [first, last] = [words[0], words[words.length - 1]];
+  const enc = await encodeText("Write to Meera Iyer (meera.iyer@example.com) and cc m_iyer@corp.in.", state);
+  assert.ok(enc.cloaked.includes(`${name} (${first}.${last}@`), enc.cloaked);
+  assert.ok(enc.cloaked.includes(`${first[0]}_${last}@`), enc.cloaked);
+  assert.ok(!/meera|iyer/i.test(enc.cloaked), enc.cloaked);
+  assert.equal(decodeText(enc.cloaked, state).restored, "Write to Meera Iyer (meera.iyer@example.com) and cc m_iyer@corp.in.");
+  // an address that isn't the name keeps its own stand-in
+  const other = encodeValue("support.desk@corp.in", "Email", state);
+  assert.ok(!other.startsWith(`${first}.`) && !other.includes(last), other);
+
+  // the address cloaked first: the name follows it
+  const s2 = new CloakState({ salt: "email-first-salt" });
+  const mail = encodeValue("rohan.kapoor@gmail.com", "Email", s2);
+  const [mf, ml] = mail.split("@")[0].split(".");
+  assert.equal(encodeValue("Rohan Kapoor", "PersonName", s2), `${mf[0].toUpperCase()}${mf.slice(1)} ${ml[0].toUpperCase()}${ml.slice(1)}`);
+});

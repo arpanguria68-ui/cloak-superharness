@@ -45,6 +45,12 @@ function hasUsableSubstringOverlap(real: string, fake: string): boolean {
  * (gmail.com, example.com) only the part before "@" counts: the fake may share or keep the domain.
  */
 function leaksReal(real: string, fake: string, concept: string): boolean {
+  // a stand-in name never keeps a word of the real one, however short ("Meera Iyer" -> "Saanvi Iyer"
+  // kept the surname: the 5-letter overlap check below misses names of 4 letters or fewer)
+  if (concept === "PersonName") {
+    const words = new Set(nameWords(fake));
+    if (nameWords(real).some((w) => w.length >= 2 && words.has(w))) return true;
+  }
   if (concept === "Email") {
     const at = real.lastIndexOf("@");
     const fat = fake.lastIndexOf("@");
@@ -53,6 +59,79 @@ function leaksReal(real: string, fake: string, concept: string): boolean {
     }
   }
   return hasUsableSubstringOverlap(real, fake);
+}
+
+/** Lower-case words of a person name ("Meera  R. Iyer" -> ["meera", "r", "iyer"]) */
+const nameWords = (name: string): string[] => name.toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, "")).filter(Boolean);
+
+/** The real name's words mapped to its stand-in's: first to first, last to last, middles by position */
+function nameWordMap(real: string, fake: string): Map<string, string> | null {
+  const r = nameWords(real);
+  const f = nameWords(fake);
+  if (r.length < 2 || f.length < 2) return null;
+  const map = new Map<string, string>();
+  r.forEach((w, i) => map.set(w, i === 0 ? f[0] : i === r.length - 1 ? f[f.length - 1] : f[i] ?? f[f.length - 1]));
+  return map;
+}
+
+/** The part of an address before "@", split into words and the separators between them */
+function emailLocalParts(email: string): { words: string[]; seps: string[] } | null {
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return null;
+  const pieces = email.slice(0, at).split(/([._-]+)/);
+  const words = pieces.filter((_, i) => i % 2 === 0);
+  if (!words.length || words.some((w) => !/^\p{L}+$/u.test(w))) return null;
+  return { words, seps: pieces.filter((_, i) => i % 2 === 1) };
+}
+
+/** Each word of an address built from a name, in the stand-in's words; null unless every word is one of
+ *  the name's words or initials, and at least one is a whole word ("m.iyer", "meera_iyer", "meera") */
+function mapLocalWords(words: string[], map: Map<string, string>): string[] | null {
+  const out: string[] = [];
+  for (const w of words.map((x) => x.toLowerCase())) {
+    const whole = map.get(w);
+    if (whole) out.push(whole);
+    else if (w.length === 1) {
+      const key = [...map.keys()].find((k) => k[0] === w);
+      if (!key) return null;
+      out.push(map.get(key)![0]);
+    } else return null;
+  }
+  return words.some((w) => w.length > 1 && map.has(w.toLowerCase())) ? out : null;
+}
+
+/**
+ * The part before "@" for an address built from a name that is already cloaked: "meera.iyer@…" when
+ * "Meera Iyer" became "Pallavi Dubey" gives "pallavi.dubey". Without it the model saw "Pallavi Dubey
+ * (harsh.mukherjee@example.org)", two people, and said the address didn't match the name.
+ */
+function emailLocalFromKnownName(email: string, state: CloakState): string | null {
+  const parts = emailLocalParts(email);
+  if (!parts) return null;
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
+    const map = nameWordMap(rec.real, rec.fake);
+    const out = map && mapLocalWords(parts.words, map);
+    if (out) return out.map((w, i) => w + (parts.seps[i] ?? "")).join("");
+  }
+  return null;
+}
+
+/** The other way round: a name whose address was cloaked first takes its stand-in from that address's
+ *  stand-in ("meera.iyer@…" -> "pallavi.dubey@…" makes "Meera Iyer" "Pallavi Dubey") */
+function nameFromKnownEmail(name: string, state: CloakState): string | null {
+  const real = nameWords(name);
+  if (real.length < 2) return null;
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "Email" || rec.handling !== "replace") continue;
+    const r = emailLocalParts(rec.real);
+    const f = emailLocalParts(rec.fake);
+    // only an address made of the whole name, word for word ("meera.iyer", not "m.iyer")
+    if (!r || !f || r.words.length !== real.length || f.words.length !== real.length) continue;
+    if (!r.words.every((w, i) => w.toLowerCase() === real[i])) continue;
+    return f.words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ");
+  }
+  return null;
 }
 
 export function encodeValue(
@@ -96,8 +175,15 @@ export function encodeValue(
     realValue: real
   };
 
+  // An address built from a cloaked name (or a name whose address was cloaked first) follows that
+  // stand-in, so the model sees one person; it still passes every guard below
+  const fromName = concept === "Email" ? emailLocalFromKnownName(real, state) : null;
+  const fromEmail = concept === "PersonName" ? nameFromKnownEmail(real, state) : null;
+
   for (let attempt = 0; attempt < 10; attempt++) {
-    const candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
+    let candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
+    if (fromName && candidate.includes("@")) candidate = `${fromName}${attempt ? attempt + 1 : ""}${candidate.slice(candidate.lastIndexOf("@"))}`;
+    if (fromEmail && attempt === 0) candidate = fromEmail;
     if (!candidate || candidate === "[SUPPRESSED]") continue;
     // 1. No-leak guard
     if (leaksReal(real, candidate, concept)) continue;
