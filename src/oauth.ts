@@ -26,6 +26,8 @@ export interface OAuthDeps {
   currentUser: (req: Request) => { id: string; username: string; role: string } | undefined;
   /** clients + refresh tokens file (null = memory only) */
   filePath?: string;
+  /** text of the "sign in through the identity provider" button on the sign-in page (OIDC on) */
+  ssoLabel?: string;
   /** public origin override, e.g. https://cloak.example.com (default: from the request) */
   publicUrl?: string;
 }
@@ -164,7 +166,7 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
 .card{max-width:420px;width:100%;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px}
 h1{font-size:18px;margin:0 0 12px}p{color:#9da7b3;margin:8px 0}label{display:block;margin:12px 0 4px;font-size:13px}
 input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}
-.row{display:flex;gap:8px;margin-top:18px}button{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;font:inherit;cursor:pointer}
+.row{display:flex;gap:8px;margin-top:18px}button,.btn{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;font:inherit;cursor:pointer}
 button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-height:1.4em}code{color:#e6edf3}</style></head><body><div class="card">${body}</div></body></html>`;
 
   const authorizeParams = (q: Record<string, unknown>) => {
@@ -189,7 +191,11 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
     if (!user) {
       res.send(page("Sign in to Cloak", `<h1>Sign in to Cloak</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloak on your behalf.</p>
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
-<p class="err" id="e"></p><div class="row"><button class="primary" type="submit">Sign in</button></div></form>
+<p class="err" id="e"></p><div class="row"><button class="primary" type="submit">Sign in</button></div></form>${
+        deps.ssoLabel
+          ? `<p style="text-align:center;margin:14px 0 6px">or</p><div class="row"><a class="btn" style="flex:1;text-align:center;text-decoration:none" href="/api/auth/oidc/start?return=${encodeURIComponent(req.originalUrl)}">${esc(deps.ssoLabel)}</a></div>`
+          : ""
+      }
 <script>document.getElementById("f").addEventListener("submit",async(ev)=>{ev.preventDefault();const r=await fetch("/api/auth/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:document.getElementById("u").value,password:document.getElementById("p").value})});if(r.ok){location.reload()}else{const j=await r.json().catch(()=>({}));document.getElementById("e").textContent=j.error||"Sign-in failed."}});</script>`));
       return;
     }

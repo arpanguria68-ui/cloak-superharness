@@ -18,14 +18,19 @@ export interface User {
   id: string;
   username: string;
   role: Role;
+  /** "" for an account that signs in only through the identity provider */
   passwordHash: string;
   createdAt: string;
+  /** set for an account made by OIDC sign-in: the provider's issuer and subject identify it */
+  oidc?: { iss: string; sub: string; email?: string; adminFromProvider?: boolean };
 }
 
 export interface SessionUser {
   id: string;
   username: string;
   role: Role;
+  /** "sso" when signed in through the identity provider */
+  via?: "sso";
 }
 
 export type PublicUser = Omit<User, "passwordHash">;
@@ -70,7 +75,7 @@ export class UserStore {
     if (filePath && fs.existsSync(filePath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { users?: User[] };
-        this.users = (parsed.users ?? []).filter((u) => u && u.id && u.username && u.passwordHash && (u.role === "admin" || u.role === "user"));
+        this.users = (parsed.users ?? []).filter((u) => u && u.id && u.username && (u.passwordHash || u.oidc?.sub) && (u.role === "admin" || u.role === "user"));
       } catch (err) {
         // Refuse to start with an unreadable user file rather than silently allowing a new first-run admin
         throw new Error(`Could not read users file ${filePath}: ${(err as Error).message}`);
@@ -86,8 +91,8 @@ export class UserStore {
     return this.users.length;
   }
 
-  list(): PublicUser[] {
-    return this.users.map(({ passwordHash: _h, ...u }) => u);
+  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string } }> {
+    return this.users.map(({ passwordHash: _h, oidc, ...u }) => (oidc ? { ...u, sso: { email: oidc.email } } : u));
   }
 
   get(id: string): User | undefined {
@@ -102,8 +107,40 @@ export class UserStore {
   /** Returns the user for a correct username/password, otherwise undefined (constant-ish time). */
   authenticate(username: string, password: string): User | undefined {
     const user = this.findByName(username);
-    const ok = verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
+    const ok = verifyPassword(password, user?.passwordHash || DUMMY_HASH);
     return ok && user ? user : undefined;
+  }
+
+  findByOidc(iss: string, sub: string): User | undefined {
+    return this.users.find((u) => u.oidc?.iss === iss && u.oidc.sub === sub);
+  }
+
+  /**
+   * The account for someone signed in through the identity provider: found by issuer + subject (never
+   * by username or email, so a provider account can't take over a local one), or created with role
+   * "user" and a free username. adminFromProvider grants admin; when the provider stops granting it,
+   * an admin role that came from the provider is taken back (one an admin gave by hand stays).
+   */
+  upsertOidc(input: { iss: string; sub: string; username: string; email?: string; admin: boolean }): User {
+    let user = this.findByOidc(input.iss, input.sub);
+    if (!user) {
+      if (this.users.length >= 500) throw new Error("At most 500 users.");
+      let name = input.username;
+      for (let i = 2; this.findByName(name); i++) name = `${input.username.slice(0, 28)}-${i}`;
+      user = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username: name, role: "user", passwordHash: "", createdAt: new Date().toISOString(), oidc: { iss: input.iss, sub: input.sub } };
+      this.users.push(user);
+    }
+    const o = user.oidc!;
+    o.email = input.email;
+    if (input.admin) {
+      if (user.role !== "admin") o.adminFromProvider = true;
+      user.role = "admin";
+    } else if (o.adminFromProvider && user.role === "admin" && this.users.filter((u) => u.role === "admin").length > 1) {
+      user.role = "user";
+      o.adminFromProvider = false;
+    }
+    this.persist();
+    return user;
   }
 
   create(input: { username?: unknown; password?: unknown; role?: unknown }): PublicUser {

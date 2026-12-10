@@ -632,6 +632,58 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
 - Updating: `git pull && docker compose up -d --build`.
 
+## Sign in with an identity provider (OIDC)
+
+Cloak's own accounts (username and password) always work. You can also let people sign in through an
+OpenID Connect provider. The free, open-source choice is **Keycloak** (a CNCF project). Auth0, Okta,
+Entra ID, Google, Authentik and Zitadel work the same way. When it is set up, the sign-in screen and the
+remote MCP connector's sign-in page (`/oauth/authorize`, used by Claude, ChatGPT and other MCP clients)
+both show **Sign in with SSO**. Connector tokens and Cloak keys then belong to that person, with their
+own vault, traffic and quotas.
+
+- **The first sign-in creates a Cloak account** with the role `user` and a free username taken from the
+  provider. The account is linked by the provider's issuer and subject, never by username or email, so a
+  provider account can't take over a local one.
+- **Admins** are people whose **verified** email is in `CLOAK_OIDC_ADMIN_EMAILS`, or who are in a group
+  in `CLOAK_OIDC_ADMIN_GROUPS`. Groups are read from the claim `CLOAK_OIDC_GROUPS_CLAIM` (default
+  `groups`; a dot path such as `realm_access.roles`, or Auth0's full URL claim name, also works). If
+  the provider stops granting admin, the admin role it gave is taken back. An admin role given by hand stays.
+- **Who may sign in at all:** `CLOAK_OIDC_ALLOWED_DOMAINS` (verified email domains) and
+  `CLOAK_OIDC_ALLOWED_GROUPS` are optional limits. Use them with public providers such as Google.
+- **Security:** authorization code flow with PKCE, `state` tied to the browser by a short-lived cookie,
+  a `nonce`, and the ID token's signature checked against the provider's keys, along with its issuer,
+  audience and expiry. `alg: none` and HMAC tokens are refused.
+
+```
+CLOAK_OIDC_ISSUER=https://cloak.example.com/kc/realms/cloak
+CLOAK_OIDC_CLIENT_ID=cloak-web
+CLOAK_OIDC_CLIENT_SECRET=...               # from .env only, never in code
+CLOAK_OIDC_ADMIN_EMAILS=you@example.com
+CLOAK_OIDC_ADMIN_GROUPS=cloak-admins
+CLOAK_PUBLIC_URL=https://cloak.example.com  # callback: <CLOAK_PUBLIC_URL>/api/auth/oidc/callback
+```
+
+**Keycloak on the Oracle VM:** add `keycloak` to `COMPOSE_PROFILES` in `deploy/oracle/.env`. `setup.sh`
+fills in the Keycloak and client secrets. Set `CLOAK_OIDC_ISSUER=https://<domain>/kc/realms/cloak` and
+`CLOAK_OIDC_CLIENT_ID=cloak-web`, then run `docker compose up -d`. Caddy serves Keycloak at
+`https://<domain>/kc`, and it imports the `cloak` realm (client, `cloak-admins` group, groups claim) on first
+start. Add people in the console at `/kc/admin` (bootstrap admin `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`;
+change that password there) and put admins in `cloak-admins`. Keycloak needs about 1.5 GB of memory.
+
+**Another provider:** register a web application with the redirect URI
+`https://<domain>/api/auth/oidc/callback` and scopes `openid profile email`, then set its issuer, client
+ID and secret. For Auth0, the issuer is `https://<tenant>.auth0.com` and roles come from an Action that adds a
+namespaced claim (set `CLOAK_OIDC_GROUPS_CLAIM` to that claim name).
+
+## Many users at once: the decision model on vLLM
+
+On a GPU, [vLLM](deploy/vllm/README.md) serves the decision model with continuous batching, so many
+users' questions are answered together instead of waiting in line. Cloak's requests (one-letter answers
+read from `logprobs`) work against vLLM as they are. The Oracle demo VM has no GPU and keeps Ollama or
+llama.cpp. On a buyer's NVIDIA machine, use the `vllm` profile in `deploy/oracle` (Cloak and vLLM on one
+box) or `deploy/vllm` (vLLM on its own GPU host, reached over a private network with an API key). Set
+`DECISION_CONCURRENCY` to 16-64 with vLLM.
+
 ## Licence
 
 Source: https://github.com/arpanguria68-ui/cloak-superharness

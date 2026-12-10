@@ -67,6 +67,12 @@ else
   echo "    Keeping the existing .env"
   DOMAIN="$(grep -E '^CLOAK_DOMAIN=' .env | cut -d= -f2-)"
 fi
+# Secrets for the optional Keycloak sign-in and vLLM profiles: filled only where the line is present and blank
+sed -i \
+  -e "s|^KEYCLOAK_DB_PASSWORD=$|KEYCLOAK_DB_PASSWORD=$(openssl rand -hex 24)|" \
+  -e "s|^KEYCLOAK_ADMIN_PASSWORD=$|KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)|" \
+  -e "s|^CLOAK_OIDC_CLIENT_SECRET=$|CLOAK_OIDC_CLIENT_SECRET=$(openssl rand -hex 32)|" \
+  .env
 mkdir -p data/vault
 # The container runs as the unprivileged node user (uid 1000)
 if [ "$(id -u)" -eq 0 ]; then chown -R 1000:1000 data; else chown -R 1000:1000 data 2>/dev/null || echo "    (could not chown data to uid 1000; make sure the container can write to it)"; fi

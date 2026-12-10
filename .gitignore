@@ -5,6 +5,7 @@ dist/
 data/
 deploy/oracle/data/
 deploy/oracle/models/
+deploy/vllm/models/
 .env
 .env.*
 !.env.example

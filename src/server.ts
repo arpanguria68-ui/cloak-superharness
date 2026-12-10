@@ -12,6 +12,7 @@ import { CloakState, hmacKey } from "./cache.js";
 import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
 import { mountMcpHttp } from "./mcp-http.js";
 import { mountOAuth } from "./oauth.js";
+import { OIDC_COOKIE, OidcClient, clearedOidcCookie, decideAccess, oidcCookie, oidcFromEnv, usernameFrom, verifiedEmail, type OidcConfig } from "./oidc.js";
 import { SchemaStore } from "./schema-store.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
@@ -100,6 +101,8 @@ export function createApp(opts?: {
   rulesPath?: string | null;
   /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
   auth?: "required" | "off";
+  /** sign-in through an OpenID Connect provider (tests pass one); null = off. Default: CLOAK_OIDC_* */
+  oidc?: OidcConfig | null;
   /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
   usersPath?: string | null;
   /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or CLOAK_GATEWAY_PATH */
@@ -284,11 +287,15 @@ export function createApp(opts?: {
   const sessionUser = (req: Request): SessionUser | undefined => {
     const token = readCookie(req.headers.cookie, SESSION_COOKIE);
     const user = userStore.get(sessions.userId(token) ?? "");
-    return user ? { id: user.id, username: user.username, role: user.role } : undefined;
+    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}) } : undefined;
   };
   const startSession = (req: Request, res: Response, userId: string) => {
     res.setHeader("Set-Cookie", sessionCookie(sessions.create(userId), req.secure));
   };
+  // Optional sign-in through an OpenID Connect provider (routes below, next to /api/auth/login)
+  const oidcCfg = authOff || opts?.oidc === null ? undefined : (opts?.oidc ?? oidcFromEnv());
+  const oidc = oidcCfg ? new OidcClient(oidcCfg) : undefined;
+  if (oidc) console.log(`[cloak] OIDC sign-in through ${new URL(oidcCfg!.issuer).host}`);
 
   const resolveRequestTables = async (body: {
     datasetId?: string;
@@ -368,6 +375,7 @@ export function createApp(opts?: {
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
+    ssoLabel: oidcCfg?.label,
     publicUrl: publicUrl(),
     filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
   });
@@ -391,10 +399,52 @@ export function createApp(opts?: {
           workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
         });
 
+  // Sign-in through an OpenID Connect provider (Keycloak, Auth0, Okta, Entra ID, Google...), next to
+  // the local accounts. The remote MCP's OAuth sign-in page offers it too, so connectors and harness keys
+  // belong to the same person.
+
   app.get("/api/auth/me", (req, res) => {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
-    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null });
+    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null, sso: oidc ? { label: oidcCfg!.label } : null });
   });
+
+  if (oidc) {
+    const ssoPage = (status: number, res: Response, title: string, body: string, refreshTo?: string) => {
+      const e = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+      res.status(status).type("html").setHeader("Cache-Control", "no-store");
+      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloak"}</a></p></div></body></html>`);
+    };
+    app.get("/api/auth/oidc/start", async (req, res) => {
+      try {
+        const redirectUri = oidcCfg!.redirectUri ?? `${publicUrl() ?? `${req.protocol}://${req.headers.host}`}/api/auth/oidc/callback`;
+        const { url, browser } = await oidc.start(redirectUri, String(req.query.return ?? "/"));
+        res.setHeader("Set-Cookie", oidcCookie(browser, req.secure));
+        res.setHeader("Cache-Control", "no-store");
+        res.redirect(302, url);
+      } catch (err) {
+        console.warn(`[cloak] OIDC start failed: ${(err as Error).message}`);
+        ssoPage(502, res, "Sign-in is unavailable", "Cloak could not reach the identity provider. Try again, or sign in with a Cloak password.");
+      }
+    });
+    app.get("/api/auth/oidc/callback", async (req, res) => {
+      try {
+        const { claims, returnTo } = await oidc.finish(req.query as Record<string, unknown>, readCookie(req.headers.cookie, OIDC_COOKIE));
+        const access = decideAccess(claims, oidcCfg!);
+        if (!access.allowed) {
+          res.setHeader("Set-Cookie", clearedOidcCookie());
+          return ssoPage(403, res, "Not allowed", access.reason);
+        }
+        const user = userStore.upsertOidc({ iss: oidcCfg!.issuer, sub: String(claims.sub), username: usernameFrom(claims), email: verifiedEmail(claims), admin: access.admin });
+        res.setHeader("Set-Cookie", [sessionCookie(sessions.create(user.id), req.secure), clearedOidcCookie()]);
+        // A page, not a 302: the session cookie is SameSite=Strict, so the browser sends it only on a
+        // navigation started from this site, not on the tail of the provider's cross-site redirect
+        ssoPage(200, res, "Signed in", `Signed in as ${user.username}.`, returnTo);
+      } catch (err) {
+        res.setHeader("Set-Cookie", clearedOidcCookie());
+        ssoPage(400, res, "Sign-in failed", (err as Error).message);
+      }
+    });
+  }
 
   // First run only: the first account is the admin
   app.post("/api/auth/setup", (req, res) => {

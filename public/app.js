@@ -1882,7 +1882,7 @@ async function loadUsers() {
   host.innerHTML = `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>User</th><th>Role</th><th>Created</th><th></th></tr></thead><tbody>${data.users
     .map((u) => {
       const self = u.id === AUTH.user?.id;
-      return `<tr><td>${escapeHtml(u.username)}${self ? " (you)" : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+      return `<tr><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${u.sso ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through the identity provider")}">SSO</span>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
         `<button class="btn small" data-resetvault="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset vault</button> ` +
         (self ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> <button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
       }</td></tr>`;
@@ -2144,6 +2144,12 @@ async function initAuth() {
   try {
     const res = await fetch("/api/auth/me");
     const data = await res.json();
+    if (data.sso) {
+      const a = document.getElementById("authSso");
+      a.textContent = data.sso.label;
+      a.href = `/api/auth/oidc/start?return=${encodeURIComponent(location.pathname + location.search)}`;
+      document.getElementById("authSsoWrap").hidden = false;
+    }
     if (data.needsSetup) return showAuth("setup");
     if (!data.user) return showAuth("login");
     AUTH.user = data.user;

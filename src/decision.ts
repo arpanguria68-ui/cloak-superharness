@@ -124,8 +124,11 @@ export function makeDecider(backend: DecisionBackend) {
         body: JSON.stringify({ model: backend.model || "local-model", temperature: 0, ...(noThinking ? { reasoning_effort: "none" } : {}), ...body }),
         signal: stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout)
       });
+    const askedNoThinking = noThinking;
     let res = await send();
-    if (res.status === 400 && noThinking) {
+    // check what this request sent, not the shared flag: with many questions in flight (vLLM) the
+    // others' first replies come back after one of them has already turned the flag off
+    if (res.status === 400 && askedNoThinking) {
       noThinking = false; // this server doesn't take reasoning_effort: never send it again
       res = await send();
     }

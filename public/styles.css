@@ -391,6 +391,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
 .auth-card h2 { margin: 6px 0 0; font-size: 18px; }
 .auth-card .subtitle { margin: 0 0 8px; }
 .auth-card .btn { margin-top: 12px; justify-content: center; }
+.auth-sso { display: flex; flex-direction: column; }
+.auth-or { margin-top: 12px; text-align: center; color: var(--muted); font-size: 13px; }
+.auth-sso .btn { text-decoration: none; }
 .guard-section { margin: 14px 0 4px; font-size: 13px; font-weight: 600; color: var(--text); }
 .guard-note { margin: 0 0 6px; font-size: 12px; color: var(--muted); }
 .guard-rule.locked { opacity: 0.85; }

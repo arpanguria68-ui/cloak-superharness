@@ -1,0 +1,60 @@
+# vLLM on an NVIDIA GPU host: Cloak's decision model for many users at once (continuous batching).
+# Use this when the GPU is a different machine from Cloak (e.g. Cloak on a small VM, the model on a GPU
+# server reached over a private network or VPN). For Cloak and vLLM on one GPU machine, use the vllm
+# profile in deploy/oracle/docker-compose.yml instead.
+#
+#   cp .env.example .env   # set VLLM_API_KEY (openssl rand -hex 32), VLLM_BIND, VLLM_MODEL
+#   docker compose up -d
+#
+# The port is published on VLLM_BIND only (default 127.0.0.1). Set it to this host's private or VPN
+# address, never 0.0.0.0 on a machine with a public IP: the model reads prompts before they are cloaked.
+name: cloak-vllm
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    restart: unless-stopped
+    ipc: host
+    ports:
+      - "${VLLM_BIND:-127.0.0.1}:${VLLM_PORT:-8000}:8000"
+    environment:
+      # required here: the port leaves this machine
+      - VLLM_API_KEY=${VLLM_API_KEY:?Set VLLM_API_KEY in .env}
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ./models:/models:ro
+      - hf_cache:/root/.cache/huggingface
+    command:
+      - --model
+      - ${VLLM_MODEL:-/models/decision}
+      - --served-model-name
+      - ${SERVED_MODEL_NAME:-cloak-decision}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --max-logprobs
+      - "20"
+      - --max-model-len
+      - "${VLLM_MAX_MODEL_LEN:-2048}"
+      - --max-num-seqs
+      - "${VLLM_MAX_NUM_SEQS:-128}"
+      - --gpu-memory-utilization
+      - "${VLLM_GPU_MEMORY:-0.85}"
+      - --enable-prefix-caching
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 300s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${VLLM_GPUS:-1}
+              capabilities: [gpu]
+
+volumes:
+  hf_cache:

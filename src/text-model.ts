@@ -156,7 +156,8 @@ export function isPrivateEndpoint(url: string): boolean {
     const m = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
     if (!m) return false;
     const [a, b] = [Number(m[1]), Number(m[2])];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    // RFC 1918, and 100.64.0.0/10 (carrier-grade NAT space: Tailscale and similar VPNs to a GPU host)
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
   } catch {
     return false;
   }

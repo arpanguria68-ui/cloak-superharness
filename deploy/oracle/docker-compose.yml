@@ -6,6 +6,10 @@
 #                    decision model for typed prompts
 #   ollama-pull      one-shot: downloads the models listed in OLLAMA_MODELS, then exits
 #   llamacpp         optional (COMPOSE_PROFILES=llamacpp): serves the decision model from a GGUF in ./models
+#   vllm             optional (COMPOSE_PROFILES=vllm, NVIDIA GPU host only): serves the decision model to many
+#                    users at once (continuous batching). On a CPU-only VM keep Ollama or llamacpp.
+#   keycloak         optional (COMPOSE_PROFILES=keycloak): open-source sign-in (OIDC) at https://CLOAK_DOMAIN/kc,
+#   keycloak-db      with its Postgres database. Cloak's own passwords keep working next to it.
 #
 # Only Caddy is reachable from outside. Start with ./setup.sh (creates .env), or: docker compose up -d --build
 name: cloak
@@ -85,6 +89,21 @@ services:
       - CLOAK_DECISION_CONCURRENCY=${DECISION_CONCURRENCY:-}
       - CLOAK_DECISION_EXCERPT_CHARS=${DECISION_EXCERPT_CHARS:-}
       - CLOAK_DECISION_TIMEOUT_MS=${DECISION_TIMEOUT_MS:-60000}
+      # Bearer key for the decision model server (vLLM's VLLM_API_KEY; blank for Ollama / llamacpp)
+      - CLOAK_DECISION_KEY=${DECISION_KEY:-${VLLM_API_KEY:-}}
+      # Sign-in through an OpenID Connect provider (Keycloak profile below, Auth0, Okta, Entra ID, Google...).
+      # Off while CLOAK_OIDC_ISSUER is blank. See README, "Sign in with an identity provider".
+      - CLOAK_PUBLIC_URL=https://${CLOAK_DOMAIN}
+      - CLOAK_OIDC_ISSUER=${CLOAK_OIDC_ISSUER:-}
+      - CLOAK_OIDC_CLIENT_ID=${CLOAK_OIDC_CLIENT_ID:-}
+      - CLOAK_OIDC_CLIENT_SECRET=${CLOAK_OIDC_CLIENT_SECRET:-}
+      - CLOAK_OIDC_LABEL=${CLOAK_OIDC_LABEL:-}
+      - CLOAK_OIDC_SCOPES=${CLOAK_OIDC_SCOPES:-}
+      - CLOAK_OIDC_ADMIN_EMAILS=${CLOAK_OIDC_ADMIN_EMAILS:-}
+      - CLOAK_OIDC_ADMIN_GROUPS=${CLOAK_OIDC_ADMIN_GROUPS:-}
+      - CLOAK_OIDC_GROUPS_CLAIM=${CLOAK_OIDC_GROUPS_CLAIM:-}
+      - CLOAK_OIDC_ALLOWED_DOMAINS=${CLOAK_OIDC_ALLOWED_DOMAINS:-}
+      - CLOAK_OIDC_ALLOWED_GROUPS=${CLOAK_OIDC_ALLOWED_GROUPS:-}
       - CLOAK_SYSTEM_PROMPT=${SYSTEM_PROMPT:-}
       - CLOAK_BOOTSTRAP_LLM_URL=http://ollama:11434/v1
       - CLOAK_BOOTSTRAP_LLM_MODEL=${CHAT_MODEL:-llama3.2:3b}
@@ -189,7 +208,112 @@ services:
         limits:
           memory: ${LLAMACPP_MEMORY:-4g}
 
+  # Optional, NVIDIA GPU hosts only: vLLM serves the decision model to many users at once (continuous
+  # batching, prefix caching for the shared start of every question). Needs the NVIDIA Container Toolkit.
+  # Turn on in .env with COMPOSE_PROFILES=vllm, VLLM_MODEL (a Hugging Face repo or a folder in ./models
+  # holding the merged safetensors fine-tune), DECISION_URL=http://vllm:8000/v1, DECISION_MODEL=cloak-decision
+  # and DECISION_CONCURRENCY=32. Reachable on the compose network only, never published.
+  vllm:
+    logging: *logging
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    profiles: ["vllm"]
+    restart: unless-stopped
+    expose:
+      - "8000"
+    ipc: host
+    environment:
+      # blank = no key needed on the private compose network; set one to require it
+      - VLLM_API_KEY=${VLLM_API_KEY:-}
+      # only for gated models on Hugging Face (Gemma): a read token, kept in .env
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ./models:/models:ro
+      - vllm_cache:/root/.cache/huggingface
+    command:
+      - --model
+      - ${VLLM_MODEL:-/models/decision}
+      - --served-model-name
+      - ${DECISION_MODEL:-cloak-decision}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      # the decision model reads the first answer token's top 20 letters
+      - --max-logprobs
+      - "20"
+      # a question is about 250 tokens; a short context leaves the GPU memory to parallel requests
+      - --max-model-len
+      - "${VLLM_MAX_MODEL_LEN:-2048}"
+      - --max-num-seqs
+      - "${VLLM_MAX_NUM_SEQS:-128}"
+      - --gpu-memory-utilization
+      - "${VLLM_GPU_MEMORY:-0.85}"
+      - --enable-prefix-caching
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: ${VLLM_GPUS:-1}
+              capabilities: [gpu]
+
+  # Optional: Keycloak, a free open-source identity provider (CNCF), for "Sign in with SSO" and the
+  # remote MCP connector's sign-in. Served by Caddy at https://CLOAK_DOMAIN/kc; imports the "cloak" realm
+  # from ./keycloak on first start. Turn on with COMPOSE_PROFILES=keycloak and the KEYCLOAK_* and
+  # CLOAK_OIDC_* lines in .env.
+  keycloak-db:
+    logging: *logging
+    image: ${KEYCLOAK_DB_IMAGE:-postgres:16-alpine}
+    profiles: ["keycloak"]
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=keycloak
+      - POSTGRES_USER=keycloak
+      - POSTGRES_PASSWORD=${KEYCLOAK_DB_PASSWORD:-}
+    volumes:
+      - keycloak_db:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  keycloak:
+    logging: *logging
+    image: ${KEYCLOAK_IMAGE:-quay.io/keycloak/keycloak:26.0}
+    profiles: ["keycloak"]
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    expose:
+      - "8080"
+    environment:
+      - KC_DB=postgres
+      - KC_DB_URL=jdbc:postgresql://keycloak-db:5432/keycloak
+      - KC_DB_USERNAME=keycloak
+      - KC_DB_PASSWORD=${KEYCLOAK_DB_PASSWORD:-}
+      # behind Caddy (TLS ends there) under /kc
+      - KC_HOSTNAME=https://${CLOAK_DOMAIN}/kc
+      - KC_HTTP_RELATIVE_PATH=/kc
+      - KC_HTTP_ENABLED=true
+      - KC_PROXY_HEADERS=xforwarded
+      - KC_HEALTH_ENABLED=true
+      # first-start admin for the Keycloak console (https://CLOAK_DOMAIN/kc/admin); change it there afterwards
+      - KC_BOOTSTRAP_ADMIN_USERNAME=${KEYCLOAK_ADMIN:-admin}
+      - KC_BOOTSTRAP_ADMIN_PASSWORD=${KEYCLOAK_ADMIN_PASSWORD:-}
+      # read by the realm import (cloak-realm.json)
+      - CLOAK_DOMAIN=${CLOAK_DOMAIN}
+      - CLOAK_OIDC_CLIENT_SECRET=${CLOAK_OIDC_CLIENT_SECRET:-}
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    depends_on:
+      - keycloak-db
+    deploy:
+      resources:
+        limits:
+          memory: 1536m
+
 volumes:
+  vllm_cache:
+  keycloak_db:
   caddy_data:
   caddy_config:
   ollama_models:

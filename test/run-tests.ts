@@ -3864,3 +3864,203 @@ test("71. Gateway overview: today / 7-day counters, latency, keys and daily tren
   t.clear("u1");
   assert.equal(overview(t, { keys, now }).week.calls, 1);
 });
+
+test("72. OIDC sign-in: mock provider, PKCE + state + nonce, signed ID token, auto-created users, admin by email or group, local login kept", async () => {
+  const crypto = await import("node:crypto");
+  const { OidcClient, checkIdTokenClaims, decideAccess, groupsOf, oidcFromEnv, safeReturnTo, usernameFrom, verifyJwtSignature } = await import("../src/oidc.js");
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "k1", use: "sig", alg: "RS256" };
+  const sign = (payload: Record<string, unknown>, key = privateKey, kid = "k1") => {
+    const h = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid })).toString("base64url");
+    const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    return `${h}.${p}.${crypto.sign("sha256", Buffer.from(`${h}.${p}`), key).toString("base64url")}`;
+  };
+
+  // Mock provider: discovery, JWKS, authorize (remembers nonce + PKCE challenge per code), token (checks them)
+  const codes = new Map<string, { nonce: string; challenge: string; redirect: string; who: Record<string, unknown> }>();
+  let nextUser: Record<string, unknown> = {};
+  let tamper: (p: Record<string, unknown>) => Record<string, unknown> = (p) => p;
+  let issuer = "";
+  const idp = http.createServer(async (req, res) => {
+    const u = new URL(req.url!, issuer);
+    const json = (o: unknown, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+    if (u.pathname.endsWith("/.well-known/openid-configuration")) return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` });
+    if (u.pathname.endsWith("/jwks")) return json({ keys: [jwk] });
+    if (u.pathname.endsWith("/authorize")) {
+      assert.equal(u.searchParams.get("code_challenge_method"), "S256");
+      assert.equal(u.searchParams.get("client_id"), "cloak-web");
+      const code = crypto.randomBytes(8).toString("hex");
+      codes.set(code, { nonce: u.searchParams.get("nonce")!, challenge: u.searchParams.get("code_challenge")!, redirect: u.searchParams.get("redirect_uri")!, who: nextUser });
+      const back = new URL(u.searchParams.get("redirect_uri")!);
+      back.searchParams.set("code", code);
+      back.searchParams.set("state", u.searchParams.get("state")!);
+      res.writeHead(302, { location: back.toString() });
+      return res.end();
+    }
+    if (u.pathname.endsWith("/token")) {
+      let raw = "";
+      for await (const c of req) raw += c;
+      const b = new URLSearchParams(raw);
+      const c = codes.get(b.get("code") ?? "");
+      codes.delete(b.get("code") ?? "");
+      if (!c || b.get("client_secret") !== "test-secret" || b.get("redirect_uri") !== c.redirect) return json({ error: "invalid_grant" }, 400);
+      if (crypto.createHash("sha256").update(b.get("code_verifier") ?? "").digest("base64url") !== c.challenge) return json({ error: "invalid_grant", error_description: "PKCE" }, 400);
+      const now = Math.floor(Date.now() / 1000);
+      return json({ access_token: "at", token_type: "Bearer", id_token: sign(tamper({ iss: issuer, aud: "cloak-web", iat: now, exp: now + 300, nonce: c.nonce, ...c.who })) });
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => idp.listen(0, "127.0.0.1", () => r()));
+  issuer = `http://127.0.0.1:${(idp.address() as { port: number }).port}/realms/cloak`;
+
+  // Config from the environment; pure helpers
+  const cfg = oidcFromEnv({ CLOAK_OIDC_ISSUER: issuer, CLOAK_OIDC_CLIENT_ID: "cloak-web", CLOAK_OIDC_CLIENT_SECRET: "test-secret", CLOAK_OIDC_ADMIN_EMAILS: "Boss@Example.com", CLOAK_OIDC_ADMIN_GROUPS: "cloak-admins", CLOAK_OIDC_GROUPS_CLAIM: "realm_access.roles" })!;
+  assert.deepEqual(cfg.adminEmails, ["boss@example.com"]);
+  assert.equal(oidcFromEnv({}), undefined);
+  assert.throws(() => oidcFromEnv({ CLOAK_OIDC_ISSUER: "http://idp.example.com", CLOAK_OIDC_CLIENT_ID: "x" }), /https/);
+  assert.throws(() => oidcFromEnv({ CLOAK_OIDC_ISSUER: issuer }), /CLIENT_ID/);
+  assert.deepEqual(groupsOf({ realm_access: { roles: ["a", "cloak-admins"] } }, "realm_access.roles"), ["a", "cloak-admins"]);
+  assert.deepEqual(groupsOf({ "https://cloak/roles": ["r"] }, "https://cloak/roles"), ["r"]);
+  assert.equal(decideAccess({ email: "boss@example.com", email_verified: false }, cfg).allowed && (decideAccess({ email: "boss@example.com", email_verified: false }, cfg) as { admin: boolean }).admin, false, "an unverified email never makes an admin");
+  assert.equal((decideAccess({ email: "x@other.org", email_verified: true }, { ...cfg, allowedDomains: ["example.com"] }) as { allowed: boolean }).allowed, false);
+  assert.equal(usernameFrom({ preferred_username: "Priya Sharma!" }), "Priya-Sharma");
+  assert.equal(usernameFrom({ email: "a@x.com" }), "sso-a");
+  assert.deepEqual([safeReturnTo("/oauth/authorize?x=1"), safeReturnTo("//evil.com"), safeReturnTo("https://evil.com"), safeReturnTo("/\\evil.com")], ["/oauth/authorize?x=1", "/", "/", "/"]);
+  // signature and claims checks
+  const now = Math.floor(Date.now() / 1000);
+  const good = sign({ iss: issuer, aud: "cloak-web", exp: now + 60, nonce: "n", sub: "s" });
+  assert.equal(verifyJwtSignature(good, { keys: [jwk] }).payload.sub, "s");
+  const other = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  assert.throws(() => verifyJwtSignature(sign({ sub: "s" }, other), { keys: [jwk] }), /signature/);
+  const noneTok = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from('{"sub":"s"}').toString("base64url")}.`;
+  assert.throws(() => verifyJwtSignature(noneTok, { keys: [jwk] }), /not accepted/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "other", exp: now + 60, nonce: "n", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /not for this client/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "cloak-web", exp: now - 600, nonce: "n", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /expired/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "cloak-web", exp: now + 60, nonce: "m", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /nonce/);
+  void OidcClient;
+
+  // Whole flow through the app
+  const { app } = createApp({ salt: "oidc-salt", usersPath: null, gatewayPath: null, guardrailsPath: null, mcpHttp: false, oidc: cfg });
+  const server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const cookieOf = (res: Response, name: string) => (res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? "").split(";")[0];
+  const signIn = async (who: Record<string, unknown>, returnTo = "/") => {
+    nextUser = who;
+    const start = await fetch(`${base}/api/auth/oidc/start?return=${encodeURIComponent(returnTo)}`, { redirect: "manual" });
+    assert.equal(start.status, 302);
+    const browser = cookieOf(start, "cloak_oidc");
+    assert.ok(/SameSite=Lax/.test(start.headers.getSetCookie().join()), "the browser-binding cookie must survive the provider's redirect");
+    const auth = await fetch(start.headers.get("location")!, { redirect: "manual" });
+    const callback = auth.headers.get("location")!;
+    const done = await fetch(callback, { headers: { cookie: browser } });
+    return { done, session: cookieOf(done, "cloak_sid"), callback, browser, html: await done.text() };
+  };
+  try {
+    const me0 = await (await fetch(`${base}/api/auth/me`)).json();
+    assert.deepEqual(me0.sso, { label: "Sign in with SSO" });
+
+    // a new person: auto-created as a user, sent back to where they started (by a page, for the Strict cookie)
+    const a = await signIn({ sub: "u-1", preferred_username: "priya", email: "priya@example.com", email_verified: true }, "/oauth/authorize?client_id=c1");
+    assert.equal(a.done.status, 200);
+    assert.match(a.html, /http-equiv="refresh" content="0;url=\/oauth\/authorize\?client_id=c1"/);
+    const me1 = await (await fetch(`${base}/api/auth/me`, { headers: { cookie: a.session } })).json();
+    assert.deepEqual([me1.user.username, me1.user.role, me1.user.via], ["priya", "user", "sso"]);
+    // signed-in API works and is scoped as this user (not an admin)
+    assert.equal((await fetch(`${base}/api/users`, { headers: { cookie: a.session } })).status, 403);
+    // the same person again: the same account
+    const a2 = await signIn({ sub: "u-1", preferred_username: "priya-renamed", email: "priya@example.com", email_verified: true });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: a2.session } })).json()).user.id, me1.user.id);
+
+    // a replayed callback (state used once) and a callback from another browser both fail
+    assert.equal((await fetch(a.callback, { headers: { cookie: a.browser } })).status, 400);
+    nextUser = { sub: "u-x" };
+    const s2 = await fetch(`${base}/api/auth/oidc/start`, { redirect: "manual" });
+    const cb2 = (await fetch(s2.headers.get("location")!, { redirect: "manual" })).headers.get("location")!;
+    const stolen = await fetch(cb2, { headers: { cookie: "cloak_oidc=someone-elses" } });
+    assert.equal(stolen.status, 400);
+    assert.match(await stolen.text(), /another browser/);
+    assert.equal(cookieOf(stolen, "cloak_sid"), "");
+
+    // a token for another client is refused
+    tamper = (p) => ({ ...p, aud: "someone-else" });
+    const bad = await signIn({ sub: "u-2" });
+    assert.equal(bad.done.status, 400);
+    assert.equal(bad.session, "");
+    tamper = (p) => p;
+
+    // admin by verified email, and by group claim; a same-named local user is not taken over
+    const boss = await signIn({ sub: "u-boss", preferred_username: "priya", email: "boss@example.com", email_verified: true });
+    const meB = (await (await fetch(`${base}/api/auth/me`, { headers: { cookie: boss.session } })).json()).user;
+    assert.deepEqual([meB.role, meB.username], ["admin", "priya-2"], "a free username, never the existing account");
+    const grp = await signIn({ sub: "u-grp", preferred_username: "ops", realm_access: { roles: ["cloak-admins"] } });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: grp.session } })).json()).user.role, "admin");
+    // the admin list shows SSO accounts without their provider subject
+    const users = (await (await fetch(`${base}/api/users`, { headers: { cookie: boss.session } })).json()).users as Array<Record<string, any>>;
+    const ops = users.find((u) => u.username === "ops")!;
+    assert.ok(ops.sso && !("oidc" in ops) && !("passwordHash" in ops));
+    // removed from the group: the admin role that came from the provider goes
+    const grp2 = await signIn({ sub: "u-grp", preferred_username: "ops", realm_access: { roles: [] } });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: grp2.session } })).json()).user.role, "user");
+    // an SSO-only account has no password to guess
+    assert.equal((await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "ops", password: "" }) })).status, 401);
+
+    // local login stays as the fallback: an admin can make a local account and it signs in
+    const created = await fetch(`${base}/api/users`, { method: "POST", headers: { "content-type": "application/json", cookie: boss.session }, body: JSON.stringify({ username: "local-ana", password: "local-pass-123", role: "user" }) });
+    assert.equal(created.status, 200);
+    assert.equal((await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "local-ana", password: "local-pass-123" }) })).status, 200);
+  } finally {
+    server.close();
+    idp.close();
+  }
+});
+
+test("73. vLLM-style decision server: logprobs answers, reasoning_effort refused once then dropped, many questions in flight, private GPU hosts allowed", async () => {
+  const { makeDecider } = await import("../src/decision.js");
+  const { isPrivateEndpoint } = await import("../src/text-model.js");
+  let inFlight = 0;
+  let peak = 0;
+  let refusals = 0;
+  const seen: Array<Record<string, unknown>> = [];
+  // Behaves like vLLM's OpenAI server: validates reasoning_effort (low|medium|high only), caps top_logprobs
+  // at --max-logprobs (20), answers concurrent requests together (continuous batching)
+  const vllm = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    if (req.headers.authorization !== "Bearer vllm-test-key") { res.writeHead(401).end(); return; }
+    if (body.reasoning_effort !== undefined && !["low", "medium", "high"].includes(body.reasoning_effort)) {
+      refusals++;
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "error", message: "reasoning_effort: Input should be 'low', 'medium' or 'high'", code: 400 }));
+      return;
+    }
+    if (body.top_logprobs > 20) { res.writeHead(400).end(); return; }
+    seen.push(body);
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await new Promise((r) => setTimeout(r, 30));
+    inFlight--;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "cmpl-1", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "B" }, logprobs: { content: [{ token: "B", logprob: Math.log(0.9), bytes: [66], top_logprobs: [{ token: "B", logprob: Math.log(0.9), bytes: [66] }, { token: "A", logprob: Math.log(0.08), bytes: [65] }, { token: " ", logprob: Math.log(0.02), bytes: [32] }] }] }, finish_reason: "length" }] }));
+  });
+  await new Promise<void>((r) => vllm.listen(0, "127.0.0.1", () => r()));
+  try {
+    const decide = makeDecider({ baseUrl: `http://127.0.0.1:${(vllm.address() as { port: number }).port}/v1`, model: "cloak-decision", apiKey: "vllm-test-key", method: "logprobs" });
+    const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => decide(`state ${i}`, "Is it personal?", ["no", "yes"])));
+    for (const a of answers) {
+      assert.equal(a.method, "logprobs");
+      assert.equal(a.choice, 1);
+      assert.ok(Math.abs(a.probs[1] - 0.9 / 0.98) < 1e-6, "normalised over the offered letters only");
+    }
+    assert.ok(refusals >= 1 && refusals <= 8, "reasoning_effort refused, then no longer sent");
+    const later = await decide("s", "q", ["no", "yes"]);
+    assert.equal(later.choice, 1);
+    assert.ok(seen.every((b) => b.reasoning_effort === undefined && b.logprobs === true && b.max_tokens === 1 && b.model === "cloak-decision"));
+    assert.ok(peak > 1, "questions run side by side on a batching server");
+  } finally {
+    vllm.close();
+  }
+  // a GPU host on the LAN, a VPN (Tailscale 100.64/10) or a compose service name counts as private; the public internet does not
+  assert.ok(isPrivateEndpoint("http://10.0.0.7:8000/v1") && isPrivateEndpoint("http://100.101.102.103:8000/v1") && isPrivateEndpoint("http://vllm:8000/v1"));
+  assert.ok(!isPrivateEndpoint("http://100.200.1.1:8000/v1") && !isPrivateEndpoint("https://gpu.example.com/v1"));
+});
