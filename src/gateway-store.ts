@@ -112,6 +112,8 @@ export function validateBaseUrl(raw: string): string {
 export class GatewayStore {
   private connections: Connection[] = [];
   private keys: InternalKey[] = [];
+  /** usage per person and month: outlives their keys, so revoking a key and making a new one doesn't reset it */
+  private owners: Record<string, Record<string, KeyUsage>> = {};
   private readonly secret: Buffer;
   private dirty = false;
   private flushTimer?: NodeJS.Timeout;
@@ -123,7 +125,8 @@ export class GatewayStore {
     this.secret = GatewayStore.loadSecret(filePath, secret);
     if (filePath && fs.existsSync(filePath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { connections?: Connection[]; keys?: InternalKey[] };
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { connections?: Connection[]; keys?: InternalKey[]; owners?: Record<string, Record<string, KeyUsage>> };
+        this.owners = parsed.owners && typeof parsed.owners === "object" ? parsed.owners : {};
         this.connections = (parsed.connections ?? []).filter((c) => c && c.id && c.owner && CONNECTION_KINDS.includes(c.kind));
         this.keys = (parsed.keys ?? []).filter((k) => k && k.id && k.owner && /^[0-9a-f]{64}$/.test(k.hash));
       } catch (err) {
@@ -322,7 +325,27 @@ export class GatewayStore {
     u.bytes += Math.max(0, bytes);
     const months = Object.keys(k.usage).sort();
     for (const old of months.slice(0, Math.max(0, months.length - 6))) delete k.usage[old];
+    const per = (this.owners[k.owner] ??= {});
+    const o = (per[month] ??= { chat: 0, mcp: 0, values: 0, bytes: 0 });
+    o[kind] += 1;
+    o.values += Math.max(0, values);
+    o.bytes += Math.max(0, bytes);
+    const om = Object.keys(per).sort();
+    for (const old of om.slice(0, Math.max(0, om.length - 6))) delete per[old];
     this.touchKey(k, false);
+  }
+
+  /** A person's usage this month (or another), across every key they had */
+  ownerUsage(owner: string, month = monthOf()): KeyUsage {
+    const u = this.owners[owner]?.[month];
+    return u ? { ...u } : { chat: 0, mcp: 0, values: 0, bytes: 0 };
+  }
+
+  /** Calls a person has left this month under a limit (Infinity when limit is 0 or unset) */
+  ownerLeft(owner: string, limit: number | undefined): number {
+    if (!limit) return Infinity;
+    const u = this.ownerUsage(owner);
+    return Math.max(0, limit - u.chat - u.mcp);
   }
 
   /** First-boot connection to bundled models (e.g. Ollama on the same host), shared with everyone */
@@ -346,7 +369,9 @@ export class GatewayStore {
     const gone = new Set(this.connections.filter((c) => c.owner === userId).map((c) => c.id));
     this.connections = this.connections.filter((c) => c.owner !== userId);
     this.keys = this.keys.filter((k) => k.owner !== userId && !gone.has(k.connectionId));
-    if (this.connections.length + this.keys.length !== before) this.persist();
+    const had = userId in this.owners;
+    delete this.owners[userId];
+    if (had || this.connections.length + this.keys.length !== before) this.persist();
   }
 
   /** Look up a presented key (constant-time compare on the hash) */
@@ -389,7 +414,7 @@ export class GatewayStore {
     if (!this.filePath) return;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, connections: this.connections, keys: this.keys }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, connections: this.connections, keys: this.keys, owners: this.owners }, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
   }
 }

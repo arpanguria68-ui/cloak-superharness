@@ -26,8 +26,8 @@ export interface OAuthDeps {
   currentUser: (req: Request) => { id: string; username: string; role: string } | undefined;
   /** clients + refresh tokens file (null = memory only) */
   filePath?: string;
-  /** text of the "sign in through the identity provider" button on the sign-in page (OIDC on) */
-  ssoLabel?: string;
+  /** sign-in buttons for identity providers (Google, GitHub, OIDC), shown first on the sign-in page */
+  ssoProviders?: Array<{ label: string; startPath: string }>;
   /** public origin override, e.g. https://cloak.example.com (default: from the request) */
   publicUrl?: string;
 }
@@ -189,13 +189,14 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
     }
     const user = deps.currentUser(req);
     if (!user) {
+      const sso = deps.ssoProviders ?? [];
+      const buttons = sso
+        .map((b) => `<div class="row"><a class="btn${sso.length === 1 ? " primary" : ""}" style="flex:1;text-align:center;text-decoration:none" href="${esc(b.startPath)}?return=${encodeURIComponent(req.originalUrl)}">${esc(b.label)}</a></div>`)
+        .join("");
       res.send(page("Sign in to Cloak", `<h1>Sign in to Cloak</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloak on your behalf.</p>
+${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloak password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
-<p class="err" id="e"></p><div class="row"><button class="primary" type="submit">Sign in</button></div></form>${
-        deps.ssoLabel
-          ? `<p style="text-align:center;margin:14px 0 6px">or</p><div class="row"><a class="btn" style="flex:1;text-align:center;text-decoration:none" href="/api/auth/oidc/start?return=${encodeURIComponent(req.originalUrl)}">${esc(deps.ssoLabel)}</a></div>`
-          : ""
-      }
+<p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
 <script>document.getElementById("f").addEventListener("submit",async(ev)=>{ev.preventDefault();const r=await fetch("/api/auth/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:document.getElementById("u").value,password:document.getElementById("p").value})});if(r.ok){location.reload()}else{const j=await r.json().catch(()=>({}));document.getElementById("e").textContent=j.error||"Sign-in failed."}});</script>`));
       return;
     }

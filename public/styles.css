@@ -459,3 +459,11 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
 .review-crop { display: block; max-width: 260px; max-height: 64px; border: 1px solid var(--border); border-radius: 4px; background: #fff; image-rendering: auto; }
 .review-fix { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .review-fix input { min-width: 140px; flex: 1 1 100%; font-size: 12px; }
+.auth-sso-buttons { display: grid; gap: 8px; }
+.auth-sso-buttons .btn { text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.usage-bar { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; margin-top: 12px; }
+.usage-bar-fill { height: 100%; background: var(--accent, #2f6feb); transition: width 0.3s ease; }
+.usage-bar-fill.warn { background: var(--warn-ink, #b7791f); }
+.usage-bar-fill.bad { background: var(--danger, #d1242f); }
+.row-off td { opacity: 0.55; }
+.text-bad { color: var(--danger, #d1242f); }

@@ -132,6 +132,14 @@
 
       <section class="view" data-view="gateway" data-title="Keys &amp; connections" data-sub="AI services your apps reach through Cloak, and the keys they use.">
         <div class="narrow">
+          <div class="card" id="myUsageCard" hidden>
+            <div class="card-head">
+              <h2>Your usage this month</h2>
+              <span id="myUsageReset" class="badge muted"></span>
+            </div>
+            <div class="eval-kpis" id="myUsageKpis" aria-live="polite"></div>
+            <div class="usage-bar" id="myUsageBarWrap" hidden><div class="usage-bar-fill" id="myUsageBar"></div></div>
+          </div>
           <div class="card" id="gatewayCard">
             <div class="card-head">
               <h2>Use Cloak from any app</h2>
@@ -860,7 +868,7 @@
       <button id="authSubmit" class="btn primary" type="submit">Sign in</button>
       <div id="authSsoWrap" class="auth-sso" hidden>
         <span class="auth-or">or</span>
-        <a id="authSso" class="btn" href="/api/auth/oidc/start">Sign in with SSO</a>
+        <div id="authSsoButtons" class="auth-sso-buttons"></div>
       </div>
     </form>
   </div>

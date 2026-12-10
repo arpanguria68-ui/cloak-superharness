@@ -1879,18 +1879,54 @@ async function loadUsers() {
     badge.textContent = data.persisted ? "Users: saved to disk" : "Users: memory only";
     badge.className = `badge ${data.persisted ? "ok" : "muted"}`;
   }
-  host.innerHTML = `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>User</th><th>Role</th><th>Created</th><th></th></tr></thead><tbody>${data.users
+  const PROVIDER = { google: "Google", github: "GitHub", oidc: "SSO" };
+  const usageCell = (u) => {
+    const calls = u.usage?.calls ?? 0;
+    if (!u.monthlyLimit) return `${calls.toLocaleString()}<div class="cell-sub">no limit</div>`;
+    const pct = Math.min(100, Math.round((calls / u.monthlyLimit) * 100));
+    return `${calls.toLocaleString()} / ${u.monthlyLimit.toLocaleString()}<div class="cell-sub${pct >= 100 ? " text-bad" : ""}">${pct}% used</div>`;
+  };
+  host.innerHTML = `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>User</th><th>Role</th><th class="num">Calls this month</th><th>Created</th><th></th></tr></thead><tbody>${data.users
     .map((u) => {
       const self = u.id === AUTH.user?.id;
-      return `<tr><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${u.sso ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through the identity provider")}">SSO</span>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+      const via = u.sso ? PROVIDER[u.sso.provider] || "SSO" : "";
+      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+        `<button class="btn small" data-limit="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-current="${u.monthlyLimit || 0}">Limit</button> ` +
         `<button class="btn small" data-resetvault="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset vault</button> ` +
-        (self ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> <button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
+        (self
+          ? ""
+          : `<button class="btn small" data-toggleoff="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-off="${u.disabled ? "1" : ""}">${u.disabled ? "Turn on" : "Turn off"}</button> ` +
+            (u.sso ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> `) +
+            `<button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
       }</td></tr>`;
     })
-    .join("")}</tbody></table></div>`;
+    .join("")}</tbody></table></div>${data.signup ? `<div class="cell-sub" style="margin-top:8px;">New sign-ups: ${escapeHtml(data.signup)}${data.defaultMonthlyLimit ? `, ${data.defaultMonthlyLimit.toLocaleString()} calls a month each` : ", no monthly limit"}.</div>` : ""}`;
 }
 
 document.getElementById("userList")?.addEventListener("click", async (e) => {
+  const limitBtn = e.target.closest("[data-limit]");
+  const offBtn = e.target.closest("[data-toggleoff]");
+  if (limitBtn || offBtn) {
+    const st = document.getElementById("userStatus");
+    try {
+      let r;
+      if (limitBtn) {
+        const v = window.prompt(`Monthly call limit for ${limitBtn.dataset.name} (chat + MCP, across all their keys). 0 = no limit.`, limitBtn.dataset.current || "0");
+        if (v === null) return;
+        r = await fetch(`/api/users/${encodeURIComponent(limitBtn.dataset.limit)}/limit`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ monthlyLimit: Number(v.trim()) }) });
+      } else {
+        const turnOff = !offBtn.dataset.off;
+        if (turnOff && !window.confirm(`Turn off ${offBtn.dataset.name}? They are signed out, can't sign in, and their keys stop working until you turn them on again.`)) return;
+        r = await fetch(`/api/users/${encodeURIComponent(offBtn.dataset.toggleoff)}/disabled`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ disabled: turnOff }) });
+      }
+      const j = await r.json().catch(() => ({}));
+      if (st) st.textContent = r.ok ? "Saved." : j.error || "Failed.";
+    } catch (err) {
+      if (st) st.textContent = err.message;
+    }
+    loadUsers();
+    return;
+  }
   const del = e.target.closest("[data-deluser]");
   const reset = e.target.closest("[data-reset]");
   const resetVault = e.target.closest("[data-resetvault]");
@@ -1979,7 +2015,32 @@ function gwStatus(text, kind) {
   el.className = `guard-status ${kind || ""}`;
 }
 
+async function loadMyUsage() {
+  const card = document.getElementById("myUsageCard");
+  if (!card) return;
+  const res = await fetch("/api/me/usage").catch(() => null);
+  if (!res?.ok) return void (card.hidden = true);
+  const u = await res.json();
+  card.hidden = false;
+  document.getElementById("myUsageReset").textContent = `Resets ${u.resets}`;
+  const tile = (l, v, sub) => `<div class="stat"><div class="stat-label">${escapeHtml(l)}</div><div class="stat-value">${escapeHtml(v)}</div><div class="stat-sub">${escapeHtml(sub)}</div></div>`;
+  document.getElementById("myUsageKpis").innerHTML = [
+    tile("Calls", u.calls.toLocaleString(), `${u.chat} chat · ${u.mcp} MCP`),
+    tile("Left", u.limit ? u.left.toLocaleString() : "No limit", u.limit ? `of ${u.limit.toLocaleString()} this month` : "for this account"),
+    tile("Values hidden", u.valuesHidden.toLocaleString(), "personal values swapped for stand-ins")
+  ].join("");
+  const wrap = document.getElementById("myUsageBarWrap");
+  wrap.hidden = !u.limit;
+  if (u.limit) {
+    const pct = Math.min(100, (u.calls / u.limit) * 100);
+    const bar = document.getElementById("myUsageBar");
+    bar.style.width = `${pct}%`;
+    bar.className = `usage-bar-fill${pct >= 100 ? " bad" : pct >= 80 ? " warn" : ""}`;
+  }
+}
+
 async function loadGateway() {
+  loadMyUsage();
   const res = await fetch("/api/gateway");
   if (!res.ok) return;
   const data = await res.json();
@@ -2144,10 +2205,17 @@ async function initAuth() {
   try {
     const res = await fetch("/api/auth/me");
     const data = await res.json();
-    if (data.sso) {
-      const a = document.getElementById("authSso");
-      a.textContent = data.sso.label;
-      a.href = `/api/auth/oidc/start?return=${encodeURIComponent(location.pathname + location.search)}`;
+    const providers = data.providers || (data.sso ? [{ id: "oidc", label: data.sso.label, start: "/api/auth/oidc/start" }] : []);
+    if (providers.length) {
+      // an invite link (?invite=...) is passed on to the provider sign-in, for invite-only sign-up
+      const invite = new URLSearchParams(location.search).get("invite");
+      document.getElementById("authSsoButtons").innerHTML = providers
+        .map((p) => {
+          const q = new URLSearchParams({ return: location.pathname + location.hash });
+          if (invite) q.set("invite", invite);
+          return `<a class="btn${providers.length === 1 ? " primary" : ""}" href="${escapeHtml(p.start)}?${q}">${escapeHtml(p.label)}</a>`;
+        })
+        .join("");
       document.getElementById("authSsoWrap").hidden = false;
     }
     if (data.needsSetup) return showAuth("setup");

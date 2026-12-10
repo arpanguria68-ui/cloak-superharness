@@ -40,6 +40,10 @@ export interface McpHttpDeps {
   version: string;
   /** public address for the sign-in hint (default CLOAK_PUBLIC_URL, else the request's Host) */
   publicUrl?: string;
+  /** a person's monthly allowance across their keys (see gateway.ts) */
+  ownerAllowance?: (owner: string) => { left: number; limit: number };
+  /** fair share: requests per person checked at once */
+  ownerGate?: import("./owner-gate.js").OwnerGate;
   /** bytes per owner workspace (default 500 MB) */
   workspaceQuota?: number;
   /** idle MCP sessions are closed after this many ms (default 30 min) */
@@ -84,6 +88,8 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
   /** Rate limit and monthly quota, checked for each tool call */
   const allowCall = (key: InternalKey) => {
     if (store.quotaLeft(key) <= 0) throw new HttpError(429, `Monthly quota of ${key.monthlyQuota} calls used for this key. It resets on the 1st; an admin can raise it.`);
+    const allowance = deps.ownerAllowance?.(key.owner);
+    if (allowance && allowance.left <= 0) throw new HttpError(429, `Your monthly allowance of ${allowance.limit} calls is used. It resets on the 1st; ask the service's owner for more.`);
     const now = Date.now();
     const recent = (windows.get(key.id) ?? []).filter((t) => t > now - 60_000);
     if (recent.length >= key.rateLimit) throw new HttpError(429, `Rate limit: ${key.rateLimit} calls per minute for this key.`);
@@ -115,7 +121,20 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     let key: InternalKey;
     try {
       key = keyFrom(req);
-      if (req.method === "POST" && isToolCall(req.body)) allowCall(key);
+      if (req.method === "POST" && isToolCall(req.body)) {
+        allowCall(key);
+        // fair share: a tool call runs the checks; wait for a turn among this person's calls
+        if (deps.ownerGate) {
+          let leave: () => void;
+          try {
+            leave = await deps.ownerGate.enter(key.owner);
+          } catch (e) {
+            throw new HttpError(429, (e as Error).message);
+          }
+          res.once("close", leave);
+          res.once("finish", leave);
+        }
+      }
     } catch (err) {
       return rpcError(res, err as HttpError, (req.body as { id?: unknown })?.id ?? null);
     }

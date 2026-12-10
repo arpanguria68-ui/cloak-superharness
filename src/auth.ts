@@ -22,7 +22,11 @@ export interface User {
   passwordHash: string;
   createdAt: string;
   /** set for an account made by OIDC sign-in: the provider's issuer and subject identify it */
-  oidc?: { iss: string; sub: string; email?: string; adminFromProvider?: boolean };
+  oidc?: { iss: string; sub: string; email?: string; adminFromProvider?: boolean; provider?: string };
+  /** calls a calendar month across all this person's keys (chat + MCP); 0 or unset = no limit */
+  monthlyLimit?: number;
+  /** turned off by an admin: no sign-in, keys refused */
+  disabled?: boolean;
 }
 
 export interface SessionUser {
@@ -91,8 +95,29 @@ export class UserStore {
     return this.users.length;
   }
 
-  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string } }> {
-    return this.users.map(({ passwordHash: _h, oidc, ...u }) => (oidc ? { ...u, sso: { email: oidc.email } } : u));
+  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string; provider?: string } }> {
+    return this.users.map(({ passwordHash: _h, oidc, ...u }) => (oidc ? { ...u, sso: { email: oidc.email, provider: oidc.provider } } : u));
+  }
+
+  /** an admin sets a person's monthly call limit (0 = none) */
+  setMonthlyLimit(id: string, limit: unknown): User {
+    const u = this.get(id);
+    if (!u) throw new Error("No such user.");
+    const n = Number(limit);
+    if (!Number.isInteger(n) || n < 0 || n > 100_000_000) throw new Error("The monthly limit must be a whole number (0 = no limit).");
+    u.monthlyLimit = n || undefined;
+    this.persist();
+    return u;
+  }
+
+  /** an admin turns a person's access off or on (not their own) */
+  setDisabled(id: string, disabled: boolean): User {
+    const u = this.get(id);
+    if (!u) throw new Error("No such user.");
+    if (disabled && u.role === "admin" && this.users.filter((x) => x.role === "admin" && !x.disabled).length <= 1) throw new Error("Keep at least one admin who can sign in.");
+    u.disabled = disabled || undefined;
+    this.persist();
+    return u;
   }
 
   get(id: string): User | undefined {
@@ -121,17 +146,19 @@ export class UserStore {
    * "user" and a free username. adminFromProvider grants admin; when the provider stops granting it,
    * an admin role that came from the provider is taken back (one an admin gave by hand stays).
    */
-  upsertOidc(input: { iss: string; sub: string; username: string; email?: string; admin: boolean }): User {
+  upsertOidc(input: { iss: string; sub: string; username: string; email?: string; admin: boolean; provider?: string; monthlyLimit?: number }): User {
     let user = this.findByOidc(input.iss, input.sub);
     if (!user) {
       if (this.users.length >= 500) throw new Error("At most 500 users.");
       let name = input.username;
       for (let i = 2; this.findByName(name); i++) name = `${input.username.slice(0, 28)}-${i}`;
-      user = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username: name, role: "user", passwordHash: "", createdAt: new Date().toISOString(), oidc: { iss: input.iss, sub: input.sub } };
+      user = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username: name, role: "user", passwordHash: "", createdAt: new Date().toISOString(), oidc: { iss: input.iss, sub: input.sub }, ...(input.monthlyLimit ? { monthlyLimit: input.monthlyLimit } : {}) };
       this.users.push(user);
     }
+    if (user.disabled) throw new Error("This account is turned off. Ask the service's owner.");
     const o = user.oidc!;
     o.email = input.email;
+    if (input.provider) o.provider = input.provider;
     if (input.admin) {
       if (user.role !== "admin") o.adminFromProvider = true;
       user.role = "admin";

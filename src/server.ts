@@ -12,7 +12,9 @@ import { CloakState, hmacKey } from "./cache.js";
 import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
 import { mountMcpHttp } from "./mcp-http.js";
 import { mountOAuth } from "./oauth.js";
-import { OIDC_COOKIE, OidcClient, clearedOidcCookie, decideAccess, oidcCookie, oidcFromEnv, usernameFrom, verifiedEmail, type OidcConfig } from "./oidc.js";
+import { INVITE_COOKIE, OIDC_COOKIE, clearedInviteCookie, clearedOidcCookie, inviteCookie, oidcCookie, oidcFromEnv, type OidcConfig } from "./oidc.js";
+import { decideSignIn, inviteMatches, inviteToken, signupPolicyFromEnv, ssoProvidersFromEnv, type SsoProvider } from "./sso.js";
+import { ownerGateFromEnv } from "./owner-gate.js";
 import { SchemaStore } from "./schema-store.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
@@ -106,6 +108,8 @@ export function createApp(opts?: {
   auth?: "required" | "off";
   /** sign-in through an OpenID Connect provider (tests pass one); null = off. Default: CLOAK_OIDC_* */
   oidc?: OidcConfig | null;
+  /** sign-in providers in place of the ones from the environment (tests) */
+  ssoProviders?: SsoProvider[];
   /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
   usersPath?: string | null;
   /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or CLOAK_GATEWAY_PATH */
@@ -301,7 +305,8 @@ export function createApp(opts?: {
   };
   const sessionUser = (req: Request): SessionUser | undefined => {
     const token = readCookie(req.headers.cookie, SESSION_COOKIE);
-    const user = userStore.get(sessions.userId(token) ?? "");
+    const found = userStore.get(sessions.userId(token) ?? "");
+    const user = found?.disabled ? undefined : found;
     return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}) } : undefined;
   };
   const startSession = (req: Request, res: Response, userId: string) => {
@@ -309,8 +314,20 @@ export function createApp(opts?: {
   };
   // Optional sign-in through an OpenID Connect provider (routes below, next to /api/auth/login)
   const oidcCfg = authOff || opts?.oidc === null ? undefined : (opts?.oidc ?? oidcFromEnv());
-  const oidc = oidcCfg ? new OidcClient(oidcCfg) : undefined;
-  if (oidc) console.log(`[cloak] OIDC sign-in through ${new URL(oidcCfg!.issuer).host}`);
+  // every sign-in provider (Google, GitHub, the generic OIDC one), each with its own button
+  const ssoProviders: SsoProvider[] = authOff ? [] : (opts?.ssoProviders ?? ssoProvidersFromEnv(process.env, oidcCfg));
+  const signup = signupPolicyFromEnv(process.env);
+  if (ssoProviders.length) console.log(`[cloak] Sign-in through ${ssoProviders.map((p) => p.id).join(", ")} (new accounts: ${signup.mode}${signup.monthlyLimit ? `, ${signup.monthlyLimit} calls a month each` : ""})`);
+  // a person's monthly allowance across all their keys, and their fair share of the checks
+  const ownerAllowance = (owner: string) => {
+    const limit = userStore.get(owner)?.monthlyLimit ?? 0;
+    return { left: gatewayStore.ownerLeft(owner, limit), limit };
+  };
+  const ownerGate = ownerGateFromEnv(process.env);
+  const ownerActive = (userId: string) => {
+    const u = userStore.get(userId);
+    return !!u && !u.disabled;
+  };
 
   const resolveRequestTables = async (body: {
     datasetId?: string;
@@ -380,18 +397,20 @@ export function createApp(opts?: {
     baseSalt: () => state.vault.salt,
     rulesFor,
     classify,
-    ownerExists: (userId) => authOff || !!userStore.get(userId),
+    ownerExists: (userId) => authOff || ownerActive(userId),
     vaultFor: ownerVault,
     textModel,
     ocr: ocrClient,
-    onCall: onGatewayCall
+    onCall: onGatewayCall,
+    ownerAllowance: authOff ? undefined : ownerAllowance,
+    ownerGate
   });
 
   // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
-    ssoLabel: oidcCfg?.label,
+    ssoProviders: ssoProviders.map((p) => ({ label: p.label, startPath: p.id === "oidc" ? "/api/auth/oidc/start" : `/api/auth/sso/${p.id}/start` })),
     publicUrl: publicUrl(),
     filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
   });
@@ -404,7 +423,9 @@ export function createApp(opts?: {
           store: gatewayStore,
           vaultFor: ownerVault,
           rulesFor,
-          ownerExists: (userId) => authOff || !!userStore.get(userId),
+          ownerExists: (userId) => authOff || ownerActive(userId),
+          ownerAllowance: authOff ? undefined : ownerAllowance,
+          ownerGate,
           workspaceDir: (owner) => path.join(workspaceRoot, safeOwner(owner)),
           schemaStoreFor,
           classifier: columnClassifier,
@@ -421,45 +442,71 @@ export function createApp(opts?: {
 
   app.get("/api/auth/me", (req, res) => {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
-    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null, sso: oidc ? { label: oidcCfg!.label } : null });
+    const providers = ssoProviders.map((p) => ({ id: p.id, label: p.label, start: p.id === "oidc" ? "/api/auth/oidc/start" : `/api/auth/sso/${p.id}/start` }));
+    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null, sso: providers[0] ? { label: providers[0].label } : null, providers, signup: signup.mode });
   });
 
-  if (oidc) {
+  if (ssoProviders.length) {
     const ssoPage = (status: number, res: Response, title: string, body: string, refreshTo?: string) => {
       const e = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
       res.status(status).type("html").setHeader("Cache-Control", "no-store");
       res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloak"}</a></p></div></body></html>`);
     };
-    app.get("/api/auth/oidc/start", async (req, res) => {
+    const origin = (req: Request) => publicUrl() ?? `${req.protocol}://${req.headers.host}`;
+    const start = (p: SsoProvider) => async (req: Request, res: Response) => {
       try {
-        const redirectUri = oidcCfg!.redirectUri ?? `${publicUrl() ?? `${req.protocol}://${req.headers.host}`}/api/auth/oidc/callback`;
-        const { url, browser } = await oidc.start(redirectUri, String(req.query.return ?? "/"));
-        res.setHeader("Set-Cookie", oidcCookie(browser, req.secure));
+        const redirectUri = p.redirectUri ?? `${origin(req)}${p.callbackPath}`;
+        const { url, browser } = await p.start(redirectUri, String(req.query.return ?? "/"));
+        const cookies = [oidcCookie(browser, req.secure)];
+        // an invite link (?invite=...) lets a new account in when sign-up is invite-only
+        if (typeof req.query.invite === "string" && signup.inviteCode && req.query.invite === signup.inviteCode) cookies.push(inviteCookie(inviteToken(signup.inviteCode), req.secure));
+        res.setHeader("Set-Cookie", cookies);
         res.setHeader("Cache-Control", "no-store");
         res.redirect(302, url);
       } catch (err) {
-        console.warn(`[cloak] OIDC start failed: ${(err as Error).message}`);
-        ssoPage(502, res, "Sign-in is unavailable", "Cloak could not reach the identity provider. Try again, or sign in with a Cloak password.");
+        console.warn(`[cloak] ${p.id} sign-in start failed: ${(err as Error).message}`);
+        ssoPage(502, res, "Sign-in is unavailable", "Cloak could not reach the sign-in provider. Try again, or sign in with a Cloak password.");
       }
-    });
-    app.get("/api/auth/oidc/callback", async (req, res) => {
+    };
+    const finish = (p: SsoProvider) => async (req: Request, res: Response) => {
+      const clear = [clearedOidcCookie(), clearedInviteCookie()];
       try {
-        const { claims, returnTo } = await oidc.finish(req.query as Record<string, unknown>, readCookie(req.headers.cookie, OIDC_COOKIE));
-        const access = decideAccess(claims, oidcCfg!);
-        if (!access.allowed) {
-          res.setHeader("Set-Cookie", clearedOidcCookie());
-          return ssoPage(403, res, "Not allowed", access.reason);
+        const { identity, returnTo, access } = await p.finish(req.query as Record<string, unknown>, readCookie(req.headers.cookie, OIDC_COOKIE));
+        if (access && !access.allowed) {
+          res.setHeader("Set-Cookie", clear);
+          return ssoPage(403, res, "Not allowed", access.reason ?? "This account may not sign in.");
         }
-        const user = userStore.upsertOidc({ iss: oidcCfg!.issuer, sub: String(claims.sub), username: usernameFrom(claims), email: verifiedEmail(claims), admin: access.admin });
-        res.setHeader("Set-Cookie", [sessionCookie(sessions.create(user.id), req.secure), clearedOidcCookie()]);
+        const existing = !!userStore.findByOidc(identity.iss, identity.sub);
+        const decision = decideSignIn(identity, signup, { existing, invited: inviteMatches(readCookie(req.headers.cookie, INVITE_COOKIE), signup) });
+        if (!decision.allowed) {
+          res.setHeader("Set-Cookie", clear);
+          return ssoPage(403, res, "Not allowed", decision.reason);
+        }
+        const user = userStore.upsertOidc({
+          iss: identity.iss,
+          sub: identity.sub,
+          username: identity.username,
+          email: identity.email,
+          admin: decision.admin || !!access?.admin,
+          provider: p.id,
+          // the demo allowance is for people, not for the service's own admins
+          monthlyLimit: decision.admin || access?.admin ? undefined : signup.monthlyLimit || undefined
+        });
+        res.setHeader("Set-Cookie", [sessionCookie(sessions.create(user.id), req.secure), ...clear]);
         // A page, not a 302: the session cookie is SameSite=Strict, so the browser sends it only on a
         // navigation started from this site, not on the tail of the provider's cross-site redirect
         ssoPage(200, res, "Signed in", `Signed in as ${user.username}.`, returnTo);
       } catch (err) {
-        res.setHeader("Set-Cookie", clearedOidcCookie());
+        res.setHeader("Set-Cookie", clear);
         ssoPage(400, res, "Sign-in failed", (err as Error).message);
       }
-    });
+    };
+    for (const p of ssoProviders) {
+      // the generic OIDC provider keeps its original paths (already registered at the provider)
+      const base = p.id === "oidc" ? "/api/auth/oidc" : `/api/auth/sso/${p.id}`;
+      app.get(`${base}/start`, start(p));
+      app.get(p.callbackPath, finish(p));
+    }
   }
 
   // First run only: the first account is the admin
@@ -487,7 +534,12 @@ export function createApp(opts?: {
       res.status(429).json({ error: `Too many failed attempts. Try again in ${wait} s.` });
       return;
     }
-    const user = username && password ? userStore.authenticate(username, password) : undefined;
+    const found = username && password ? userStore.authenticate(username, password) : undefined;
+    if (found?.disabled) {
+      res.status(403).json({ error: "This account is turned off. Ask the service's owner." });
+      return;
+    }
+    const user = found;
     if (!user) {
       throttle.fail(username);
       res.status(401).json({ error: "Wrong username or password." });
@@ -533,7 +585,58 @@ export function createApp(opts?: {
   });
 
   app.get("/api/users", requireAdmin, (_req, res) => {
-    res.json({ users: userStore.list(), persisted: userStore.persisted });
+    // with this month's usage across each person's keys (calls, values hidden)
+    const users = userStore.list().map((u) => {
+      const use = gatewayStore.ownerUsage(u.id);
+      return { ...u, usage: { calls: use.chat + use.mcp, chat: use.chat, mcp: use.mcp, values: use.values } };
+    });
+    res.json({ users, persisted: userStore.persisted, signup: signup.mode, defaultMonthlyLimit: signup.monthlyLimit });
+  });
+  // a person's monthly call limit across their keys (0 = none), and turning their access off or on
+  app.put("/api/users/:id/limit", requireAdmin, (req, res) => {
+    try {
+      const u = userStore.setMonthlyLimit(String(req.params.id), req.body?.monthlyLimit);
+      res.json({ ok: true, monthlyLimit: u.monthlyLimit ?? 0 });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+  app.put("/api/users/:id/disabled", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    if (id === userOf(res)?.id) {
+      res.status(400).json({ error: "You can't turn off your own account." });
+      return;
+    }
+    try {
+      const u = userStore.setDisabled(id, req.body?.disabled === true);
+      if (u.disabled) sessions.revokeUser(u.id);
+      res.json({ ok: true, disabled: !!u.disabled });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+  // anyone signed in: their own usage this month, their allowance and their keys' usage
+  app.get("/api/me/usage", (_req, res) => {
+    const me = userOf(res);
+    if (!me) {
+      res.status(401).json({ error: "Sign in first." });
+      return;
+    }
+    const use = gatewayStore.ownerUsage(me.id);
+    const limit = authOff ? 0 : (userStore.get(me.id)?.monthlyLimit ?? 0);
+    const now = new Date();
+    const resets = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+    res.json({
+      month: now.toISOString().slice(0, 7),
+      calls: use.chat + use.mcp,
+      chat: use.chat,
+      mcp: use.mcp,
+      valuesHidden: use.values,
+      limit,
+      left: limit ? Math.max(0, limit - use.chat - use.mcp) : null,
+      resets,
+      inProgress: ownerGate ? ownerGate.load(me.id) : null
+    });
   });
 
   app.post("/api/users", requireAdmin, (req, res) => {

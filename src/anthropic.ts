@@ -36,6 +36,8 @@ export interface MessagesError extends Error {
 
 export interface AnthropicCtx {
   authenticate: (req: Request) => { key: InternalKey; conn: Connection };
+  /** fair share of the checks per person (owner-gate.ts) */
+  ownerGate?: import("./owner-gate.js").OwnerGate;
   report: (key: InternalKey, req: Request, info: { keyId: string; owner: string; replaced: number; blocked?: string; ms: number; stream: boolean }) => void;
   upstream: (conn: Connection) => { base: string; headers: Record<string, string> };
   vaultFor: (owner: string) => CloakState;
@@ -301,6 +303,21 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
 
   /** Guard, cloak, and say how many values were replaced */
   const prepare = async (req: Request, key: InternalKey, state: CloakState) => {
+    let leave: () => void = () => {};
+    if (ctx.ownerGate) {
+      try {
+        leave = await ctx.ownerGate.enter(key.owner);
+      } catch (e) {
+        throw makeError(429, (e as Error).message, "rate_limit_error");
+      }
+    }
+    try {
+      return await prepareInner(req, key, state);
+    } finally {
+      leave();
+    }
+  };
+  const prepareInner = async (req: Request, key: InternalKey, state: CloakState) => {
     const body = req.body as Record<string, unknown>;
     if (!Array.isArray(body.messages) || body.messages.length === 0) throw makeError(400, "messages: must be a non-empty list.");
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id

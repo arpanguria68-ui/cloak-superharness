@@ -168,10 +168,10 @@ export function verifyJwtSignature(jwt: string, jwks: { keys?: Array<Record<stri
 }
 
 /** Checks the ID token's claims: issuer, audience, authorized party, expiry and the nonce we sent */
-export function checkIdTokenClaims(p: Claims, opts: { issuer: string; clientId: string; nonce: string; now?: number }): void {
+export function checkIdTokenClaims(p: Claims, opts: { issuer: string; clientId: string; nonce: string; now?: number; acceptIssuers?: string[] }): void {
   const now = Math.floor((opts.now ?? Date.now()) / 1000);
   const skew = 120;
-  if (p.iss !== opts.issuer) throw new Error("ID token issuer does not match.");
+  if (p.iss !== opts.issuer && !(opts.acceptIssuers ?? []).includes(String(p.iss))) throw new Error("ID token issuer does not match.");
   const aud = Array.isArray(p.aud) ? p.aud : [p.aud];
   if (!aud.includes(opts.clientId)) throw new Error("ID token is not for this client.");
   if (aud.length > 1 && p.azp !== undefined && p.azp !== opts.clientId) throw new Error("ID token authorized party does not match.");
@@ -203,7 +203,11 @@ export class OidcClient {
   private jwks?: { doc: { keys?: Array<Record<string, unknown>> }; at: number };
   private pending = new Map<string, Pending>();
 
-  constructor(readonly cfg: OidcConfig) {}
+  /** acceptIssuers: other spellings of the issuer the provider puts in ID tokens (Google: without https://) */
+  constructor(
+    readonly cfg: OidcConfig,
+    private readonly opts: { acceptIssuers?: string[] } = {}
+  ) {}
 
   private async getJson(url: string, init?: RequestInit): Promise<Record<string, unknown>> {
     const res = await fetch(url, { ...init, signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 10_000) });
@@ -276,7 +280,7 @@ export class OidcClient {
       if (!/No matching signing key/.test((err as Error).message)) throw err;
       verified = verifyJwtSignature(idToken, await this.keys(true)); // the provider rotated its keys
     }
-    checkIdTokenClaims(verified.payload, { issuer: this.cfg.issuer, clientId: this.cfg.clientId, nonce: p.nonce });
+    checkIdTokenClaims(verified.payload, { issuer: this.cfg.issuer, clientId: this.cfg.clientId, nonce: p.nonce, acceptIssuers: this.opts.acceptIssuers });
     let claims: Claims = verified.payload;
     // Groups and verified email often come only from userinfo; the ID token's subject stays authoritative
     if (m.userinfo_endpoint && typeof tok.access_token === "string") {
@@ -298,11 +302,21 @@ export class OidcClient {
 
 export const OIDC_COOKIE = "cloak_oidc";
 
-/** Ties the sign-in to this browser. Lax (not Strict): it must come back on the provider's redirect */
+/** Ties the sign-in to this browser. Lax (not Strict): it must come back on the provider's redirect.
+ *  Path /api/auth: every provider's callback (/api/auth/oidc/..., /api/auth/sso/<id>/...) sees it */
 export function oidcCookie(value: string, secure: boolean): string {
-  return `${OIDC_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth/oidc; Max-Age=600${secure ? "; Secure" : ""}`;
+  return `${OIDC_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=600${secure ? "; Secure" : ""}`;
 }
 
 export function clearedOidcCookie(): string {
-  return `${OIDC_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth/oidc; Max-Age=0`;
+  return `${OIDC_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=0`;
+}
+
+export const INVITE_COOKIE = "cloak_invite";
+/** The invite a sign-in link carried, kept while the person is at the provider (a hash, not the code) */
+export function inviteCookie(value: string, secure: boolean): string {
+  return `${INVITE_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=900${secure ? "; Secure" : ""}`;
+}
+export function clearedInviteCookie(): string {
+  return `${INVITE_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=0`;
 }

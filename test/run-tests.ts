@@ -4429,3 +4429,145 @@ test("78. Content routing: texts sorted by kind, models read code's comments and
   assert.deepEqual([irow.amount, irow.cached, irow.imagesMedianMs], [2, 1, 150]);
   assert.equal(rows.find((r) => r.kind === "file:csv")!.amount, 1);
 });
+
+test("79. Google / GitHub sign-in for a metered demo: several providers, sign-up policy, invite links, a monthly allowance per person, turned-off accounts, fair share", async () => {
+  const { decideSignIn, githubProvider, signupPolicyFromEnv, inviteToken, inviteMatches } = await import("../src/sso.js");
+  const { OwnerGate } = await import("../src/owner-gate.js");
+  const { GatewayStore } = await import("../src/gateway-store.js");
+
+  // who may sign in
+  const open = signupPolicyFromEnv({});
+  const gh = { iss: "https://github.com", sub: "1", username: "ana", provider: "github" };
+  assert.deepEqual(decideSignIn({ ...gh, email: "ana@x.com" }, open, { existing: false, invited: false }), { allowed: true, admin: false });
+  const closed = signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "closed" });
+  assert.equal(decideSignIn(gh, closed, { existing: false, invited: false }).allowed, false);
+  assert.equal(decideSignIn(gh, closed, { existing: true, invited: false }).allowed, true, "existing accounts still sign in");
+  assert.throws(() => signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "invite" }), /INVITE_CODE/);
+  const inv = signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "invite", CLOAK_SSO_INVITE_CODE: "demo-2026-abc" });
+  assert.equal(decideSignIn(gh, inv, { existing: false, invited: false }).allowed, false);
+  assert.equal(decideSignIn(gh, inv, { existing: false, invited: true }).allowed, true);
+  assert.equal(inviteMatches(inviteToken("demo-2026-abc"), inv), true);
+  assert.equal(inviteMatches(inviteToken("wrong-code-123"), inv), false);
+  const listed = signupPolicyFromEnv({ CLOAK_SSO_ALLOWED_DOMAINS: "acme.com", CLOAK_SSO_ADMIN_EMAILS: "boss@acme.com" });
+  assert.equal(decideSignIn({ ...gh, email: "ana@x.com" }, listed, { existing: true, invited: false }).allowed, false, "allow-lists apply to everyone");
+  assert.equal(decideSignIn(gh, listed, { existing: false, invited: false }).allowed, false, "no verified email: not on the list");
+  assert.deepEqual(decideSignIn({ ...gh, email: "boss@acme.com" }, listed, { existing: false, invited: false }), { allowed: true, admin: true });
+
+  // GitHub: state, PKCE, browser binding; verified primary email, never a noreply address
+  assert.equal(githubProvider({}), undefined);
+  assert.throws(() => githubProvider({ CLOAK_GITHUB_CLIENT_ID: "id" }), /CLIENT_SECRET/);
+  const calls: string[] = [];
+  const fake = (async (url: string, init?: RequestInit) => {
+    calls.push(url);
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+    if (url.endsWith("/login/oauth/access_token")) {
+      const body = new URLSearchParams(String(init?.body));
+      assert.equal(body.get("client_secret"), "test-secret");
+      assert.ok(body.get("code_verifier"));
+      return json({ access_token: "gho_test" });
+    }
+    if (url.endsWith("/user")) return json({ id: 42, login: "ana-dev" });
+    if (url.endsWith("/user/emails")) return json([{ email: "42+ana@users.noreply.github.com", primary: true, verified: true }, { email: "Ana@Example.com", primary: false, verified: true }, { email: "x@y.com", primary: false, verified: false }]);
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const ghp = githubProvider({ CLOAK_GITHUB_CLIENT_ID: "test-id", CLOAK_GITHUB_CLIENT_SECRET: "test-secret" }, fake)!;
+  const st = await ghp.start("https://cloak.test/api/auth/sso/github/callback", "/oauth/authorize?x=1");
+  const u = new URL(st.url);
+  assert.equal(u.origin + u.pathname, "https://github.com/login/oauth/authorize");
+  assert.equal(u.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(u.searchParams.get("scope")!.includes("user:email"));
+  await assert.rejects(ghp.finish({ state: u.searchParams.get("state"), code: "c" }, "another-browser"), /another browser/);
+  const st2 = await ghp.start("https://cloak.test/cb", "/");
+  const state2 = new URL(st2.url).searchParams.get("state");
+  const done = await ghp.finish({ state: state2, code: "c" }, st2.browser);
+  assert.deepEqual(done.identity, { iss: "https://github.com", sub: "42", username: "ana-dev", email: "ana@example.com", provider: "github" });
+  await assert.rejects(ghp.finish({ state: state2, code: "c" }, st2.browser), /expired or was already used/);
+
+  // a person's allowance outlives their keys
+  const store = new GatewayStore(undefined, "test-secret-0123456789");
+  const conn = store.addConnection({ id: "u1", role: "user" }, { name: "x", kind: "openai", baseUrl: "https://api.example.com/v1", defaultModel: "m", apiKey: "sk-test" });
+  const k1 = store.createKey({ id: "u1", role: "user" }, { name: "a", connectionId: conn.id }).key;
+  const ik1 = store.verifyKeyById(k1.id)!;
+  store.meter(ik1, "mcp");
+  store.meter(ik1, "chat", 3);
+  store.revokeKey({ id: "u1", role: "user" }, k1.id);
+  const ik2 = store.verifyKeyById(store.createKey({ id: "u1", role: "user" }, { name: "b", connectionId: conn.id }).key.id)!;
+  store.meter(ik2, "mcp");
+  assert.deepEqual([store.ownerUsage("u1").chat + store.ownerUsage("u1").mcp, store.ownerUsage("u1").values], [3, 3]);
+  assert.equal(store.ownerLeft("u1", 3), 0);
+  assert.equal(store.ownerLeft("u1", 0), Infinity);
+
+  // fair share: two at a time per person, others wait their turn, another person is not held up
+  const gate = new OwnerGate(2, 1, 200);
+  const r1 = await gate.enter("p");
+  const r2 = await gate.enter("p");
+  let third = false;
+  const w = gate.enter("p").then((rel) => ((third = true), rel));
+  await assert.rejects(gate.enter("p"), /waiting/);
+  const other = await gate.enter("q");
+  assert.equal(third, false);
+  r1();
+  r1(); // twice is harmless
+  const r3 = await w;
+  assert.equal(third, true);
+  await assert.rejects(gate.enter("p"), /waited|waiting/);
+  r2();
+  r3();
+  other();
+  assert.deepEqual(gate.load("p"), { running: 0, waiting: 0 });
+
+  // through the app: a fake provider, open sign-up with an allowance, then turned off
+  process.env.CLOAK_SSO_MONTHLY_LIMIT = "2";
+  process.env.CLOAK_SSO_ADMIN_EMAILS = "owner@demo.test";
+  let who = { iss: "https://idp.test", sub: "s-1", username: "meera", email: "meera@demo.test", provider: "fake" };
+  const fakeP = {
+    id: "fake",
+    label: "Sign in with Fake",
+    callbackPath: "/api/auth/sso/fake/callback",
+    start: async (_r: string, returnTo: string) => ({ url: `https://idp.test/auth?ret=${encodeURIComponent(returnTo)}`, browser: "b-123" }),
+    finish: async (_q: Record<string, unknown>, browser: string | undefined) => {
+      if (browser !== "b-123") throw new Error("This sign-in was started in another browser.");
+      return { identity: who, returnTo: "/" };
+    }
+  };
+  let server: http.Server | undefined;
+  try {
+    const { app } = createApp({ salt: "sso-79", usersPath: null, gatewayPath: null, guardrailsPath: null, mcpHttp: false, oidc: null, ssoProviders: [fakeP] });
+    server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const cookieOf = (res: Response, name: string) => (res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? "").split(";")[0];
+    const signIn = async () => {
+      const s = await fetch(`${base}/api/auth/sso/fake/start?return=/`, { redirect: "manual" });
+      assert.equal(s.status, 302);
+      assert.match(s.headers.getSetCookie().join(), /Path=\/api\/auth;/);
+      const d = await fetch(`${base}/api/auth/sso/fake/callback?code=x`, { headers: { cookie: cookieOf(s, "cloak_oidc") } });
+      return { status: d.status, session: cookieOf(d, "cloak_sid"), text: await d.text() };
+    };
+    const me0 = await (await fetch(`${base}/api/auth/me`)).json();
+    assert.deepEqual(me0.providers, [{ id: "fake", label: "Sign in with Fake", start: "/api/auth/sso/fake/start" }]);
+    const m = await signIn();
+    assert.equal(m.status, 200);
+    const usage = await (await fetch(`${base}/api/me/usage`, { headers: { cookie: m.session } })).json();
+    assert.deepEqual([usage.calls, usage.limit, usage.left], [0, 2, 2]);
+    who = { iss: "https://idp.test", sub: "s-boss", username: "owner", email: "owner@demo.test", provider: "fake" };
+    const boss = await signIn();
+    const list = (await (await fetch(`${base}/api/users`, { headers: { cookie: boss.session } })).json()).users as Array<Record<string, any>>;
+    const meera = list.find((x) => x.username === "meera")!;
+    assert.deepEqual([meera.monthlyLimit, meera.sso.provider, meera.usage.calls], [2, "fake", 0]);
+    const put = (u: string, b: unknown) => fetch(base + u, { method: "PUT", headers: { "content-type": "application/json", cookie: boss.session }, body: JSON.stringify(b) });
+    assert.equal((await put(`/api/users/${meera.id}/limit`, { monthlyLimit: 50 })).status, 200);
+    assert.equal((await put(`/api/users/${meera.id}/limit`, { monthlyLimit: -1 })).status, 400);
+    assert.equal((await put(`/api/users/${meera.id}/disabled`, { disabled: true })).status, 200);
+    assert.equal((await fetch(`${base}/api/me/usage`, { headers: { cookie: m.session } })).status, 401, "turned off: signed out");
+    who = { iss: "https://idp.test", sub: "s-1", username: "meera", email: "meera@demo.test", provider: "fake" };
+    const again = await signIn();
+    assert.equal(again.status, 400);
+    assert.match(again.text, /turned off/);
+    assert.equal((await put(`/api/users/${meera.id}/disabled`, { disabled: false })).status, 200);
+    assert.equal((await signIn()).status, 200);
+  } finally {
+    server?.close();
+    delete process.env.CLOAK_SSO_MONTHLY_LIMIT;
+    delete process.env.CLOAK_SSO_ADMIN_EMAILS;
+  }
+});

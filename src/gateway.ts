@@ -19,6 +19,7 @@ import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
+import type { OwnerGate } from "./owner-gate.js";
 
 /**
  * OpenAI-compatible gateway. Apps point their base URL at /v1 (or /openai/v1) and use an internal
@@ -49,6 +50,10 @@ export interface GatewayDeps {
   showSent?: boolean;
   /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
   onCall?: (call: GatewayCall) => void;
+  /** a person's monthly allowance across their keys: calls left (Infinity = no limit) and the limit */
+  ownerAllowance?: (owner: string) => { left: number; limit: number };
+  /** at most this many requests per person being checked at once; more wait (fair share of the models) */
+  ownerGate?: OwnerGate;
   /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
    *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
   systemNote?: string | null;
@@ -324,6 +329,10 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     if (store.quotaLeft(key) <= 0) {
       throw new GatewayError(429, `Monthly quota of ${key.monthlyQuota} calls used for this key. It resets on the 1st; an admin can raise it.`, "insufficient_quota", "insufficient_quota");
     }
+    const allowance = deps.ownerAllowance?.(key.owner);
+    if (allowance && allowance.left <= 0) {
+      throw new GatewayError(429, `Your monthly allowance of ${allowance.limit} calls is used. It resets on the 1st; ask the service's owner for more.`, "insufficient_quota", "insufficient_quota");
+    }
     const now = Date.now();
     const recent = (windows.get(key.id) ?? []).filter((t) => t > now - 60_000);
     if (recent.length >= key.rateLimit) throw new GatewayError(429, `Rate limit: ${key.rateLimit} requests per minute for this key.`, "rate_limit_error");
@@ -412,6 +421,16 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const messages = body.messages as ChatMessage[];
       if (!Array.isArray(messages) || messages.length === 0) throw new GatewayError(400, "messages must be a non-empty array.");
       if (messages.length > MAX_MESSAGES) throw new GatewayError(400, `At most ${MAX_MESSAGES} messages.`);
+      // fair share: wait for a turn among this person's requests being checked (released on forward or on error)
+      let leave: () => void = () => {};
+      if (deps.ownerGate) {
+        try {
+          leave = await deps.ownerGate.enter(key.owner);
+        } catch (e) {
+          throw new GatewayError(429, (e as Error).message, "rate_limit_error");
+        }
+        res.once("close", leave);
+      }
       const state = vaultFor(key.owner);
       const rules = deps.rulesFor(key.owner);
 
@@ -494,6 +513,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows, f.table.rows.length));
       }
 
+      leave();
       // 4. Forward with the real key
       const { base, headers } = upstream(conn);
       const requested = typeof body.model === "string" ? body.model.trim() : "";
@@ -720,6 +740,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     classify: deps.classify,
     textModel: deps.textModel,
     ocr: deps.ocr,
+    ownerGate: deps.ownerGate,
     systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder
