@@ -5,6 +5,7 @@
 #   ollama           small open models on CPU: chat model for testing, guard + column classifier, embeddings,
 #                    decision model for typed prompts
 #   ollama-pull      one-shot: downloads the models listed in OLLAMA_MODELS, then exits
+#   llamacpp         optional (COMPOSE_PROFILES=llamacpp): serves the decision model from a GGUF in ./models
 #
 # Only Caddy is reachable from outside. Start with ./setup.sh (creates .env), or: docker compose up -d --build
 name: cloak
@@ -76,7 +77,8 @@ services:
       - CLOAK_TEXT_MODEL=${TEXT_MODEL:-}
       # Decision model for personal data in typed prompts (SemIf-style one-letter answers; off unless DECISION_MODEL is set).
       # Blank tuning values use the built-in defaults (threshold 0.5, budget 15000 ms, 4 at once, 160 characters).
-      - CLOAK_DECISION_URL=${DECISION_MODEL:+http://ollama:11434/v1}
+      # DECISION_URL=http://llamacpp:8080/v1 sends the questions to the llamacpp service instead of Ollama
+      - CLOAK_DECISION_URL=${DECISION_URL:-${DECISION_MODEL:+http://ollama:11434/v1}}
       - CLOAK_DECISION_MODEL=${DECISION_MODEL:-}
       - CLOAK_DECISION_THRESHOLD=${DECISION_THRESHOLD:-}
       - CLOAK_DECISION_BUDGET_MS=${DECISION_BUDGET_MS:-}
@@ -132,17 +134,60 @@ services:
       - OLLAMA_HOST=http://ollama:11434
       - OLLAMA_MODELS_TO_PULL=${CHAT_MODEL:-llama3.2:3b} ${GUARD_MODEL:-qwen2.5:1.5b} ${EMBED_MODEL:-nomic-embed-text} ${DECISION_MODEL:-} ${EXTRA_MODELS:-}
       - DECISION_MODEL=${DECISION_MODEL:-}
+      - DECISION_URL=${DECISION_URL:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         for i in $$(seq 1 30); do ollama list >/dev/null 2>&1 && break; sleep 2; done
         # a model already in the volume is kept as is, so a local one (ollama create, e.g. a fine-tune) works too
-        for m in $$OLLAMA_MODELS_TO_PULL; do if ollama show "$$m" >/dev/null 2>&1; then echo "have $$m"; else echo "pulling $$m"; ollama pull "$$m" || exit 1; fi; done
+        for m in $$OLLAMA_MODELS_TO_PULL; do
+          # served by another server (DECISION_URL, e.g. llamacpp): not Ollama's to pull or load
+          if [ -n "$$DECISION_URL" ] && [ "$$m" = "$$DECISION_MODEL" ]; then echo "skip $$m (served at $$DECISION_URL)"; continue; fi
+          if ollama show "$$m" >/dev/null 2>&1; then echo "have $$m"; else echo "pulling $$m"; ollama pull "$$m" || exit 1; fi
+        done
         # load the decision model now so the first prompt doesn't wait for it (an empty prompt only loads it)
-        if [ -n "$$DECISION_MODEL" ]; then echo "loading $$DECISION_MODEL"; ollama run "$$DECISION_MODEL" "" </dev/null >/dev/null 2>&1 || true; fi
+        if [ -n "$$DECISION_MODEL" ] && [ -z "$$DECISION_URL" ]; then echo "loading $$DECISION_MODEL"; ollama run "$$DECISION_MODEL" "" </dev/null >/dev/null 2>&1 || true; fi
         echo "models ready"; ollama list
     depends_on:
       - ollama
+
+  # Optional, for the decision model only: llama.cpp's server reading a GGUF file from ./models.
+  # --swa-full keeps the start that every question shares (system line and options) cached; without it
+  # Gemma's sliding-window layers make llama.cpp (and Ollama) re-read the whole prompt each time.
+  # Measured on 4 ARM cores with the same Q4_0 file: 0.67 s a word against 1.77 s in Ollama, and 20
+  # three-sentence messages in 22 s against 77 s at DECISION_CONCURRENCY=1 (one question at a time is
+  # fastest: parallel questions share the 4 cores). Turn on in .env with COMPOSE_PROFILES=llamacpp,
+  # DECISION_GGUF=<file in ./models> and DECISION_URL=http://llamacpp:8080/v1.
+  llamacpp:
+    logging: *logging
+    image: ${LLAMACPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    profiles: ["llamacpp"]
+    restart: unless-stopped
+    expose:
+      - "8080"
+    volumes:
+      - ./models:/models:ro
+    command:
+      - -m
+      - /models/${DECISION_GGUF:-decision.gguf}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -t
+      - "${LLAMACPP_THREADS:-4}"
+      # context shared by the parallel slots; one question is about 250 tokens
+      - -c
+      - "${LLAMACPP_CTX:-8192}"
+      # slots, each keeping its last prompt: the yes/no and the kind questions keep one each
+      - -np
+      - "${LLAMACPP_PARALLEL:-4}"
+      - --swa-full
+      - --jinja
+    deploy:
+      resources:
+        limits:
+          memory: ${LLAMACPP_MEMORY:-4g}
 
 volumes:
   caddy_data:

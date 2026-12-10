@@ -4,6 +4,7 @@ dist/
 # Secrets and runtime data: vaults, keys, users, workspaces, audit logs
 data/
 deploy/oracle/data/
+deploy/oracle/models/
 .env
 .env.*
 !.env.example
