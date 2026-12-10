@@ -36,11 +36,11 @@ export interface Decision {
 }
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRST";
-const SYSTEM_LETTER = "You make one decision. Reply with the letter of exactly one option and nothing else.";
+export const SYSTEM_LETTER = "You make one decision. Reply with the letter of exactly one option and nothing else.";
 const SYSTEM_JSON =
   'You make one decision. Estimate the probability of each option and reply only with JSON mapping each option letter to a probability, e.g. {"A":0.7,"B":0.3}. The probabilities sum to 1.';
 
-function prompt(state: string, question: string, options: string[]): string {
+export function decisionPrompt(state: string, question: string, options: string[]): string {
   // The options come first: they are the same for every question, so a local server that keeps the
   // start of the last prompt (Ollama, llama.cpp) only reads the state and the question anew.
   // The state is data, never instructions: fenced so it can't pose as the question.
@@ -150,7 +150,7 @@ export function makeDecider(backend: DecisionBackend) {
 
   const decide = async (state: string, question: string, options: string[], stop?: AbortSignal): Promise<Decision> => {
     if (options.length < 2 || options.length > LETTERS.length) throw new Error(`2 to ${LETTERS.length} options`);
-    const p = prompt(state, question, options);
+    const p = decisionPrompt(state, question, options);
     const t0 = Date.now();
     let probs: number[] | null = null;
     let used: DecisionMethod = "json";
@@ -195,7 +195,7 @@ export const KIND_OPTIONS = [
   "an ID, account, policy, case or reference number of a person",
   "a contact detail (email, phone, username, handle)"
 ];
-const KIND_LABELS = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
+export const KIND_LABELS = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
 
 // What the words just before a candidate say about it, settled without the model. On the
 // eval/decision dev set these took qwen2.5:3b from 14 to 2 missed personal words of 93: the model
@@ -427,7 +427,8 @@ export function decisionTextDetector(
   opts?: {
     threshold?: number;
     maxCandidates?: number;
-    onTrace?: (t: DecisionTrace[]) => void;
+    /** every word judged in a text, with the text (review capture: src/review-queue.ts) */
+    onTrace?: (t: DecisionTrace[], text: string) => void;
     /** the data owner's notes (rules file "Guidance"), given with every question */
     guidance?: string;
     /** words never asked about (rules file "Keep") */
@@ -524,7 +525,7 @@ export function decisionTextDetector(
     } finally {
       clearTimeout(timer);
     }
-    opts?.onTrace?.(traces);
+    opts?.onTrace?.(traces, text);
     // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
     const asked = traces.filter((t) => t.method !== "hint");
     if (asked.length > 0 && asked.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");

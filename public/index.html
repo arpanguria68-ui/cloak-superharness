@@ -24,6 +24,7 @@
         <a class="nav-item" href="#words" data-view="words"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h7"/></svg><span>Hidden words</span></a>
       <div class="nav-group">Tools</div>
         <a class="nav-item" href="#playground" data-view="playground"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l10 6-10 6z"/></svg><span>Playground</span></a>
+        <a class="nav-item" href="#review" data-view="review" id="navReview" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v9H8l-4 3zM7 8h6M7 10.5h4"/></svg><span>Review queue</span></a>
         <a class="nav-item" href="#evaluation" data-view="evaluation"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V9M8 17V4M13 17v-6M18 17V7"/></svg><span>Evaluation</span></a>
       <div class="nav-group" id="navAccountGroup" hidden>Account</div>
         <a class="nav-item" href="#account" data-view="account" id="navAccount" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 18c1-4 4-5.5 7-5.5s6 1.5 7 5.5"/></svg><span>Users &amp; account</span></a>
@@ -737,6 +738,50 @@
         </div>
       </section>
 
+      <section class="view" data-view="review" data-title="Review queue" data-sub="Words the decision model was unsure about, and misses people reported. Label them, then export fine-tuning rows.">
+        <div class="card eval-card" id="reviewCard">
+          <div class="card-head">
+            <div>
+              <h3>Review queue</h3>
+              <div class="subtitle" id="reviewSubtitle">Loading…</div>
+            </div>
+            <div class="btn-row" style="margin-top:0;">
+              <select id="reviewFilter" aria-label="Show">
+                <option value="">All</option>
+                <option value="open">Open</option>
+                <option value="judged">Judged by model</option>
+                <option value="labelled">Labelled</option>
+              </select>
+              <button id="reviewRefreshBtn" class="btn small">Refresh</button>
+              <button id="reviewJudgeBtn" class="btn small">Ask judge model (10)</button>
+              <a id="reviewExportBtn" class="btn small primary" href="/api/review/export.jsonl" download>Export training rows</a>
+            </div>
+          </div>
+          <div class="eval-kpis" id="reviewKpis" aria-live="polite"></div>
+          <div class="subtitle" id="reviewNote" style="margin:6px 0 10px;">The real text around each word is kept encrypted on this server and shown only to admins. Exported rows swap every personal value for a stand-in.</div>
+          <div id="reviewItems"></div>
+        </div>
+        <div class="card" style="margin-top:14px;">
+          <div class="card-head"><div><h3>Report a miss</h3><div class="subtitle">A word Cloak let through that is personal, or hid when it is not. It joins the queue as a test case.</div></div></div>
+          <form id="reviewReportForm" class="review-report">
+            <label>Text<textarea id="reviewReportText" rows="3" required placeholder="Paste the sentence it appeared in"></textarea></label>
+            <div class="review-report-row">
+              <label>Word<input id="reviewReportSpan" required placeholder="The word or phrase" /></label>
+              <label>It should be<select id="reviewReportExpect">
+                <option value="PERSON">hidden: a person's name</option>
+                <option value="ADDRESS">hidden: an address or area</option>
+                <option value="ORG">hidden: someone's employer, bank, school</option>
+                <option value="ID">hidden: an ID or account number</option>
+                <option value="CONTACT">hidden: a phone, email or handle</option>
+                <option value="NONE">kept: not personal</option>
+              </select></label>
+              <button class="btn small primary" type="submit">Add to queue</button>
+            </div>
+            <div class="subtitle" id="reviewReportMsg" aria-live="polite"></div>
+          </form>
+        </div>
+      </section>
+
       <section class="view" data-view="account" data-title="Users &amp; account" data-sub="Who can sign in, and your own password.">
         <div class="narrow">
           <div class="card" id="accountCard" hidden>
@@ -818,5 +863,6 @@
   <script src="/app.js"></script>
   <script src="/connect.js"></script>
   <script src="/dashboard.js"></script>
+  <script src="/review.js"></script>
 </body>
 </html>

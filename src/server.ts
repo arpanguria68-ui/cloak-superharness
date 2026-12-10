@@ -24,6 +24,7 @@ import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, e
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
+import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { ocrClientFromEnv } from "./image-cloak.js";
 import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
@@ -168,10 +169,16 @@ export function createApp(opts?: {
   let userRules: UserRules | undefined =
     rulesPath && fs.existsSync(rulesPath) ? parseUserRules(fs.readFileSync(rulesPath, "utf8"), path.basename(rulesPath), { allowEmpty: true }) : undefined;
   let fileGuardRules: GuardRule[] = [];
+  // Review queue (CLOAK_REVIEW_CAPTURE=1): words the decision model was unsure about, kept encrypted
+  // for an admin or a judge model to answer, then exported as fine-tuning rows (src/review-queue.ts)
+  const reviewQueue = reviewQueueFromEnv(process.env, { dir: vaultPath ? path.dirname(vaultPath) : undefined });
+  const judgeConfig = judgeConfigFromEnv(process.env);
+  if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
+  const onDecision = reviewQueue ? (traces: Parameters<typeof reviewQueue.fromDecision>[0], text: string) => void reviewQueue.fromDecision(traces, text) : undefined;
   let seeder: TextModelSeeder | undefined;
   let firstBuild = true;
   const applyRules = (r: UserRules | undefined) => {
-    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
+    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, onDecision, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
     firstBuild = false;
     userRules = r;
     fileGuardRules = blockGuardRules(r);
@@ -1409,6 +1416,90 @@ export function createApp(opts?: {
   app.get("/api/metrics", (req, res) => {
     const limit = Number(req.query.limit) || 50;
     res.json(metricsStore.snapshot(limit));
+  });
+
+  // ---------- review queue (unsure words -> labels -> fine-tuning rows) ----------
+  const needQueue = (res: Response) => {
+    if (reviewQueue) return reviewQueue;
+    res.status(404).json({ error: "The review queue is off. Set CLOAK_REVIEW_CAPTURE=1 to turn it on." });
+    return undefined;
+  };
+  app.get("/api/review", requireAdmin, (req, res) => {
+    if (!reviewQueue) return res.json({ enabled: false });
+    const status = ["open", "judged", "labelled"].includes(String(req.query.status)) ? (String(req.query.status) as ReviewStatus) : undefined;
+    res.json({
+      enabled: true,
+      counts: reviewQueue.counts(),
+      band: reviewQueue.band,
+      ttlDays: reviewQueue.ttlMs / 86_400_000,
+      judge: judgeConfig ? { model: judgeConfig.model, sees: judgeSeesClear(judgeConfig) ? "clear" : "masked" } : null,
+      items: reviewQueue.list({ status }).slice(0, 500).map((i) => ({ ...i, status: statusOf(i) }))
+    });
+  });
+  // anyone signed in can report a word Cloak missed or hid wrongly; only admins see the queue
+  app.post("/api/review/report", (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      const item = q.report({ ...req.body, by: userOf(res)?.username });
+      res.json({ ok: true, id: item.id });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.put("/api/review/:id/label", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.setLabel(req.params.id, req.body ?? {}, `admin:${userOf(res)?.username ?? "admin"}`) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.delete("/api/review/:id/label", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.clearLabel(req.params.id) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.delete("/api/review/:id", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    res.json({ ok: q.remove(req.params.id) });
+  });
+  // ask the judge model about open items (one by one; a few at a time from the page)
+  app.post("/api/review/judge", requireAdmin, async (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    if (!judgeConfig) return res.status(400).json({ error: "No judge model. Set CLOAK_REVIEW_JUDGE_URL and CLOAK_REVIEW_JUDGE_MODEL." });
+    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : q.list({ status: "open" }).map((i) => i.id);
+    const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 50);
+    const done: string[] = [];
+    const errors: string[] = [];
+    const known = knownPersonal(q.list());
+    for (const id of ids.slice(0, limit)) {
+      const item = q.get(id);
+      if (!item) continue;
+      try {
+        q.setJudge(id, await judgeItem(judgeConfig, item, fetch, known));
+        done.push(id);
+      } catch (e) {
+        errors.push((e as Error).message);
+      }
+    }
+    res.json({ ok: errors.length === 0, judged: done.length, errors: [...new Set(errors)], counts: q.counts() });
+  });
+  // fine-tuning rows (stand-ins only), in the decision model's prompt layout; ?judged=0 = people's labels only
+  app.get("/api/review/export.jsonl", requireAdmin, async (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    const rows = await trainingRows(q.list(), { judged: req.query.judged !== "0" });
+    res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("content-disposition", `attachment; filename="cloak-review-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
   });
 
   app.post("/api/metrics/clear", requireAdmin, (_req, res) => {

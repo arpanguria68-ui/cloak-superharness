@@ -4142,3 +4142,119 @@ test("75. Forms and images: field labels aren't asked about, an address is taken
   assert.equal(r.replaced, 1);
   assert.deepEqual(edits.map((e) => e.text), [null], "the unlabelled number is blacked out");
 });
+
+test("76. Review queue: unsure words captured encrypted, judged with masked words, labelled, exported as stand-in-only training rows", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { ReviewQueue, trainingRows, judgeItem, judgeQuestion, shapeOf, statusOf } = await import("../src/review-queue.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-review-"));
+  const file = path.join(dir, "review-queue.enc");
+  try {
+    const q = new ReviewQueue({ filePath: file, band: [0.5, 0.97] });
+    const text = "Please ask Bunty to call me at 98220 41736 before the Marriott booking for Priya Sharma.";
+    const added = q.fromDecision(
+      [
+        { span: "Bunty", label: "", pPersonal: 0.71, method: "logprobs", ms: 5 },
+        { span: "Marriott", label: "ORG", pPersonal: 0.9, method: "logprobs", ms: 5 },
+        { span: "Priya Sharma", label: "PERSON", pPersonal: 0.999, method: "logprobs", ms: 5 }, // sure: not kept
+        { span: "booking", label: "", pPersonal: 0.02, method: "logprobs", ms: 5 }, // sure: not kept
+        { span: "me", label: "PERSON", pPersonal: 1, method: "hint", ms: 0 },
+        { span: "Bunty2", label: "PERSON", pPersonal: 1, method: "error", ms: 0 }
+      ],
+      text
+    );
+    assert.equal(added, 3, "two unsure words and one the model failed on");
+    assert.equal(q.fromDecision([{ span: "Bunty", label: "", pPersonal: 0.6, method: "logprobs", ms: 1 }], text.replace("98220", "91111")), 0, "same word, same surroundings (digits aside): one item");
+    assert.throws(() => q.report({ text: "hello there", span: "Rahul" }), /appear in the text/);
+    const rep = q.report({ text: "my landlord shanku wants rent", span: "shanku", personal: true, kind: "PERSON", by: "tester" });
+    assert.equal(rep.source, "report");
+    assert.equal(q.counts().open, 4);
+
+    // encrypted at rest, readable again with the key file next to it
+    q.flush();
+    const raw = fs.readFileSync(file, "utf8");
+    for (const secret of ["Bunty", "98220", "Priya", "shanku"]) assert.ok(!raw.includes(secret), `${secret} in the file`);
+    assert.ok(fs.existsSync(path.join(dir, "review.key")));
+    const q2 = new ReviewQueue({ filePath: file });
+    assert.equal(q2.counts().total, 4);
+
+    // a judge off this machine sees the word's shape and stand-ins for the rest; a private one sees the word
+    const bunty = q2.list().find((i) => i.span === "Bunty")!;
+    const masked = await judgeQuestion(bunty, false);
+    assert.ok(!masked.includes("Bunty") && masked.includes(`⟦${shapeOf("Bunty")}⟧`), masked);
+    assert.ok(!masked.includes("98220 41736"), "the phone number is a stand-in: " + masked);
+    assert.ok((await judgeQuestion(bunty, true)).includes("⟦Bunty⟧"));
+    let sent = "";
+    const fakeFetch = (async (_url: string, init: { body: string }) => {
+      sent = init.body;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Sure: {"personal": true, "kind": "PERSON", "reason": "nickname of someone asked to call"}' } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const j = await judgeItem({ baseUrl: "https://api.example.com/v1", model: "frontier-x" }, bunty, fakeFetch);
+    assert.deepEqual([j.personal, j.kind, j.saw, j.by], [true, "PERSON", "masked", "judge:frontier-x"]);
+    assert.ok(!sent.includes("Bunty"), "the remote judge never got the word");
+    const j2 = await judgeItem({ baseUrl: "http://llamacpp:8080/v1", model: "local" }, bunty, fakeFetch);
+    assert.equal(j2.saw, "clear");
+    q2.setJudge(bunty.id, j);
+    assert.equal(statusOf(q2.get(bunty.id)!), "judged");
+
+    // labels: a person's answer wins; kind required for personal
+    const marriott = q2.list().find((i) => i.span === "Marriott")!;
+    assert.throws(() => q2.setLabel(marriott.id, { personal: true }, "admin:x"), /kind/);
+    q2.setLabel(marriott.id, { personal: false }, "admin:x");
+    const shanku = q2.list().find((i) => i.span === "shanku")!;
+    q2.setLabel(shanku.id, { personal: true, kind: "PERSON" }, "admin:x");
+
+    const rows = await trainingRows(q2.list());
+    // Bunty (judge, personal): 2 rows; Marriott (not personal): 1; shanku (personal): 2
+    assert.equal(rows.length, 5);
+    const all = JSON.stringify(rows);
+    for (const secret of ["Bunty", "shanku", "98220 41736"]) assert.ok(!all.includes(secret), `${secret} in the training rows`);
+    const marriottRow = rows.find((r) => r.messages[1].content.includes('is "Marriott"'))!;
+    assert.equal(marriottRow.messages[2].content, "A", "not personal: the word stays and the answer is no");
+    const kindRows = rows.filter((r) => r.messages[1].content.includes("what kind of personal data"));
+    assert.deepEqual(kindRows.map((r) => r.messages[2].content), ["B", "B"], "PERSON is option B");
+    assert.equal((await trainingRows(q2.list(), { judged: false })).length, 3, "people's labels only");
+    const shankuRow = rows.find((r) => r.messages[1].content.includes("my landlord"))!.messages[1].content;
+    assert.match(shankuRow, /my landlord \p{Ll}+ wants rent/u, "a lower-case nickname's stand-in is one lower-case word: " + shankuRow);
+
+    // expired items go
+    const old = new ReviewQueue({ ttlDays: 0.0000001 });
+    old.report({ text: "ask Golu", span: "Golu" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(old.list().length, 0);
+
+    // API: off by default; on with CLOAK_REVIEW_CAPTURE
+    const offApp = createApp({ auth: "off", salt: "rv-off" }).app.listen(0);
+    const offPort = (offApp.address() as { port: number }).port;
+    try {
+      assert.deepEqual(await (await fetch(`http://127.0.0.1:${offPort}/api/review`)).json(), { enabled: false });
+    } finally {
+      offApp.close();
+    }
+    process.env.CLOAK_REVIEW_CAPTURE = "1";
+    process.env.CLOAK_REVIEW_PATH = path.join(dir, "api.enc");
+    let server: http.Server | undefined;
+    try {
+      server = createApp({ auth: "off", salt: "rv-on" }).app.listen(0);
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const post = (u: string, b: unknown, m = "POST") => fetch(base + u, { method: m, headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+      assert.equal((await post("/api/review/report", { text: "send it to tinku please", span: "tinku", personal: true, kind: "PERSON" })).status, 200);
+      const list = await (await fetch(`${base}/api/review`)).json();
+      assert.equal(list.enabled, true);
+      assert.equal(list.items.length, 1);
+      assert.equal((await post(`/api/review/${list.items[0].id}/label`, { personal: true, kind: "PERSON" }, "PUT")).status, 200);
+      assert.equal((await post("/api/review/judge", {})).status, 400, "no judge model set up");
+      const exp = await fetch(`${base}/api/review/export.jsonl`);
+      const lines = (await exp.text()).trim().split("\n");
+      assert.equal(lines.length, 2);
+      assert.ok(!lines.join("").includes("tinku"));
+    } finally {
+      server?.close();
+      delete process.env.CLOAK_REVIEW_CAPTURE;
+      delete process.env.CLOAK_REVIEW_PATH;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

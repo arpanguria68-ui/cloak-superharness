@@ -29,6 +29,7 @@
     window.dispatchEvent(new Event("resize"));
     if (name === "overview") loadOverview();
     if (name === "traffic" && typeof loadTraffic === "function") loadTraffic();
+    if (name === "review" && typeof window.loadReview === "function") window.loadReview();
   }
   const initial = () => {
     const h = location.hash.slice(1);

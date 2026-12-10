@@ -96,6 +96,18 @@ services:
       # Image text reader (ocr profile): OCR_URL=http://ocr:8090. Blank = images a key allows pass unchanged
       - OCR_URL=${OCR_URL:-}
       - OCR_TIMEOUT_MS=${OCR_TIMEOUT_MS:-60000}
+      # Review queue (off by default): words the decision model was unsure about, kept encrypted in
+      # /data/vault/review-queue.enc for admins (Review queue page) or a judge model, then exported as
+      # fine-tuning rows. See .env.example
+      - CLOAK_REVIEW_CAPTURE=${CLOAK_REVIEW_CAPTURE:-}
+      - CLOAK_REVIEW_BAND=${CLOAK_REVIEW_BAND:-}
+      - CLOAK_REVIEW_TTL_DAYS=${CLOAK_REVIEW_TTL_DAYS:-}
+      - CLOAK_REVIEW_MAX=${CLOAK_REVIEW_MAX:-}
+      - CLOAK_REVIEW_SECRET=${CLOAK_REVIEW_SECRET:-}
+      - CLOAK_REVIEW_JUDGE_URL=${CLOAK_REVIEW_JUDGE_URL:-}
+      - CLOAK_REVIEW_JUDGE_MODEL=${CLOAK_REVIEW_JUDGE_MODEL:-}
+      - CLOAK_REVIEW_JUDGE_API_KEY=${CLOAK_REVIEW_JUDGE_API_KEY:-}
+      - CLOAK_REVIEW_JUDGE_ALLOW_CLEAR=${CLOAK_REVIEW_JUDGE_ALLOW_CLEAR:-}
       # Sign-in through an OpenID Connect provider (Keycloak profile below, Auth0, Okta, Entra ID, Google...).
       # Off while CLOAK_OIDC_ISSUER is blank. See README, "Sign in with an identity provider".
       - CLOAK_PUBLIC_URL=https://${CLOAK_DOMAIN}
