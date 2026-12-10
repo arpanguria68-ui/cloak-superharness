@@ -71,13 +71,29 @@ export function changedSpan(real: string, cloaked: string): { start: number; end
   return { start: p, end: real.length - s, text: cloaked.slice(p, cloaked.length - s) };
 }
 
-/** Box of characters start..end of a line, by their share of its width, padded so edges are covered */
+/** Rough width of a character in a proportional font, relative to an average one */
+function charWeight(c: string): number {
+  if (/[ilj.,:;'!|\s()[\]]/.test(c)) return 0.45;
+  if (/[ftrI1"-]/.test(c)) return 0.65;
+  if (/[mwMW@]/.test(c)) return 1.45;
+  if (/[\p{Lu}%&]/u.test(c)) return 1.2;
+  return 1;
+}
+
+/**
+ * Box of characters start..end of a line, placed by their estimated share of its width (narrow and
+ * wide letters weighted: "Bill to: " is mostly narrow, and evenly spaced estimates started the paint a
+ * few letters into the name after it), padded so the edges are covered.
+ */
 export function subBox(line: OcrLine, start: number, end: number, pad = 1.3): [number, number, number, number] {
   const [x0, y0, x1, y1] = line.box;
-  const n = Math.max(1, line.text.length);
-  const cw = (x1 - x0) / n;
-  const a = start === 0 ? x0 - 2 : x0 + (start - pad) * cw;
-  const b = end >= n ? x1 + 2 : x0 + (end + pad) * cw;
+  const w = [...line.text].map(charWeight);
+  const total = w.reduce((a, b) => a + b, 0) || 1;
+  const unit = (x1 - x0) / total;
+  const at = (i: number) => x0 + w.slice(0, Math.max(0, i)).reduce((a, b) => a + b, 0) * unit;
+  const n = w.length;
+  const a = start <= 0 ? x0 - 2 : at(start) - pad * unit;
+  const b = end >= n ? x1 + 2 : at(end) + pad * unit;
   const ph = (y1 - y0) * 0.12;
   return [Math.max(x0 - 2, a), y0 - ph, Math.min(x1 + 2, b), y1 + ph];
 }
@@ -90,9 +106,39 @@ export interface ImageResult {
   text: string;
 }
 
+/**
+ * Join pieces of one line the OCR split into separate boxes ("70098 1" and "16623": a phone number
+ * read as two pieces was recognised in neither). Boxes join when they share a row and the gap between
+ * them is under two characters wide; table columns, further apart, stay separate.
+ */
+export function mergeRows(lines: OcrLine[]): OcrLine[] {
+  const sorted = [...lines].sort((a, b) => a.box[1] + a.box[3] - (b.box[1] + b.box[3]) || a.box[0] - b.box[0]);
+  const out: OcrLine[] = [];
+  for (const l of sorted) {
+    const prev = out.find((p) => {
+      const h = Math.min(p.box[3] - p.box[1], l.box[3] - l.box[1]);
+      const shared = Math.min(p.box[3], l.box[3]) - Math.max(p.box[1], l.box[1]);
+      const cw = (p.box[2] - p.box[0]) / Math.max(1, p.text.length);
+      return h > 0 && shared >= 0.5 * h && l.box[0] >= p.box[0] && l.box[0] - p.box[2] < 2 * cw;
+    });
+    if (prev) {
+      prev.text = `${prev.text} ${l.text}`;
+      prev.box = [Math.min(prev.box[0], l.box[0]), Math.min(prev.box[1], l.box[1]), Math.max(prev.box[2], l.box[2]), Math.max(prev.box[3], l.box[3])];
+    } else out.push({ ...l, box: [...l.box] as OcrLine["box"] });
+  }
+  return out;
+}
+
+/** A line that is only a long number (7+ digits) and not an amount: a phone, account or ID number
+ *  whose label the OCR lost or misread. Nothing says what it is, so it is blacked out. */
+export function bareNumber(text: string): boolean {
+  const t = text.trim();
+  return /^[\s\d+\-()/:.#]*$/.test(t) && (t.match(/\d/g) ?? []).length >= 7 && !/\d,\d{3}|\.\d{2}$/.test(t);
+}
+
 /** Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. */
 export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder): Promise<ImageResult> {
-  const { lines } = await ocr.read(image);
+  const lines = mergeRows((await ocr.read(image)).lines);
   if (!lines.length) return { image, replaced: 0, text: "" };
   // the text model sees the whole image's text at once (names without a cue, kinds from context)
   if (textModel) await textModel([{ text: lines.map((l) => l.text).join("\n"), typed: true }], state);
@@ -103,6 +149,7 @@ export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClien
     out.push(enc.cloaked);
     const span = changedSpan(line.text, enc.cloaked);
     if (span) edits.push({ box: subBox(line, span.start, span.end), text: span.text.trim() || null });
+    else if (bareNumber(line.text)) edits.push({ box: subBox(line, 0, line.text.length), text: null });
   }
   if (!edits.length) return { image, replaced: 0, text: out.join("\n") };
   return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n") };

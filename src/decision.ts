@@ -16,6 +16,7 @@
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
+import { nameGender } from "@openmasq/redact";
 
 export type DecisionMethod = "logprobs" | "json";
 export interface DecisionBackend {
@@ -261,6 +262,41 @@ export function maskTechnical(text: string): string {
  * words with letters beyond ASCII ("bjørn", "ångström-lindqvist"), the words after a cue ("ask
  * haruka", "for zoë ...") and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
  */
+/**
+ * A form's field label, not a value: "PAN:", "Mobile:", "Date of Birth:", "Bill to:", "Policy No:".
+ * Forms, invoices and text read out of images are full of them, and a small model called "PAN" a
+ * person and "Address" an address (replacing a label also broke the cue the rules need, so a birth
+ * date stayed). A word right before a colon is still a candidate when it is someone's name: a chat's
+ * speaker ("Meera: are you free?") or a known name ("Ananya Krishnan:").
+ */
+export function isFieldLabel(span: string, after: string): boolean {
+  if (/^(?:[^\S\r\n]+\p{Ll}{1,4}\.?){1,2}[^\S\r\n]*:(?!\/\/)/u.test(after)) return true; // "Bill to:", "Sold by:"
+  if (!/^[^\S\r\n]*:(?!\/\/)/u.test(after)) return false;
+  if (detectPersonNames(span).length) return false;
+  return !nameGender(span.split(/\s+/)[0]);
+}
+
+/**
+ * The whole address around a word the model called one: the house number before it and the
+ * comma-separated parts after it on the same line ("House" in "House 17, Sector 22-B, Chandigarh
+ * 160022" is the whole line; only "House" and "Chandigarh" were cloaked, the rest stayed). Stops at a
+ * field label's colon, a lower-case word ("…, Pune and I work…"), the line's end, or 120 characters.
+ */
+export function fullAddress(text: string, span: string): string {
+  const i = text.indexOf(span);
+  if (i < 0) return span;
+  const lineStart = Math.max(text.lastIndexOf("\n", i - 1) + 1, text.lastIndexOf(":", i - 1) + 1);
+  const nl = text.indexOf("\n", i + span.length);
+  const lineEnd = nl < 0 ? text.length : nl;
+  let start = i;
+  const before = text.slice(lineStart, i).match(/(?:^|[\s,(])((?:no\.?\s*)?\d+[\p{L}]?(?:[/-]\d+[\p{L}]?)*[\s,]*)$/iu);
+  if (before) start = i - before[1].length;
+  let end = i + span.length;
+  const part = /^(?:[^\S\r\n]*,?[^\S\r\n]*)(?:\d+[\p{L}]?(?:[/-][\p{L}\d]+)*|\p{Lu}[\p{L}\p{N}.'’-]*(?:[^\S\r\n]+[\p{Lu}\d][\p{L}\p{N}.'’/-]*){0,3})/u;
+  for (let m; end < lineEnd && end - start < 120 && (m = text.slice(end, lineEnd).match(part)); ) end += m[0].length;
+  return text.slice(start, end).replace(/[\s,]+$/, "");
+}
+
 export function candidateSpans(input: string, max = 15): string[] {
   const text = maskTechnical(input);
   const out: string[] = [];
@@ -278,6 +314,7 @@ export function candidateSpans(input: string, max = 15): string[] {
   };
   // capitalised runs (not just a sentence's first word when it is a stopword)
   for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
+    if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) continue;
     const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
@@ -481,7 +518,7 @@ export function decisionTextDetector(
           }
           const { pPersonal, label } = d;
           traces.push({ span, label, pPersonal, method: d.method, ms: d.ms });
-          if (label) spans.push({ text: span, label });
+          if (label) spans.push({ text: label === "ADDRESS" ? fullAddress(text, span) : span, label });
         })
       );
     } finally {

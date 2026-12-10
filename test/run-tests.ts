@@ -4106,3 +4106,39 @@ test("74. Images: OCR'd personal values get their stand-ins painted over, consis
   // OCR down: an error, never the unchecked image
   await assert.rejects(cloakImage(Buffer.from("x"), state, { ...ocr, read: async () => { throw new Error("connect ECONNREFUSED"); } }), /ECONNREFUSED/);
 });
+
+test("75. Forms and images: field labels aren't asked about, an address is taken whole, split OCR lines join, a bare long number is blacked out", async () => {
+  const { candidateSpans, isFieldLabel, fullAddress } = await import("../src/decision.js");
+  const { mergeRows, bareNumber, cloakImage } = await import("../src/image-cloak.js");
+  const form = "Name: Ananya Krishnan\nDate of Birth: 14/08/1991\nPAN: BQRPK4821M\nAadhaar: 4821 7730 9156\nBill to: Rohit Venkataraman\nPolicy No: STAR-HL-7730215\nDestor: Dr. Kavita Deshmukh";
+  const c = candidateSpans(form);
+  for (const label of ["PAN", "Aadhaar", "Birth", "Bill", "Policy No", "Destor", "Name"]) assert.ok(!c.includes(label), `${label} asked about: ${JSON.stringify(c)}`);
+  for (const value of ["Ananya Krishnan", "Rohit Venkataraman", "Kavita Deshmukh"]) assert.ok(c.some((x) => x.includes(value)), `${value} missing: ${JSON.stringify(c)}`);
+  // a chat speaker is still a candidate, by a known first name or a full name
+  assert.ok(!isFieldLabel("Meera", ": are you free?") && !isFieldLabel("Gurpreet Kaur Sandhu", ": done"));
+  assert.ok(isFieldLabel("Mobile", ": 99871 30452") && isFieldLabel("Bill", " to: Rohit"));
+  assert.ok(!isFieldLabel("Visit", " https://x.example"), "a URL's colon is not a label's");
+
+  assert.equal(fullAddress("House 17, Sector 22-B, Chandigarh 160022", "House"), "House 17, Sector 22-B, Chandigarh 160022");
+  assert.equal(fullAddress("Address: 42 Lotus Residency, Baner Road, Pune 411045", "Lotus Residency"), "42 Lotus Residency, Baner Road, Pune 411045");
+  assert.equal(fullAddress("I moved to 42 Lotus Residency, Baner Road, Pune and I love it", "Lotus Residency"), "42 Lotus Residency, Baner Road, Pune");
+  assert.equal(fullAddress("no match here", "Elsewhere"), "Elsewhere");
+
+  const merged = mergeRows([
+    { text: "Ph: 70098 1", box: [30, 180, 200, 205] },
+    { text: "16623", box: [205, 181, 260, 204] },
+    { text: "Qty", box: [450, 300, 500, 320] },
+    { text: "Item", box: [50, 300, 110, 320] }
+  ]);
+  assert.deepEqual(merged.map((l) => l.text), ["Ph: 70098 1 16623", "Item", "Qty"], "a split line joins; table columns stay apart");
+  assert.ok(bareNumber(":70098 1 16623") && bareNumber("4821 7730 9156") && !bareNumber("48,000.00") && !bareNumber("Qty 3") && !bareNumber("12345"));
+
+  let edits: Array<{ text: string | null }> = [];
+  const ocr = {
+    read: async () => ({ width: 400, height: 100, lines: [{ text: ":70098 1", box: [10, 10, 90, 30] as [number, number, number, number] }, { text: "16623", box: [92, 11, 140, 29] as [number, number, number, number] }] }),
+    render: async (_i: Buffer, e: Array<{ text: string | null }>) => ((edits = e), Buffer.from("P"))
+  };
+  const r = await cloakImage(Buffer.from("I"), new CloakState({ salt: "bare" }), ocr);
+  assert.equal(r.replaced, 1);
+  assert.deepEqual(edits.map((e) => e.text), [null], "the unlabelled number is blacked out");
+});
