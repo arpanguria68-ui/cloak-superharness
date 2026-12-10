@@ -153,7 +153,12 @@ async fn main() {
                 die(&e.to_string());
             }
         }
-        "" | "help" | "-h" | "--help" => println!("{USAGE}"),
+        "" => {
+            // started with no command, usually a double-click: keep the window open to read
+            println!("{USAGE}\n\nThis is a command-line tool. Open PowerShell and run, for example:\n  cloak-lite serve --upstream https://api.openai.com/v1\n\nPress Enter to close.");
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+        "help" | "-h" | "--help" => println!("{USAGE}"),
         other => die(&format!("unknown command {other}\n\n{USAGE}")),
     }
 }
