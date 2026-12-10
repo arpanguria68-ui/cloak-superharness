@@ -18,7 +18,7 @@ import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
 import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
 import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
-import { GatewayTraffic, summarize, type GatewayCall } from "./gateway-traffic.js";
+import { GatewayTraffic, overview, summarize, type GatewayCall } from "./gateway-traffic.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
@@ -550,6 +550,23 @@ export function createApp(opts?: {
       summary: summarize(calls),
       calls,
       tracing: { langfuse: lf.enabled && lf.hasEnvKeys ? lf.baseUrl : null, langsmith: ls.enabled && ls.hasEnvKey ? ls.project : null }
+    });
+  });
+
+  // KPI row and trend for the dashboard: same scope as /api/gateway/traffic. Counts only, no text.
+  app.get("/api/gateway/overview", (req, res) => {
+    const me = userOf(res);
+    const all = me.role === "admin" && req.query.all !== "0";
+    const keys = gatewayStore.listKeys(me).filter((k) => all || k.owner === me.id);
+    res.json({
+      scope: all ? "everyone" : "mine",
+      ...overview(traffic, {
+        owner: all ? undefined : me.id,
+        keys,
+        tzOffsetMin: Number(req.query.tz) || 0,
+        days: Number(req.query.days) || 14,
+        ownerName: (id) => (id === me.id ? me.username : userStore.get(id)?.username ?? "(removed user)")
+      })
     });
   });
 

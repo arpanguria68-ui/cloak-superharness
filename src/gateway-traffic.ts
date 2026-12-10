@@ -159,14 +159,57 @@ export function summarize(calls: GatewayCall[]): TrafficSummary {
   };
 }
 
+/** Counts for one quarter-hour (or a sum of them) */
+export interface CallCounts {
+  calls: number;
+  ok: number;
+  blocked: number;
+  errors: number;
+  refused: number;
+  /** HTTP 503: the text or decision model was not reachable */
+  unavailable: number;
+  values: number;
+}
+const COUNT_KEYS = ["calls", "ok", "blocked", "errors", "refused", "unavailable", "values"] as const;
+const zero = (): CallCounts => ({ calls: 0, ok: 0, blocked: 0, errors: 0, refused: 0, unavailable: 0, values: 0 });
+const add = (a: CallCounts, b: CallCounts) => {
+  for (const k of COUNT_KEYS) a[k] += b[k];
+  return a;
+};
+
+const BUCKET_MS = 15 * 60_000;
+const KEEP_MS = 31 * 86_400_000;
+const DAY_MS = 86_400_000;
+
 export class GatewayTraffic {
   private calls: GatewayCall[] = [];
+  /** Counters per quarter-hour, owner and key: these outlive the ring buffer (still lost on restart) */
+  private buckets = new Map<string, { at: number; owner: string; keyId: string; n: CallCounts }>();
+  readonly since = new Date().toISOString();
   constructor(private max = 500) {}
 
   record(call: GatewayCall): GatewayCall {
     this.calls.push(call);
     if (this.calls.length > this.max) this.calls.splice(0, this.calls.length - this.max);
+    this.count(call);
     return call;
+  }
+
+  private count(call: GatewayCall) {
+    const t = Date.parse(call.at);
+    const at = t - (t % BUCKET_MS);
+    const id = `${at}\u0000${call.owner}\u0000${call.keyId ?? ""}`;
+    let b = this.buckets.get(id);
+    if (!b) {
+      b = { at, owner: call.owner, keyId: call.keyId ?? "", n: zero() };
+      this.buckets.set(id, b);
+      const cutoff = Date.now() - KEEP_MS;
+      for (const [k, v] of this.buckets) if (v.at < cutoff) this.buckets.delete(k);
+    }
+    b.n.calls++;
+    b.n[call.status === "ok" ? "ok" : call.status === "blocked" ? "blocked" : call.status === "refused" ? "refused" : "errors"]++;
+    if (call.httpStatus === 503) b.n.unavailable++;
+    b.n.values += call.replaced;
   }
 
   /** Newest first. owner undefined: everything (admins); otherwise that owner's calls only */
@@ -175,11 +218,114 @@ export class GatewayTraffic {
     return mine.slice(-(opts.limit ?? 100)).reverse();
   }
 
+  /** Quarter-hour counters (owner undefined: everyone) from `from` (ms) on */
+  counters(opts: { owner?: string; from?: number } = {}) {
+    const from = opts.from ?? 0;
+    return [...this.buckets.values()].filter((b) => b.at >= from && (opts.owner === undefined || b.owner === opts.owner));
+  }
+
   clear(owner?: string): void {
     this.calls = owner === undefined ? [] : this.calls.filter((c) => c.owner !== owner);
+    for (const [k, v] of this.buckets) if (owner === undefined || v.owner === owner) this.buckets.delete(k);
   }
 
   size(): number {
     return this.calls.length;
   }
 }
+
+export interface OverviewKey {
+  id: string;
+  name: string;
+  owner: string;
+  prefix: string;
+  lastUsedAt?: string;
+  usage?: Record<string, { chat: number; mcp: number; values: number }>;
+}
+
+export interface GatewayOverview {
+  /** counters start when the server started */
+  since: string;
+  /** minutes added to UTC to get the viewer's local time, used for "today" and the day buckets */
+  tzOffsetMin: number;
+  today: CallCounts;
+  week: CallCounts;
+  /** month to date, from the per-key counters saved with the keys (survive restarts) */
+  month: { month: string; calls: number; values: number };
+  latency: { sample: number; medianMs: number | null; p95Ms: number | null; cloakMedianMs: number | null };
+  keys: { total: number; activeWeek: number };
+  /** oldest first, one entry per local day */
+  daily: Array<CallCounts & { day: string }>;
+  byKey: Array<{ id: string; name: string; prefix: string; owner: string; week: number; values: number; failed: number; month: number; lastUsedAt?: string }>;
+  /** admins only */
+  byOwner?: Array<{ owner: string; week: number; values: number; failed: number; keys: number }>;
+}
+
+/** The numbers behind the dashboard's KPI row. Owner undefined = everyone (admins) */
+export function overview(
+  traffic: GatewayTraffic,
+  opts: { owner?: string; keys: OverviewKey[]; tzOffsetMin?: number; days?: number; ownerName?: (id: string) => string; now?: number }
+): GatewayOverview {
+  const now = opts.now ?? Date.now();
+  const tz = Math.max(-840, Math.min(840, Math.round(opts.tzOffsetMin ?? 0)));
+  const days = Math.max(1, Math.min(31, opts.days ?? 14));
+  const localNow = now + tz * 60_000;
+  const todayStart = localNow - (localNow % DAY_MS) - tz * 60_000;
+  const firstDay = todayStart - (days - 1) * DAY_MS;
+  const weekStart = todayStart - 6 * DAY_MS;
+  const buckets = traffic.counters({ owner: opts.owner, from: Math.min(firstDay, weekStart) });
+
+  const daily = Array.from({ length: days }, (_, i) => ({ day: new Date(firstDay + i * DAY_MS + tz * 60_000).toISOString().slice(0, 10), ...zero() }));
+  const today = zero();
+  const week = zero();
+  const perKey = new Map<string, CallCounts>();
+  const perOwner = new Map<string, CallCounts>();
+  for (const b of buckets) {
+    const i = Math.floor((b.at - firstDay) / DAY_MS);
+    if (i >= 0 && i < days) add(daily[i], b.n);
+    if (b.at >= todayStart) add(today, b.n);
+    if (b.at >= weekStart) {
+      add(week, b.n);
+      if (b.keyId) add((perKey.get(b.keyId) ?? perKey.set(b.keyId, zero()).get(b.keyId)!), b.n);
+      if (b.owner) add((perOwner.get(b.owner) ?? perOwner.set(b.owner, zero()).get(b.owner)!), b.n);
+    }
+  }
+
+  const recent = traffic.list({ owner: opts.owner, limit: 500 }).filter((c) => c.status === "ok" && Date.parse(c.at) >= weekStart);
+  const ms = recent.map((c) => c.ms).sort((a, b) => a - b);
+  const cloak = recent.map((c) => c.cloakMs).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
+
+  const month = monthKey(now);
+  const used = (k: OverviewKey) => {
+    const u = k.usage?.[month];
+    return u ? { calls: u.chat + u.mcp, values: u.values } : { calls: 0, values: 0 };
+  };
+  const failed = (n: CallCounts | undefined) => (n ? n.errors + n.refused : 0);
+  const name = opts.ownerName ?? ((id: string) => id);
+
+  const keyOwners = new Map<string, number>();
+  for (const k of opts.keys) keyOwners.set(k.owner, (keyOwners.get(k.owner) ?? 0) + 1);
+
+  return {
+    since: traffic.since,
+    tzOffsetMin: tz,
+    today,
+    week,
+    month: { month, calls: opts.keys.reduce((s, k) => s + used(k).calls, 0), values: opts.keys.reduce((s, k) => s + used(k).values, 0) },
+    latency: { sample: ms.length, medianMs: pct(ms, 0.5), p95Ms: pct(ms, 0.95), cloakMedianMs: pct(cloak, 0.5) },
+    keys: { total: opts.keys.length, activeWeek: opts.keys.filter((k) => k.lastUsedAt && Date.parse(k.lastUsedAt) >= weekStart).length },
+    daily,
+    byKey: opts.keys
+      .map((k) => ({ id: k.id, name: k.name, prefix: k.prefix, owner: name(k.owner), week: perKey.get(k.id)?.calls ?? 0, values: perKey.get(k.id)?.values ?? 0, failed: failed(perKey.get(k.id)), month: used(k).calls, lastUsedAt: k.lastUsedAt }))
+      .sort((a, b) => b.week - a.week || b.month - a.month),
+    ...(opts.owner === undefined
+      ? {
+          byOwner: [...new Set([...perOwner.keys(), ...keyOwners.keys()])]
+            .map((o) => ({ owner: name(o), week: perOwner.get(o)?.calls ?? 0, values: perOwner.get(o)?.values ?? 0, failed: failed(perOwner.get(o)), keys: keyOwners.get(o) ?? 0 }))
+            .sort((a, b) => b.week - a.week)
+        }
+      : {})
+  };
+}
+
+const monthKey = (t: number) => new Date(t).toISOString().slice(0, 7);

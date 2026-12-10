@@ -69,7 +69,7 @@ function renderVisualProof(data) {
 
   if (kpiPayloadHmac) {
     kpiPayloadHmac.textContent = s.integrityOk ? "VERIFIED" : "FAILED";
-    kpiPayloadHmac.style.color = s.integrityOk ? "#7ee787" : "#ffa198";
+    kpiPayloadHmac.style.color = s.integrityOk ? "var(--good-ink)" : "var(--bad-ink)";
   }
   if (kpiPayloadSub) {
     kpiPayloadSub.textContent = `HMAC: ${(s.integrity || "").slice(0, 16)}... (epoch ${(s.vaultEpoch || "").slice(0, 8)})`;
@@ -77,14 +77,14 @@ function renderVisualProof(data) {
   if (kpiSourceMatch) {
     const matched = s.sourceIntegrityMatch === true;
     kpiSourceMatch.textContent = matched ? "100% CRYPTO MATCH" : s.sourceIntegrityMatch === false ? "MISMATCH" : "N/A";
-    kpiSourceMatch.style.color = matched ? "#7ee787" : "#f2cc60";
+    kpiSourceMatch.style.color = matched ? "var(--good-ink)" : "var(--warn-ink)";
   }
   if (kpiSourceSub) {
     kpiSourceSub.textContent = `Before=${(s.sourceDigestBefore || "").slice(0, 10)}.. After=${(s.sourceDigestAfter || "").slice(0, 10)}..`;
   }
   if (kpiFidelity) {
     kpiFidelity.textContent = `${s.exactMatchCells} exact | ${s.oneWayCells} 1-way | ${s.mismatchedCells} diff`;
-    kpiFidelity.style.color = s.mismatchedCells === 0 ? "#7ee787" : "#f2cc60";
+    kpiFidelity.style.color = s.mismatchedCells === 0 ? "var(--good-ink)" : "var(--warn-ink)";
   }
   if (kpiSpeedSub) {
     kpiSpeedSub.textContent = `${s.rowCount} rows | encode ${s.encodeMs}ms | decode ${s.decodeMs}ms`;
@@ -154,7 +154,7 @@ function renderVisualProof(data) {
     diffBody.innerHTML =
       rowsHtml.length > 0
         ? rowsHtml.join("")
-        : `<tr><td colspan="6" style="color:#8b949e;">No changed cells in preview rows (uncheck "Show cloaked/changed cells only" to inspect all cells).</td></tr>`;
+        : `<tr><td colspan="6" style="color:var(--muted);">No changed cells in preview rows (uncheck "Show cloaked/changed cells only" to inspect all cells).</td></tr>`;
   }
 }
 
@@ -200,13 +200,17 @@ function setActiveTab(v) {
     b.classList.toggle("active", b.dataset.variant === v);
   });
   document.getElementById("activeVariantLabel").textContent = v.toUpperCase();
-  if (window.location.pathname !== `/${v}`) {
-    window.history.replaceState({}, "", `/${v}`);
+  // keep the dashboard at / until a variant is picked; /v1, /v2 and /v3 links still work
+  if (/^\/v[123]\/?$/.test(window.location.pathname) && window.location.pathname !== `/${v}`) {
+    window.history.replaceState({}, "", `/${v}${window.location.hash}`);
   }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => setActiveTab(btn.dataset.variant));
+  btn.addEventListener("click", () => {
+    if (!/^\/v[123]\/?$/.test(window.location.pathname)) window.history.replaceState({}, "", `/${btn.dataset.variant}${window.location.hash}`);
+    setActiveTab(btn.dataset.variant);
+  });
 });
 
 providerSelect.addEventListener("change", () => {
@@ -1221,7 +1225,7 @@ function renderFidelityChart(sheet) {
       if (w > 0.5) g.appendChild(svgEl("path", { d: barPath(x0, by, w, barH, k === lastIdx, "right"), fill: f.color }));
     });
     if (c.mismatchedCells > 0) {
-      g.appendChild(svgEl("text", { x: x(acc) + 5, y: by + 9.5, "font-size": 10.5, fill: "#ffa198" }, `✕ ${c.mismatchedCells}`));
+      g.appendChild(svgEl("text", { x: x(acc) + 5, y: by + 9.5, "font-size": 10.5, fill: "var(--bad-ink)" }, `✕ ${c.mismatchedCells}`));
     }
     const hit = svgEl("rect", { x: 0, y: yTop, width: W, height: rowH, class: "hit" });
     hit.addEventListener("mousemove", (e) =>
@@ -1853,6 +1857,11 @@ function renderAccount(user) {
   document.getElementById("clearVaultBtn").hidden = !isAdmin;
   const card = document.getElementById("accountCard");
   if (card) card.hidden = !user || user.id === "local";
+  for (const id of ["navAccount", "navAccountGroup"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !user || user.id === "local";
+  }
+  document.dispatchEvent(new CustomEvent("cloak:user", { detail: user }));
   const admin = document.getElementById("usersAdmin");
   if (admin) admin.hidden = !isAdmin;
   if (isAdmin) loadUsers();

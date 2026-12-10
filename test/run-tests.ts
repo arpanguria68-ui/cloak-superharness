@@ -3828,3 +3828,39 @@ test("70. DeepSeek Harness's time context is a harness note, and loopback addres
   assert.ok(cloaked.includes("http://127.0.0.1:60826") && cloaked.includes("http://localhost:3000/x"), cloaked);
   assert.ok(!cloaked.includes("api.acme-corp.in") && !cloaked.includes("10.20.30.40"), cloaked);
 });
+
+test("71. Gateway overview: today / 7-day counters, latency, keys and daily trend outlive the ring buffer", async () => {
+  const { GatewayTraffic, overview } = await import("../src/gateway-traffic.js");
+  const t = new GatewayTraffic(4);
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const call = (hoursAgo: number, owner: string, keyId: string, status: "ok" | "blocked" | "error", ms: number, replaced = 0, httpStatus = 200) =>
+    t.record({ id: `${hoursAgo}${owner}`, at: new Date(now - hoursAgo * 3_600_000).toISOString(), api: "openai", path: "/v1/chat/completions", owner, keyId, stream: false, status, httpStatus, replaced, ms });
+  call(1, "u1", "k1", "ok", 100, 2);
+  call(2, "u1", "k1", "ok", 300, 1);
+  call(3, "u2", "k2", "blocked", 5, 0, 422);
+  call(30, "u1", "k1", "error", 50, 0, 503);
+  call(24 * 9, "u2", "k2", "ok", 80, 4); // outside the 7-day window, inside the 14-day trend
+  const keys = [
+    { id: "k1", name: "Harness A", owner: "u1", prefix: "ck_a", lastUsedAt: new Date(now - 3_600_000).toISOString(), usage: { "2026-12": { chat: 10, mcp: 2, values: 7 } } },
+    { id: "k2", name: "Harness B", owner: "u2", prefix: "ck_b", lastUsedAt: new Date(now - 20 * 86_400_000).toISOString() }
+  ];
+  const o = overview(t, { keys, now, ownerName: (id) => id.toUpperCase() });
+  assert.equal(t.size(), 4, "ring buffer kept only 4 calls");
+  assert.deepEqual([o.today.calls, o.today.values, o.today.blocked], [3, 3, 1]);
+  assert.deepEqual([o.week.calls, o.week.errors, o.week.unavailable, o.week.values], [4, 1, 1, 3]);
+  assert.equal(o.daily.length, 14);
+  assert.equal(o.daily.reduce((s, d) => s + d.calls, 0), 5);
+  assert.equal(o.daily.at(-1)!.day, "2026-12-10");
+  assert.deepEqual([o.keys.total, o.keys.activeWeek], [2, 1]);
+  assert.deepEqual([o.month.calls, o.month.values], [12, 7]);
+  assert.equal(o.byKey[0].id, "k1");
+  assert.deepEqual([o.byKey[0].week, o.byKey[0].failed, o.byKey[0].owner], [3, 1, "U1"], "failed = errors, not blocks");
+  assert.ok(o.byOwner && o.byOwner.length === 2);
+  assert.equal(o.latency.sample, 1, "latency from ok calls still in the ring");
+  // one owner sees only their own numbers; India's +5:30 moves "today" to the local day
+  const mine = overview(t, { owner: "u2", keys: keys.filter((k) => k.owner === "u2"), now, tzOffsetMin: 330 });
+  assert.equal(mine.byOwner, undefined);
+  assert.deepEqual([mine.week.calls, mine.week.blocked], [1, 1]);
+  t.clear("u1");
+  assert.equal(overview(t, { keys, now }).week.calls, 1);
+});
