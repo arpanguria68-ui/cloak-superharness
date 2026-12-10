@@ -28,7 +28,8 @@ export interface TextSpan {
   label: string;
 }
 /** `typed`: false for text the person didn't type (system prompt, tool output, attachments) */
-export type TextDetector = (text: string, info?: { typed?: boolean }) => Promise<TextSpan[]>;
+/** typed: written by the person; kind: what the text is (src/content-profile.ts), when routed */
+export type TextDetector = (text: string, info?: { typed?: boolean; kind?: string }) => Promise<TextSpan[]>;
 /** A text to check; a plain string counts as typed */
 export type SeedText = string | { text: string; typed?: boolean };
 

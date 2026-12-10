@@ -4320,3 +4320,112 @@ test("77. Review queue: image lines the OCR may have misread are kept as crops, 
   const word = q.report({ text: "call tinku now", span: "tinku" });
   assert.throws(() => q.setFix(word.id, "x", "admin:a"), /Only image lines/);
 });
+
+test("78. Content routing: texts sorted by kind, models read code's comments and strings only and skip blobs, repeat images read once, the mix is counted", async () => {
+  const { textKind, modelView, focusCode, emptyMix, addText, addFile, mixKinds } = await import("../src/content-profile.js");
+  const { routed } = await import("../src/prompt-models.js");
+  const { cachedOcr } = await import("../src/image-cloak.js");
+  const { contentRows } = await import("../src/gateway-traffic.js");
+
+  const code = `import { HttpClient } from "./http";\nexport class ReviewQueue {\n  // owner: Rahul Sharma\n  private client = new HttpClient("Ananya Rao");\n  run() {\n    return this.client.get();\n  }\n}`;
+  const py = `def send(user):\n    # ping Kavya Menon first\n    msg = "Dear Arjun Patel"\n    return Mailer(msg).go()\n`;
+  const blob = "iVBORw0KGgo" + "QUJD".repeat(150) + "==";
+  assert.equal(textKind("Can you write a polite email to Meera Iyer about last week's invoice? Thanks."), "prose");
+  assert.equal(textKind(code), "code");
+  assert.equal(textKind(py), "code");
+  assert.equal(textKind(`2026-12-10 10:01:22 INFO User Priya Nair logged in\n2026-12-10 10:01:23 ERROR TimeoutError: upstream`), "log");
+  assert.equal(textKind(`{"name": "Vikram Singh", "city": "Pune"}`), "data");
+  assert.equal(textKind(`name,email,phone\nRavi Kumar,ravi@x.com,98110 22334\nSita Ram,sita@y.com,98220 11223`), "data");
+  assert.equal(textKind("Name: Rohit Verma\nPAN: ABCDE1234F\nAddress: 12 MG Road, Pune"), "data");
+  assert.equal(textKind(blob), "blob");
+
+  // code keeps comments and strings, at their places; identifiers are blanked
+  const v = focusCode(code);
+  assert.equal(v.length, code.length);
+  assert.ok(v.includes("// owner: Rahul Sharma") && v.includes('"Ananya Rao"'));
+  assert.ok(!v.includes("HttpClient") && !v.includes("ReviewQueue"));
+  assert.ok(modelView(py).includes("Kavya Menon") && modelView(py).includes("Arjun Patel") && !modelView(py).includes("Mailer"));
+  assert.equal(modelView(blob).trim(), "");
+  const mixed = 'My manager Deepak Joshi wrote this:\n```ts\nconst x = new FooService("Deepak");\nx.run();\n```\nWhy does it fail?';
+  const mv = modelView(mixed);
+  assert.ok(mv.includes("Deepak Joshi") && mv.includes('"Deepak"') && !mv.includes("FooService") && mv.includes("Why does it fail?"));
+  const prose = "Ask Meera about it.";
+  assert.equal(modelView(prose), prose);
+
+  // the models see the view; a blob costs no model call
+  const seen: string[] = [];
+  const detect = routed(async (t) => {
+    seen.push(t);
+    return t.includes("Rahul Sharma") ? [{ text: "Rahul Sharma", label: "PERSON" }] : [];
+  });
+  assert.deepEqual(await detect(blob), []);
+  assert.equal(seen.length, 0);
+  assert.deepEqual(await detect(code), [{ text: "Rahul Sharma", label: "PERSON" }]);
+  assert.ok(!seen[0].includes("HttpClient"));
+
+  // code and logs get a smaller word budget at the decision model
+  const { decisionTextDetector } = await import("../src/decision.js");
+  let asked = 0;
+  const decide = async () => {
+    asked++;
+    return { probs: [0.9, 0.1], choice: 0, method: "logprobs" as const, ms: 1 };
+  };
+  const many = Array.from({ length: 12 }, (_, i) => `// ask ${["Meera", "Rohan", "Kavya", "Arjun", "Nisha", "Dev", "Ira", "Kabir", "Tara", "Veer", "Zoya", "Om"][i]} Patel${i} first`).join("\n");
+  await decisionTextDetector(decide as never, { cacheSize: 0 })(many, { kind: "code" });
+  assert.ok(asked <= 6, `code: ${asked} questions`);
+  asked = 0;
+  await decisionTextDetector(decide as never, { cacheSize: 0 })(many, { kind: "prose" });
+  assert.ok(asked > 6, `prose: ${asked} questions`);
+
+  // repeat images: one OCR read, one paint; a failed read is not remembered
+  let reads = 0;
+  let paints = 0;
+  let fail = false;
+  const ocr = cachedOcr({
+    read: async () => {
+      reads++;
+      if (fail) throw new Error("down");
+      return { width: 10, height: 10, lines: [{ text: "Hi", box: [0, 0, 5, 5] as [number, number, number, number] }], engine: "mirage" };
+    },
+    render: async (b: Buffer) => {
+      paints++;
+      return Buffer.concat([b, Buffer.from("!")]);
+    }
+  });
+  const img = Buffer.from("image-1");
+  const a = await ocr.read(img);
+  a.lines[0].text = "changed by caller";
+  const b = await ocr.read(img);
+  assert.equal(reads, 1);
+  assert.equal(b.cached, true);
+  assert.equal(b.lines[0].text, "Hi", "a caller's change does not reach the cache");
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Yo" }]);
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Yo" }]);
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Ok" }]);
+  assert.equal(paints, 2);
+  fail = true;
+  await assert.rejects(ocr.read(Buffer.from("image-2")));
+  fail = false;
+  await ocr.read(Buffer.from("image-2"));
+  assert.equal(reads, 3);
+
+  // the mix and the dashboard rows
+  const mix = emptyMix();
+  addText(mix, code);
+  addText(mix, "Ask Meera about the invoice, please.");
+  addFile(mix, "people.CSV");
+  mix.images = 2;
+  mix.imagesCached = 1;
+  assert.deepEqual(mixKinds(mix).sort(), ["code", "file:csv", "image", "prose"]);
+  const base = { id: "x", at: new Date().toISOString(), api: "openai" as const, path: "/v1/chat/completions", owner: "", stream: false, status: "ok" as const, httpStatus: 200, replaced: 0, ms: 900 };
+  const rows = contentRows([
+    { ...base, cloakMs: 300, stages: { modelsMs: 120, imagesMs: 150 }, content: mix },
+    { ...base, cloakMs: 40, stages: { modelsMs: 30 }, content: { text: { prose: 50 }, images: 0, imagesCached: 0, files: {} } }
+  ]);
+  const prow = rows.find((r) => r.kind === "prose")!;
+  assert.equal(prow.calls, 2);
+  assert.equal(prow.amount, 50 + "Ask Meera about the invoice, please.".length);
+  const irow = rows.find((r) => r.kind === "image")!;
+  assert.deepEqual([irow.amount, irow.cached, irow.imagesMedianMs], [2, 1, 150]);
+  assert.equal(rows.find((r) => r.kind === "file:csv")!.amount, 1);
+});

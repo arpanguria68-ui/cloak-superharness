@@ -26,7 +26,7 @@ import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
-import { ocrClientFromEnv } from "./image-cloak.js";
+import { cachedOcr, ocrClientFromEnv } from "./image-cloak.js";
 import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -177,7 +177,9 @@ export function createApp(opts?: {
   if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
   const misreadOpts = reviewQueue ? misreadOptionsFromEnv(process.env) : undefined;
   const ocrBase = ocrClientFromEnv(process.env);
-  const ocrClient = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
+  // repeat images (a chat resends earlier ones every turn) are read once; misread capture sees first reads only
+  const ocrCaptured = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
+  const ocrClient = ocrCaptured ? cachedOcr(ocrCaptured, { max: Number(process.env.OCR_CACHE_IMAGES) || undefined }) : undefined;
   if (ocrBase && reviewQueue && misreadOpts) console.log("[cloak] Review queue also keeps image lines the OCR may have misread (CLOAK_REVIEW_OCR=0 to stop)");
   const onDecision = reviewQueue ? (traces: Parameters<typeof reviewQueue.fromDecision>[0], text: string) => void reviewQueue.fromDecision(traces, text) : undefined;
   let seeder: TextModelSeeder | undefined;

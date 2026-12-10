@@ -6,6 +6,7 @@ import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
 import { callContext, markFirstToken } from "./gateway-traffic.js";
+import { addText, emptyMix } from "./content-profile.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
 import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
@@ -305,6 +306,15 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
     const rules = ctx.rulesFor(key.owner);
     const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
+    const mix = emptyMix();
+    for (const sl of slots) addText(mix, sl.get());
+    mix.images = images.length;
+    const stages: { modelsMs?: number; imagesMs?: number } = {};
+    const rec0 = callContext(req);
+    if (rec0) {
+      rec0.content = mix;
+      rec0.stages = stages;
+    }
     const querySlots = slots.filter((s) => s.scope === "query");
     const dataSlots = slots.filter((s) => s.scope === "data");
     const queryText = querySlots.map((s) => s.get()).join("\n");
@@ -323,10 +333,13 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     });
     let replaced = 0;
     if (ctx.textModel) {
+      const t0 = Date.now();
       try {
         replaced += (await ctx.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
       } catch (e) {
         throw makeError(503, (e as Error).message, "api_error", "text_model_unavailable");
+      } finally {
+        stages.modelsMs = Date.now() - t0;
       }
     }
     for (const s of slots) {
@@ -343,7 +356,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         return enc.cloaked;
       });
     }
-    if (ctx.ocr) {
+    if (ctx.ocr && images.length) {
+      const t0 = Date.now();
       for (const b of images) {
         const src = b.source!;
         let r;
@@ -352,12 +366,14 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         } catch (e) {
           throw makeError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "api_error", "ocr_unavailable");
         }
+        if (r.cached) mix.imagesCached++;
         replaced += r.replaced;
         if (r.replaced) {
           src.data = r.image.toString("base64");
           src.media_type = "image/png";
         }
       }
+      stages.imagesMs = Date.now() - t0;
     }
     // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
     return { blocked: undefined, rules, replaced, sentText: slots.map((s) => s.get()).join("\n") };

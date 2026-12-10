@@ -8,6 +8,7 @@
  * Only text is handled: faces, signatures and photos on an ID card are not detected. A key still has
  * to allow images; with OCR set up those images are cloaked instead of passed through unchanged.
  */
+import crypto from "node:crypto";
 import type { CloakState } from "./cache.js";
 import { encodeText } from "./encoder.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -27,8 +28,17 @@ export interface ImageEdit {
   text: string | null;
 }
 
+export interface OcrRead {
+  width: number;
+  height: number;
+  lines: OcrLine[];
+  engine?: string;
+  /** read before: this answer came from the cache, the OCR did not run */
+  cached?: boolean;
+}
+
 export interface OcrClient {
-  read(image: Buffer): Promise<{ width: number; height: number; lines: OcrLine[]; engine?: string }>;
+  read(image: Buffer): Promise<OcrRead>;
   render(image: Buffer, edits: ImageEdit[]): Promise<Buffer>;
   /** the given boxes cut out of the image, as base64 PNGs (for the review queue) */
   crop?(image: Buffer, boxes: OcrLine["box"][]): Promise<string[]>;
@@ -57,6 +67,65 @@ export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined 
     async render(image, edits) {
       const j = await post("/render", { image: image.toString("base64"), edits });
       return Buffer.from(String(j.image ?? ""), "base64");
+    }
+  };
+}
+
+/**
+ * The OCR's reading of an image, remembered by the image's hash: a chat sends every earlier image
+ * again with each new message, and reading one takes about a second on a small server (one at a
+ * time). Kept in memory only (the lines hold the image's real text, like the vault), at most `max`
+ * images for `ttlMs`. A failed read is not remembered. The painted result is remembered too (same
+ * image, same stand-ins: same picture), up to `renderBytes` of PNGs.
+ */
+export function cachedOcr(client: OcrClient, opts: { max?: number; ttlMs?: number; renderBytes?: number } = {}): OcrClient {
+  const max = opts.max ?? 64;
+  const ttl = opts.ttlMs ?? 30 * 60_000;
+  const renderCap = opts.renderBytes ?? 64 * 1024 * 1024;
+  const seen = new Map<string, { at: number; read: Promise<OcrRead> }>();
+  const painted = new Map<string, { at: number; png: Buffer }>();
+  let paintedBytes = 0;
+  const hash = (b: Buffer | string) => crypto.createHash("sha256").update(b).digest("base64url");
+  const copy = (r: OcrRead): OcrRead => ({ ...r, lines: r.lines.map((l) => ({ ...l, box: [...l.box] as OcrLine["box"] })) });
+  return {
+    ...client,
+    async render(image, edits) {
+      const k = `${hash(image)}.${hash(JSON.stringify(edits))}`;
+      const hit = painted.get(k);
+      if (hit && Date.now() - hit.at < ttl) return hit.png;
+      const png = await client.render(image, edits);
+      if (hit) {
+        painted.delete(k);
+        paintedBytes -= hit.png.length;
+      }
+      if (png.length <= renderCap / 4) {
+        painted.set(k, { at: Date.now(), png });
+        paintedBytes += png.length;
+        for (const [old, v] of painted) {
+          if (paintedBytes <= renderCap) break;
+          painted.delete(old);
+          paintedBytes -= v.png.length;
+        }
+      }
+      return png;
+    },
+    async read(image) {
+      const k = hash(image);
+      const hit = seen.get(k);
+      if (hit && Date.now() - hit.at < ttl) {
+        seen.delete(k); // most recently used last
+        seen.set(k, hit);
+        return { ...copy(await hit.read), cached: true };
+      }
+      const read = client.read(image);
+      seen.set(k, { at: Date.now(), read });
+      if (seen.size > max) seen.delete(seen.keys().next().value!);
+      try {
+        return copy(await read);
+      } catch (e) {
+        if (seen.get(k)?.read === read) seen.delete(k);
+        throw e;
+      }
     }
   };
 }
@@ -112,6 +181,8 @@ export interface ImageResult {
   replaced: number;
   /** the image's text as the model will read it (stand-ins), for the trace */
   text: string;
+  /** the OCR reading came from the cache */
+  cached?: boolean;
 }
 
 /**
@@ -146,8 +217,10 @@ export function bareNumber(text: string): boolean {
 
 /** Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. */
 export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder): Promise<ImageResult> {
-  const lines = mergeRows((await ocr.read(image)).lines);
-  if (!lines.length) return { image, replaced: 0, text: "" };
+  const read = await ocr.read(image);
+  const cached = read.cached === true;
+  const lines = mergeRows(read.lines);
+  if (!lines.length) return { image, replaced: 0, text: "", cached };
   // the text model sees the whole image's text at once (names without a cue, kinds from context)
   if (textModel) await textModel([{ text: lines.map((l) => l.text).join("\n"), typed: true }], state);
   const edits: ImageEdit[] = [];
@@ -159,8 +232,8 @@ export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClien
     if (span) edits.push({ box: subBox(line, span.start, span.end), text: span.text.trim() || null });
     else if (bareNumber(line.text)) edits.push({ box: subBox(line, 0, line.text.length), text: null });
   }
-  if (!edits.length) return { image, replaced: 0, text: out.join("\n") };
-  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n") };
+  if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached };
+  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n"), cached };
 }
 
 /** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */

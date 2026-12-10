@@ -427,6 +427,8 @@ export function decisionTextDetector(
   opts?: {
     threshold?: number;
     maxCandidates?: number;
+    /** words asked about in a text routed as code or logs (default 6, never more than maxCandidates) */
+    maxCandidatesCode?: number;
     /** every word judged in a text, with the text (review capture: src/review-queue.ts) */
     onTrace?: (t: DecisionTrace[], text: string) => void;
     /** the data owner's notes (rules file "Guidance"), given with every question */
@@ -459,8 +461,10 @@ export function decisionTextDetector(
       if (answers.get(key) === p) answers.delete(key);
     });
   };
-  return async (text: string): Promise<TextSpan[]> => {
-    const cands = candidateSpans(text, opts?.maxCandidates ?? 15).filter((c) => !opts?.skip?.(c));
+  return async (text: string, info?: { kind?: string }): Promise<TextSpan[]> => {
+    const most = opts?.maxCandidates ?? 15;
+    const max = info?.kind === "code" || info?.kind === "log" ? Math.min(most, opts?.maxCandidatesCode ?? 6) : most;
+    const cands = candidateSpans(text, max).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;

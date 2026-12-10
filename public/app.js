@@ -2302,6 +2302,31 @@ function renderTrafficByConn(summary) {
     `</tbody></table>`;
 }
 
+const CONTENT_NAMES = { prose: "Writing", data: "Data (JSON, CSV, forms)", log: "Logs, stack traces", code: "Code", blob: "Encoded / minified", image: "Images" };
+
+function renderTrafficByContent(summary) {
+  const host = document.getElementById("trafficByContent");
+  if (!host) return;
+  const rows = summary.byContent || [];
+  if (!rows.length) {
+    host.innerHTML = `<div class="viz-empty">No calls yet.</div>`;
+    return;
+  }
+  const amount = (r) =>
+    r.kind === "image"
+      ? `${r.amount} image${r.amount === 1 ? "" : "s"}${r.cached ? ` (${r.cached} read before)` : ""}`
+      : r.kind.startsWith("file:")
+        ? `${r.amount} file${r.amount === 1 ? "" : "s"}`
+        : `${r.amount >= 10000 ? `${Math.round(r.amount / 1000)}k` : r.amount.toLocaleString()} chars`;
+  const name = (k) => CONTENT_NAMES[k] || (k.startsWith("file:") ? `.${k.slice(5)} file` : k);
+  host.innerHTML =
+    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Cloak's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
+    rows
+      .map((r) => `<tr><td>${escapeHtml(name(r.kind))}</td><td class="num">${r.calls}</td><td class="num">${escapeHtml(amount(r))}</td><td class="num">${fmtMs(r.cloakMedianMs)}</td><td class="num">${fmtMs(r.modelsMedianMs)}</td><td class="num">${fmtMs(r.imagesMedianMs)}</td></tr>`)
+      .join("") +
+    `</tbody></table>`;
+}
+
 function renderTrafficCalls(calls) {
   const host = document.getElementById("trafficCalls");
   if (!host) return;
@@ -2371,6 +2396,7 @@ async function loadTraffic() {
     renderTrafficKpis(data);
     renderTrafficChart(data.calls);
     renderTrafficByConn(data.summary);
+    renderTrafficByContent(data.summary);
     renderTrafficCalls(data.calls);
     renderTrafficTracing(data.tracing);
   } catch {

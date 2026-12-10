@@ -18,6 +18,7 @@ import { resolveLlmBaseUrl } from "./providers.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { addFile, addText, emptyMix } from "./content-profile.js";
 
 /**
  * OpenAI-compatible gateway. Apps point their base URL at /v1 (or /openai/v1) and use an internal
@@ -133,8 +134,9 @@ function decodeDataUrl(data: string): Buffer {
 }
 
 /** Walk the messages: text slots in place, file parts expanded, images refused unless allowed */
-async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[] }> {
+async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[] }> {
   const slots: Slot[] = [];
+  const fileNames: string[] = [];
   const images: ImageSlot[] = [];
   const files: AttachedTable[] = [];
   messages.forEach((m, i) => {
@@ -160,6 +162,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           const f = part.file ?? {};
           if (!f.file_data) throw new GatewayError(400, "Attach files inline (file_data). Uploaded file ids can't be checked for personal data.", "invalid_request_error", "file_id_unsupported");
           const filename = String(f.filename || "attachment.csv");
+          fileNames.push(filename);
           const buf = decodeDataUrl(f.file_data);
           const parts = m.content;
           if (TABLE_EXT.test(filename)) {
@@ -203,7 +206,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
       }
     }
   }
-  return { slots, files, images };
+  return { slots, files, images, fileNames };
 }
 
 /** Render a cloaked sheet as CSV text the model can read */
@@ -413,7 +416,18 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const rules = deps.rulesFor(key.owner);
 
       // 1. Find every piece of text and attached sheet
-      const { slots, files, images } = await collect(messages, key);
+      const { slots, files, images, fileNames } = await collect(messages, key);
+      // what this request holds (counts only, for the dashboard): text kinds, images, files
+      const mix = emptyMix();
+      for (const sl of slots) addText(mix, sl.get());
+      for (const n of fileNames) addFile(mix, n);
+      mix.images = images.length;
+      const stages: { modelsMs?: number; imagesMs?: number } = {};
+      const rec0 = callContext(req);
+      if (rec0) {
+        rec0.content = mix;
+        rec0.stages = stages;
+      }
 
       // 2. Guardrails before anything is cloaked or sent: newest user message as the query,
       //    history / tool output / attached text and sheet cells as data
@@ -439,10 +453,13 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       //    A custom text model, if set up, first adds what the rules can't see (seeded in the vault)
       let replaced = 0;
       if (deps.textModel) {
+        const t0 = Date.now();
         try {
           replaced += (await deps.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
         } catch (e) {
           throw new GatewayError(503, (e as Error).message, "text_model_unavailable", "text_model_unavailable");
+        } finally {
+          stages.modelsMs = Date.now() - t0;
         }
       }
       for (const s of slots) {
@@ -452,7 +469,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         replaced += enc.matchCount;
         s.set(enc.cloaked);
       }
-      if (deps.ocr) {
+      if (deps.ocr && images.length) {
+        const t0 = Date.now();
         for (const im of images) {
           let r;
           try {
@@ -460,9 +478,11 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           } catch (e) {
             throw new GatewayError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "ocr_unavailable", "ocr_unavailable");
           }
+          if (r.cached) mix.imagesCached++;
           replaced += r.replaced;
           if (r.replaced) im.set(r.image);
         }
+        stages.imagesMs = Date.now() - t0;
       }
       const engine = new CloakEngine(state);
       for (let i = 0; i < files.length; i++) {

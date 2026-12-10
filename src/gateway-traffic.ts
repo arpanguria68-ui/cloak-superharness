@@ -6,6 +6,15 @@
  */
 import crypto from "node:crypto";
 import type { Request } from "express";
+import { mixKinds, type ContentMix } from "./content-profile.js";
+
+/** time spent in each slow step before forwarding */
+export interface StageTimes {
+  /** text and decision models (seeding the vault) */
+  modelsMs?: number;
+  /** reading and painting images */
+  imagesMs?: number;
+}
 
 export type CallStatus = "ok" | "blocked" | "error" | "refused";
 
@@ -42,6 +51,9 @@ export interface GatewayCall {
   /** the provider's reply before real values were put back (stand-ins) */
   reply?: string;
   trace?: { langfuse?: string; langsmith?: string; error?: string };
+  /** what the request held: characters per text kind, images, files (no text) */
+  content?: ContentMix;
+  stages?: StageTimes;
 }
 
 /** Filled in by the gateway handlers as a request goes through */
@@ -65,6 +77,8 @@ export interface CallContext {
   sent?: string;
   reply?: string;
   error?: string;
+  content?: ContentMix;
+  stages?: StageTimes;
 }
 
 const TEXT_CAP = 2000;
@@ -115,7 +129,9 @@ export function finishCall(ctx: CallContext, path: string, httpStatus: number): 
     inputTokens: ctx.inputTokens,
     outputTokens: ctx.outputTokens,
     sent: capText(ctx.sent),
-    reply: capText(ctx.reply)
+    reply: capText(ctx.reply),
+    content: ctx.content,
+    stages: ctx.stages
   };
 }
 
@@ -131,6 +147,47 @@ export interface TrafficSummary {
   medianMs: number | null;
   p95Ms: number | null;
   byConnection: Array<{ name: string; calls: number; failed: number; medianMs: number | null; p95Ms: number | null; valuesHidden: number }>;
+  /** what came in: per kind of content, the calls that held it, how much, and Cloak's own time */
+  byContent: ContentRow[];
+}
+
+export interface ContentRow {
+  /** prose, data, log, code, blob, image, file:<ext> */
+  kind: string;
+  calls: number;
+  /** characters (text kinds), images (image) or files (file:<ext>) */
+  amount: number;
+  /** images whose reading came from the cache */
+  cached?: number;
+  /** Cloak's own time (before forwarding) on calls holding this kind */
+  cloakMedianMs: number | null;
+  modelsMedianMs: number | null;
+  imagesMedianMs: number | null;
+}
+
+/** Content kinds across calls, most frequent first */
+export function contentRows(calls: GatewayCall[]): ContentRow[] {
+  const rows = new Map<string, { calls: number; amount: number; cached: number; cloak: number[]; models: number[]; images: number[] }>();
+  for (const c of calls) {
+    if (!c.content) continue;
+    for (const kind of mixKinds(c.content)) {
+      let r = rows.get(kind);
+      if (!r) rows.set(kind, (r = { calls: 0, amount: 0, cached: 0, cloak: [], models: [], images: [] }));
+      r.calls++;
+      if (kind === "image") {
+        r.amount += c.content.images;
+        r.cached += c.content.imagesCached;
+      } else if (kind.startsWith("file:")) r.amount += c.content.files[kind.slice(5)] ?? 0;
+      else r.amount += c.content.text[kind as keyof ContentMix["text"]] ?? 0;
+      if (c.cloakMs !== undefined) r.cloak.push(c.cloakMs);
+      if (c.stages?.modelsMs !== undefined) r.models.push(c.stages.modelsMs);
+      if (c.stages?.imagesMs !== undefined) r.images.push(c.stages.imagesMs);
+    }
+  }
+  const med = (a: number[]) => pct([...a].sort((x, y) => x - y), 0.5);
+  return [...rows.entries()]
+    .map(([kind, r]) => ({ kind, calls: r.calls, amount: r.amount, ...(kind === "image" ? { cached: r.cached } : {}), cloakMedianMs: med(r.cloak), modelsMedianMs: med(r.models), imagesMedianMs: med(r.images) }))
+    .sort((a, b) => b.calls - a.calls);
 }
 
 export function summarize(calls: GatewayCall[]): TrafficSummary {
@@ -155,7 +212,8 @@ export function summarize(calls: GatewayCall[]): TrafficSummary {
         const ms = list.filter((c) => c.status === "ok").map((c) => c.ms).sort((a, b) => a - b);
         return { name, calls: list.length, failed: list.filter((c) => c.status !== "ok").length, medianMs: pct(ms, 0.5), p95Ms: pct(ms, 0.95), valuesHidden: list.reduce((s, c) => s + c.replaced, 0) };
       })
-      .sort((a, b) => b.calls - a.calls)
+      .sort((a, b) => b.calls - a.calls),
+    byContent: contentRows(calls)
   };
 }
 

@@ -111,6 +111,9 @@ services:
       - CLOAK_REVIEW_OCR=${CLOAK_REVIEW_OCR:-}
       - CLOAK_REVIEW_OCR_SCORE=${CLOAK_REVIEW_OCR_SCORE:-}
       - CLOAK_REVIEW_OCR_PER_IMAGE=${CLOAK_REVIEW_OCR_PER_IMAGE:-}
+      - CLOAK_CONTENT_ROUTING=${CLOAK_CONTENT_ROUTING:-}
+      - CLOAK_DECISION_MAX_WORDS_CODE=${CLOAK_DECISION_MAX_WORDS_CODE:-}
+      - OCR_CACHE_IMAGES=${OCR_CACHE_IMAGES:-}
       # Sign-in through an OpenID Connect provider (Keycloak profile below, Auth0, Okta, Entra ID, Google...).
       # Off while CLOAK_OIDC_ISSUER is blank. See README, "Sign in with an identity provider".
       - CLOAK_PUBLIC_URL=https://${CLOAK_DOMAIN}
