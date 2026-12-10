@@ -6,10 +6,16 @@
  * read them as typed text (they are full of model names and paths, not people).
  */
 
-/** One bracketed block, or only XML-style tagged blocks, and nothing else */
+/** Untagged notes harnesses add as user messages, by their fixed opening line. DeepSeek Harness's
+ *  time context ("Time sampled while preparing turn 1, step 1: 2026-…") comes after the person's
+ *  message: taken as typed, it became the question and its time zone was cloaked as an address. */
+const UNTAGGED_NOTES = [/^Time sampled while preparing turn \d+, step \d+: /];
+
+/** One bracketed block, only XML-style tagged blocks, or a known untagged note, and nothing else */
 export function isHarnessNote(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
+  if (UNTAGGED_NOTES.some((r) => r.test(t))) return true;
   if (/^\[[^[\]]*\]$/s.test(t)) return true;
   return /^(?:<([a-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1>\s*)+$/i.test(t);
 }

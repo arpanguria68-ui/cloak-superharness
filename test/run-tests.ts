@@ -3814,3 +3814,17 @@ test("69. A person's stand-in never reuses a word of another real name in the sa
     }
   }
 });
+
+test("70. DeepSeek Harness's time context is a harness note, and loopback addresses stay as they are", async () => {
+  const { isHarnessNote, newestTypedUserIndex } = await import("../src/harness-notes.js");
+  const time = "Time sampled while preparing turn 3, step 1: 2026-12-10T10:46:56+05:30[Asia/Calcutta]\nBrowser time zone for this request: Asia/Calcutta.\nElapsed since the preceding model-visible message: 2m.";
+  assert.ok(isHarnessNote(time));
+  assert.ok(!isHarnessNote("Time sampled while I was away, call Ravi Kumar"), "only the exact opening line");
+  const msgs = [{ role: "user", c: "<system-reminder>x</system-reminder>" }, { role: "user", c: "Email Meera Iyer" }, { role: "user", c: time }];
+  assert.equal(newestTypedUserIndex(msgs, (m) => m.role, (m) => [m.c]), 1, "the prompt is the question, not the time note");
+  const state = new CloakState({ salt: "loopback" });
+  const text = 'GUI at "http://127.0.0.1:60826" and http://localhost:3000/x, server https://api.acme-corp.in/v1 and 10.20.30.40';
+  const { cloaked } = await encodeText(text, state);
+  assert.ok(cloaked.includes("http://127.0.0.1:60826") && cloaked.includes("http://localhost:3000/x"), cloaked);
+  assert.ok(!cloaked.includes("api.acme-corp.in") && !cloaked.includes("10.20.30.40"), cloaked);
+});

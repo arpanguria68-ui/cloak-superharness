@@ -6,7 +6,7 @@ import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
-import { detectRegexHits } from "./regex.js";
+import { detectRegexHits, LOOPBACK } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
 
 // v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
@@ -476,7 +476,8 @@ async function runOpenMasqRaw(
     for (const m of res.matches) {
       // openmasq may "detect" a span holding OUR sentinel ("password=__CLK_RX_0__", a connection
       // string around one). That span is already handled: undo openmasq's rewrite, never vault it.
-      if (SENTINEL_RX.test(m.value) || (m.category && skipCategories?.has(m.category))) {
+      // a loopback address is not personal data either (see LOOPBACK)
+      if (SENTINEL_RX.test(m.value) || LOOPBACK.test(m.value.trim()) || (m.category && skipCategories?.has(m.category))) {
         if (m.placeholder) out = out.split(m.placeholder).join(m.value);
         continue;
       }
