@@ -70,7 +70,12 @@ function nameWordMap(real: string, fake: string): Map<string, string> | null {
   const f = nameWords(fake);
   if (r.length < 2 || f.length < 2) return null;
   const map = new Map<string, string>();
-  r.forEach((w, i) => map.set(w, i === 0 ? f[0] : i === r.length - 1 ? f[f.length - 1] : f[i] ?? f[f.length - 1]));
+  // a middle word maps only to a middle word of the stand-in (else "I'm Tanvi Shah" -> "Shreya Gill"
+  // mapped both "tanvi" and "shah" to "gill": "gill.gill@")
+  r.forEach((w, i) => {
+    const to = i === 0 ? f[0] : i === r.length - 1 ? f[f.length - 1] : i < f.length - 1 ? f[i] : undefined;
+    if (to && !map.has(w)) map.set(w, to);
+  });
   return map;
 }
 
@@ -108,13 +113,19 @@ function mapLocalWords(words: string[], map: Map<string, string>): string[] | nu
 function emailLocalFromKnownName(email: string, state: CloakState): string | null {
   const parts = emailLocalParts(email);
   if (!parts) return null;
+  // the closest name wins: one with as many words as the address, then the shortest ("Tanvi Shah"
+  // before "I'm Tanvi Shah" for tanvi.shah@)
+  let best: { local: string; score: number } | null = null;
   for (const rec of state.vault.allRecords()) {
     if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
     const map = nameWordMap(rec.real, rec.fake);
     const out = map && mapLocalWords(parts.words, map);
-    if (out) return out.map((w, i) => w + (parts.seps[i] ?? "")).join("");
+    if (!out) continue;
+    const n = nameWords(rec.real).length;
+    const score = (n === parts.words.length ? 0 : 100) + n;
+    if (!best || score < best.score) best = { local: out.map((w, i) => w + (parts.seps[i] ?? "")).join(""), score };
   }
-  return null;
+  return best?.local ?? null;
 }
 
 /** The other way round: a name whose address was cloaked first takes its stand-in from that address's
@@ -242,6 +253,9 @@ function knownAsOther(value: string, state: CloakState): boolean {
   return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.handling === "replace" && r.real.trim().toLowerCase() === v);
 }
 
+// An email address in free text (a UPI id like name@okbank has no dot after the "@" and is not one)
+const EMAIL_SPAN = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
+
 function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
@@ -250,7 +264,12 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
   // 1. Single-pass non-overlapping replacement against original text so shorter vault entries
   //    never double-cloak inside an already-substituted synthetic token.
   const claimed: Array<{ start: number; end: number; fake: string }> = [];
-  const overlapsClaimed = (s: number, e: number) => claimed.some((c) => s < c.end && e > c.start);
+  // Email addresses are held back whole first: a name or a remembered value inside one ("priya" in
+  // priya@corp.in) must not replace a piece of it ("Kiara Saxena@corp.in"). They are cloaked whole
+  // after the names (1a2), so an address built from a name follows that name's stand-in.
+  const emails = [...working.matchAll(EMAIL_SPAN)].map((m) => ({ start: m.index!, end: m.index! + m[0].length, value: m[0] }));
+  const overlapsClaimed = (s: number, e: number) =>
+    claimed.some((c) => s < c.end && e > c.start) || emails.some((c) => s < c.end && e > c.start);
 
   // 1a. Whole person names claim their span FIRST. If vault replay ran first, a first-name-only
   //     vault entry ("Rahul") would split "Rahul Mehta" and leave the real surname uncloaked.
@@ -280,6 +299,14 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
     const fake = encodeValue(hit.match, "PersonName", state);
     if (!fake || fake === hit.match) continue;
     claimed.push({ start: hit.start, end: hit.end, fake });
+    matches++;
+  }
+
+  // 1a2. The held-back email addresses, each cloaked whole
+  for (const em of emails.splice(0)) {
+    const fake = encodeValue(em.value, "Email", state, { identitySeed: opts?.identitySeed });
+    if (!fake || fake === em.value) continue;
+    claimed.push({ start: em.start, end: em.end, fake });
     matches++;
   }
 

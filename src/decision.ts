@@ -15,7 +15,7 @@
  * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
-import { isNameStopword } from "./names.js";
+import { detectPersonNames, isNameStopword } from "./names.js";
 
 export type DecisionMethod = "logprobs" | "json";
 export interface DecisionBackend {
@@ -214,6 +214,8 @@ export function contextHint(text: string, span: string): string {
 
 const STOP = new Set(
   ("a an the i me my we our you your he him his she her they them their it its this that these those is are was were be been am do does did have has had " +
+    // contractions that start a sentence before a name ("I'm Tanvi Shah" made "I'm Tanvi Shah" one name)
+    "i'm i’m im i've i’ve i'd i’d i'll i’ll it's it’s that's that’s here's here’s this's " +
     "and or but if then so to for with from of on in at by about as into over under after before please thanks thank hello hi dear regards ask call email " +
     "write draft send reply tell show find list summarise summarize explain help can could would should will shall may might must not no yes ok okay " +
     "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
@@ -236,12 +238,15 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
 /**
  * A lower-case run joined by "/", "\" or ":", or with a dotted number in it, is a model id, path,
  * version or URL ("qwen2.5:3b", "thinkingmachines/inkling-2-small", "src/server.ts", "v1.2.3"), not
- * someone. Blanked (same length) before looking for candidates. A run with a capital stays
- * ("Ref:KX77AB", "Meera/Rohan"), and so does an email (no "/", ":" or dotted number in it).
+ * someone. Blanked (same length) before looking for candidates, as are email addresses. A run
+ * with a capital stays ("Ref:KX77AB", "Meera/Rohan").
  */
 const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
+/** An email address: the rules cloak it whole, so none of its words is a candidate (asking about
+ *  "sana-qureshi" or "priya" in an address cloaked the piece and broke the address apart) */
+export const EMAIL_IN_TEXT = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 export function maskTechnical(text: string): string {
-  return text.replace(TECHNICAL, (run) => {
+  return text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length)).replace(TECHNICAL, (run) => {
     const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
     const technical = /\p{L}/u.test(core) && (/[^\s][/\\:][^\s]/u.test(core) || /\d\.\d|\p{L}\d*\.\d/u.test(core));
     return technical ? " ".repeat(run.length) : run;
@@ -447,6 +452,9 @@ export function decisionTextDetector(
           let label = KIND_LABELS[kind.choice];
           // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
           if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
+          // a span the name rules read as a whole person's name is a person, whatever kind the model
+          // picked ("Priya's manager Deepak Joshi" came back ORG and got a company's stand-in)
+          if ((label === "ORG" || label === "ADDRESS") && detectPersonNames(span).some((h) => h.match === span)) label = "PERSON";
           return { pPersonal, label, method: kind.method, ms: yes.ms + kind.ms };
         })();
         remember(key, p);

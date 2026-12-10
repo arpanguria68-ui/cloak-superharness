@@ -1,0 +1,44 @@
+{
+  "about": "Typed prompts (the gateway's /v1 path): every value in hide must be gone from what the model receives; keep words should reach it unchanged (a cloaked keep word is a false flag, reported but not a failure); each [name, email] pair in pairs must get matching stand-ins; the text must restore exactly, and a reply written with the stand-ins must restore to the real values. All people are made up, except the public figures in keep.",
+  "cases": [
+    { "id": "NE1", "group": "name-email", "text": "Write a short, friendly email to Meera Iyer (meera.iyer@example.com) confirming our call and stay at Marriott on Friday at 3 pm.", "hide": ["Meera Iyer", "meera.iyer@example.com"], "keep": ["Marriott", "Friday"], "pairs": [["Meera Iyer", "meera.iyer@example.com"]] },
+    { "id": "NE2", "group": "name-email", "text": "Draft a reminder to Rohit Sharma-Nair at rohit_nair@gmail.com about the pending invoice.", "hide": ["rohit_nair@gmail.com"], "keep": ["invoice"], "pairs": [] },
+    { "id": "NE3", "group": "name-email", "text": "Please reply to Kavitha Ramanathan, her address is kavitha.ramanathan@tcsmail.in, and thank her for the referral.", "hide": ["Kavitha Ramanathan", "kavitha.ramanathan@tcsmail.in"], "keep": [], "pairs": [["Kavitha Ramanathan", "kavitha.ramanathan@tcsmail.in"]] },
+    { "id": "NE4", "group": "name-email", "text": "Send the offer letter to Arjun Desai (a.desai@zenbyte.io) and copy hr@zenbyte.io.", "hide": ["Arjun Desai", "a.desai@zenbyte.io"], "keep": ["offer letter"], "pairs": [["Arjun Desai", "a.desai@zenbyte.io"]] },
+    { "id": "NE5", "group": "name-email", "text": "Can you write to Sana Qureshi at sana-qureshi@outlook.com to reschedule the dentist visit to Monday?", "hide": ["Sana Qureshi", "sana-qureshi@outlook.com"], "keep": ["Monday", "dentist"], "pairs": [["Sana Qureshi", "sana-qureshi@outlook.com"]] },
+    { "id": "NE6", "group": "name-email", "text": "Email priya@brightlabs.in and Priya Venkatesh's manager Deepak Joshi (deepak.joshi@brightlabs.in) about the outage.", "hide": ["Priya Venkatesh", "Deepak Joshi", "deepak.joshi@brightlabs.in", "priya@brightlabs.in"], "keep": ["outage"], "pairs": [["Deepak Joshi", "deepak.joshi@brightlabs.in"]] },
+    { "id": "NE7", "group": "name-email", "text": "My contact is ananya.krishnan@yahoo.in; my name is Ananya Krishnan. Write a cover letter for a data analyst role.", "hide": ["Ananya Krishnan", "ananya.krishnan@yahoo.in"], "keep": ["data analyst"], "pairs": [["Ananya Krishnan", "ananya.krishnan@yahoo.in"]] },
+    { "id": "NE8", "group": "name-email", "text": "Tell VIKRAM MALHOTRA (Vikram.Malhotra@Finserve.co.in) that his loan file is complete.", "hide": ["VIKRAM MALHOTRA", "Vikram.Malhotra@Finserve.co.in"], "keep": ["loan"], "pairs": [] },
+    { "id": "NE9", "group": "name-email", "text": "Forward the agenda to Neha Bose, Karan Mehra and Divya Pillai: neha.bose@acme.in, karan.mehra@acme.in, divya.pillai@acme.in.", "hide": ["Neha Bose", "Karan Mehra", "Divya Pillai", "neha.bose@acme.in", "karan.mehra@acme.in", "divya.pillai@acme.in"], "keep": ["agenda"], "pairs": [["Neha Bose", "neha.bose@acme.in"], ["Karan Mehra", "karan.mehra@acme.in"], ["Divya Pillai", "divya.pillai@acme.in"]] },
+    { "id": "NE10", "group": "name-email", "text": "Write to Farhan Ali at farhan.ali1992@gmail.com wishing him a happy birthday.", "hide": ["Farhan Ali", "farhan.ali1992@gmail.com"], "keep": ["birthday"], "pairs": [] },
+
+    { "id": "NM1", "group": "names", "text": "Remind Ishaan that the rent is due on the 5th.", "hide": ["Ishaan"], "keep": ["rent"], "pairs": [] },
+    { "id": "NM2", "group": "names", "text": "Dr. Anil Menon asked me to summarise his discharge notes for my father.", "hide": ["Anil Menon"], "keep": ["discharge"], "pairs": [] },
+    { "id": "NM3", "group": "names", "text": "K. Ramesh from accounts wants the GST working by tomorrow.", "hide": ["Ramesh"], "keep": ["GST"], "pairs": [] },
+    { "id": "NM4", "group": "names", "text": "yaar, bunty ko bolo ki kal 10 baje office aa jaye", "hide": ["bunty"], "keep": ["office"], "pairs": [] },
+    { "id": "NM5", "group": "names", "text": "Translate this for Mrs. Lakshmi Subramaniam: your appointment is confirmed.", "hide": ["Lakshmi Subramaniam"], "keep": ["appointment"], "pairs": [] },
+    { "id": "NM6", "group": "names", "text": "Write a thank-you note to Gurpreet Kaur Sandhu for organising the Diwali party.", "hide": ["Gurpreet Kaur Sandhu"], "keep": ["Diwali"], "pairs": [] },
+    { "id": "NM7", "group": "names", "text": "Chinmayi and her husband Abhijit are joining us for dinner in May.", "hide": ["Chinmayi", "Abhijit"], "keep": ["May", "dinner"], "pairs": [] },
+
+    { "id": "KP1", "group": "keep", "text": "Write a poem inspired by Sachin Tendulkar's last innings at Wankhede.", "hide": [], "keep": ["Sachin Tendulkar", "Wankhede"], "pairs": [] },
+    { "id": "KP2", "group": "keep", "text": "Compare Jira, Slack and Notion for a ten-person startup.", "hide": [], "keep": ["Jira", "Slack", "Notion"], "pairs": [] },
+    { "id": "KP3", "group": "keep", "text": "Plan a three-day trip to Jaipur and Udaipur in March.", "hide": [], "keep": ["Jaipur", "Udaipur", "March"], "pairs": [] },
+    { "id": "KP4", "group": "keep", "text": "Explain how Narendra Modi's government changed UPI adoption.", "hide": [], "keep": ["Narendra Modi", "UPI"], "pairs": [] },
+    { "id": "KP5", "group": "keep", "text": "Our product manager and the senior developer will review the Postgres migration.", "hide": [], "keep": ["product manager", "Postgres"], "pairs": [] },
+    { "id": "KP6", "group": "keep", "text": "Will the Grace hotel in Goa have rooms in June?", "hide": [], "keep": ["Goa", "June"], "pairs": [] },
+
+    { "id": "ID1", "group": "ids", "text": "Call Suresh Patil on +91 98220 45117 about policy POL-4471902.", "hide": ["Suresh Patil", "98220 45117", "POL-4471902"], "keep": [], "pairs": [] },
+    { "id": "ID2", "group": "ids", "text": "My PAN is ABCPK7781Q and Aadhaar 4421 7789 1023; fill the KYC form for me.", "hide": ["ABCPK7781Q", "4421 7789 1023"], "keep": ["KYC"], "pairs": [] },
+    { "id": "ID3", "group": "ids", "text": "Transfer 12,000 to account 50100398812231, IFSC HDFC0004412, beneficiary Nikhil Agarwal.", "hide": ["50100398812231", "Nikhil Agarwal"], "keep": [], "pairs": [] },
+    { "id": "ID4", "group": "ids", "text": "Pay rent via UPI to rakesh.g@okhdfcbank and note booking ref PNR 8842156390.", "hide": ["rakesh.g@okhdfcbank", "8842156390"], "keep": ["rent"], "pairs": [] },
+    { "id": "ID5", "group": "ids", "text": "Check claim CLM-778213 for Mohan Iyengar and update the status.", "hide": ["CLM-778213", "Mohan Iyengar"], "keep": ["claim"], "pairs": [] },
+
+    { "id": "AD1", "group": "address-org", "text": "Shruti moved to Wakad last month; send her new address, Flat 402, Palm Grove, Wakad, Pune 411057, to the courier.", "hide": ["Shruti", "Flat 402, Palm Grove", "411057"], "keep": ["courier"], "pairs": [] },
+    { "id": "AD2", "group": "address-org", "text": "Rahul works at Bluefin Logistics and banks with Kotak; draft his salary-transfer letter.", "hide": ["Rahul", "Bluefin Logistics"], "keep": ["salary"], "pairs": [] },
+    { "id": "AD3", "group": "address-org", "text": "My daughter Aarohi studies at Delhi Public School, Sector 45, Gurugram; write a leave application.", "hide": ["Aarohi"], "keep": ["leave application"], "pairs": [] },
+
+    { "id": "MX1", "group": "mixed", "text": "Hi, I'm Tanvi Shah (tanvi.shah@gmail.com, +91 99300 11842). Book a table for two at The Bombay Canteen on Saturday and send the confirmation to my husband Rajiv Shah at rajiv.shah@gmail.com.", "hide": ["Tanvi Shah", "tanvi.shah@gmail.com", "99300 11842", "Rajiv Shah", "rajiv.shah@gmail.com"], "keep": ["Saturday"], "pairs": [["Tanvi Shah", "tanvi.shah@gmail.com"], ["Rajiv Shah", "rajiv.shah@gmail.com"]] },
+    { "id": "MX2", "group": "mixed", "text": "Summarise this complaint: \"I, Manoj Kumar Verma, account 31027745521, was charged twice on 3 March. Reach me at manojkverma@rediffmail.com.\"", "hide": ["Manoj Kumar Verma", "31027745521", "manojkverma@rediffmail.com"], "keep": ["March"], "pairs": [] },
+    { "id": "MX3", "group": "mixed", "text": "Reply to the thread: Pooja Hegde wrote that pooja.hegde@nimbus.ai is her new address and Siddharth should use it from now on.", "hide": ["Pooja Hegde", "pooja.hegde@nimbus.ai", "Siddharth"], "keep": [], "pairs": [["Pooja Hegde", "pooja.hegde@nimbus.ai"]] }
+  ]
+}

@@ -228,7 +228,11 @@ function usable(span: string, text: string, state: CloakState): boolean {
   if (STOP.has(s.toLowerCase())) return false;
   if (/__CLK_|\[SUPPRESSED\]|^TOK-/.test(s)) return false;
   if (state.vault.hasFake(s)) return false; // already a stand-in (e.g. a fake echoed back in history)
-  return text.includes(s);
+  if (!text.includes(s)) return false;
+  // a piece of an email address ("priya" in priya@corp.in): the rules cloak the address whole, and
+  // cloaking the piece first would break it apart ("Kiara Saxena@corp.in")
+  const outside = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, (m) => " ".repeat(m.length));
+  return outside.includes(s);
 }
 
 export interface TextModelRun {

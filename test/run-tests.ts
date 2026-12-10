@@ -3516,7 +3516,8 @@ test("62. Harness notes, model names and email stand-ins: the person's question 
   for (const c of cands) assert.ok(!/qwen|thinkingmachines|inkling/.test(c), `${c} is a model name`);
   assert.deepEqual(candidateSpans("Use qwen2.5 for src/server.ts on v1.2.3 via https://api.example.com/v1"), []);
   assert.ok(candidateSpans("Check Ref:KX77AB for Meera/Rohan.").includes("KX77AB"));
-  assert.equal(maskTechnical("ask meera.iyer@example.com"), "ask meera.iyer@example.com", "an email is not technical");
+  // an email address is cloaked whole by the rules: blanked (same length) so no piece of it is asked about
+  assert.equal(maskTechnical("ask meera.iyer@example.com"), `ask ${" ".repeat(22)}`, "an email is blanked");
   assert.equal(maskTechnical("by qwen2.5:3b; ok").length, "by qwen2.5:3b; ok".length, "same length: excerpts line up");
 
   // email stand-ins: a public provider keeps its domain, an example domain gets another example domain
@@ -3770,4 +3771,28 @@ test("67. An address built from a cloaked name follows that name's stand-in (one
   const mail = encodeValue("rohan.kapoor@gmail.com", "Email", s2);
   const [mf, ml] = mail.split("@")[0].split(".");
   assert.equal(encodeValue("Rohan Kapoor", "PersonName", s2), `${mf[0].toUpperCase()}${mf.slice(1)} ${ml[0].toUpperCase()}${ml.slice(1)}`);
+});
+
+test("68. Typed prompts keep email addresses whole: no model question about their pieces, no name inside one, \"I'm\" is not a name, a recognised name is a person", async () => {
+  const { decisionTextDetector, candidateSpans } = await import("../src/decision.js");
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const text = "Hi, I'm Tanvi Shah (tanvi.shah@gmail.com). Email priya@brightlabs.in and Priya Venkatesh's manager Deepak Joshi (deepak.joshi@brightlabs.in), cc sana-qureshi@outlook.com.";
+  const cands = candidateSpans(text);
+  assert.deepEqual(cands.sort(), ["Deepak Joshi", "Priya Venkatesh", "Tanvi Shah"], cands.join(" | "));
+
+  // a model that calls every word personal and every name a company: names still come out as people
+  const found = await decisionTextDetector(judgeBy((s) => (s ? "ORG" : "")))(text);
+  for (const n of ["Tanvi Shah", "Priya Venkatesh", "Deepak Joshi"]) assert.ok(found.some((f) => f.text === n && f.label === "PERSON"), `${n}: ${JSON.stringify(found)}`);
+
+  // a model finding that is only a piece of an address ("priya", "sana-qureshi") is not seeded
+  const state = new CloakState({ salt: "email-whole-salt" });
+  await textModelSeeder(async () => [{ text: "priya", label: "PERSON" }, { text: "sana-qureshi", label: "PERSON" }, { text: "Priya Venkatesh", label: "PERSON" }])([text], state);
+  assert.ok(!state.vault.getByReal("PersonName", "priya") && !state.vault.getByReal("PersonName", "sana-qureshi"));
+
+  // even with a lone first name already in the vault, the address is replaced whole, never split
+  encodeValue("priya", "PersonName", state);
+  const enc = await encodeText(text, state);
+  for (const m of enc.cloaked.matchAll(/\S+@\S+/g)) assert.ok(!/\s/.test(m[0]) && /^\(?[\w.+-]+@[\w-]+(\.[\w-]+)+[),.]*$/.test(m[0]), `broken address: ${m[0]}`);
+  assert.ok(!/priya|qureshi|tanvi|joshi/i.test(enc.cloaked), enc.cloaked);
+  assert.equal(decodeText(enc.cloaked, state).restored, text);
 });
