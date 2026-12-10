@@ -271,12 +271,14 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
           cache.set(k, spans);
           if (cache.size > max) cache.delete(cache.keys().next().value!);
         }
+        // every person the model found in this text: no one's stand-in reuses another one's name
+        const nameWordsHere = spans.filter((sp) => conceptForLabel(sp.label) === "PersonName").flatMap((sp) => sp.text.toLowerCase().split(/\s+/));
         for (const sp of spans) {
           const s = sp.text.trim();
           if (!usable(s, text, state)) continue;
           const concept = conceptForLabel(sp.label);
           if (state.vault.getByReal(concept, s)) continue;
-          const fake = encodeValue(s, concept, state);
+          const fake = encodeValue(s, concept, state, concept === "PersonName" ? { avoidNameWords: nameWordsHere } : undefined);
           if (fake && fake !== s) run.added++;
         }
       })

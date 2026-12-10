@@ -3796,3 +3796,21 @@ test("68. Typed prompts keep email addresses whole: no model question about thei
   assert.ok(!/priya|qureshi|tanvi|joshi/i.test(enc.cloaked), enc.cloaked);
   assert.equal(decodeText(enc.cloaked, state).restored, text);
 });
+
+test("69. A person's stand-in never reuses a word of another real name in the same text", async () => {
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const people = ["Neha Bose", "Karan Mehra", "Divya Pillai", "Rohan Gupta", "Pooja Arora", "Rahul Verma", "Priya Shah", "Amit Joshi"];
+  const words = people.flatMap((p) => p.toLowerCase().split(" "));
+  for (let i = 0; i < 25; i++) {
+    const state = new CloakState({ salt: `avoid-salt-${i}` });
+    const text = `Forward the agenda to ${people.join(", ")}.`;
+    // through the model seeder (all names known up front) and through the name rules (encodeText)
+    if (i % 2) await textModelSeeder(async () => people.map((p) => ({ text: p, label: "PERSON" })))([text], state);
+    const enc = await encodeText(text, state);
+    for (const p of people) {
+      const fake = state.vault.getByReal("PersonName", p)?.fake ?? "";
+      assert.ok(fake, `${p} not cloaked: ${enc.cloaked}`);
+      for (const w of fake.toLowerCase().replace(/\./g, "").split(" ")) assert.ok(w.length < 3 || !words.includes(w), `${p} -> ${fake} reuses "${w}"`);
+    }
+  }
+});

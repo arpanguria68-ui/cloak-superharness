@@ -18,6 +18,9 @@ export interface EncodeValueOpts {
   fakeCompany?: string;
   stateCode?: string;
   handlingOverride?: HandlingMode;
+  /** words of other real names in the same text, not yet in the vault: a person's stand-in never
+   *  reuses one ("Neha Bose, Karan Mehra" made Karan "Neha Mukherjee") */
+  avoidNameWords?: Iterable<string>;
 }
 
 function hasUsableSubstringOverlap(real: string, fake: string): boolean {
@@ -145,6 +148,15 @@ function nameFromKnownEmail(name: string, state: CloakState): string | null {
   return null;
 }
 
+/** True when a stand-in name holds a word of another real name in the same text. Only the same text:
+ *  a table of thousands of customers holds nearly every common first name, and avoiding them all
+ *  would leave no stand-in names to pick from. */
+function reusesRealNameWord(fake: string, avoidWords?: Iterable<string>): boolean {
+  if (!avoidWords) return false;
+  const avoid = new Set([...avoidWords].map((w) => w.toLowerCase().replace(/[^\p{L}]/gu, "")));
+  return nameWords(fake).some((w) => w.length >= 3 && avoid.has(w));
+}
+
 export function encodeValue(
   realInput: unknown,
   concept: string,
@@ -204,6 +216,8 @@ export function encodeValue(
     // 3. A fake must never be someone's real value: a patient's stand-in that is also a real
     //    customer's name would put that customer next to the patient's data
     if (state.vault.isKnownReal(candidate)) continue;
+    // 4. nor reuse a word of another real person's name in the same text
+    if (concept === "PersonName" && reusesRealNameWord(candidate, opts?.avoidNameWords)) continue;
 
     state.vault.put(real, candidate, concept, handling);
     return candidate;
@@ -275,7 +289,9 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
   //     vault entry ("Rahul") would split "Rahul Mehta" and leave the real surname uncloaked.
   //     Offline rules (honorifics, surnames, known first names, person cues). Names in prose belong
   //     to other people, so they're seeded by value (an existing PersonName entry is reused).
-  for (const detected of detectPersonNames(working)) {
+  const detectedNames = detectPersonNames(working);
+  const textNameWords = detectedNames.flatMap((d) => nameWords(d.match));
+  for (const detected of detectedNames) {
     // Prefer a known PersonName inside the run ("Escalate Aarav Sharma" -> "Aarav Sharma") so the
     // fake matches the one the structured column already produced
     let hit = detected;
@@ -296,7 +312,7 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
     // Already known as something else (a company from the rules file or a model: "Blue Harbour"):
     // leave it to the replay below, so it keeps its own fake instead of gaining a person's name
     if (!state.vault.getByReal("PersonName", hit.match) && knownAsOther(hit.match, state)) continue;
-    const fake = encodeValue(hit.match, "PersonName", state);
+    const fake = encodeValue(hit.match, "PersonName", state, { avoidNameWords: textNameWords });
     if (!fake || fake === hit.match) continue;
     claimed.push({ start: hit.start, end: hit.end, fake });
     matches++;
