@@ -17,6 +17,8 @@ export interface OcrLine {
   /** x0, y0, x1, y1 in image pixels */
   box: [number, number, number, number];
   score?: number;
+  /** another reading the OCR gave for the same place (it read the line twice, differently) */
+  alt?: string;
 }
 
 export interface ImageEdit {
@@ -26,8 +28,10 @@ export interface ImageEdit {
 }
 
 export interface OcrClient {
-  read(image: Buffer): Promise<{ width: number; height: number; lines: OcrLine[] }>;
+  read(image: Buffer): Promise<{ width: number; height: number; lines: OcrLine[]; engine?: string }>;
   render(image: Buffer, edits: ImageEdit[]): Promise<Buffer>;
+  /** the given boxes cut out of the image, as base64 PNGs (for the review queue) */
+  crop?(image: Buffer, boxes: OcrLine["box"][]): Promise<string[]>;
 }
 
 /** The OCR sidecar at OCR_URL (e.g. http://ocr:8090), or undefined when not set up */
@@ -44,7 +48,11 @@ export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined 
   return {
     async read(image) {
       const j = await post("/ocr", { image: image.toString("base64") });
-      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [] };
+      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined };
+    },
+    async crop(image, boxes) {
+      const j = await post("/crop", { image: image.toString("base64"), boxes });
+      return Array.isArray(j.crops) ? j.crops.map(String) : [];
     },
     async render(image, edits) {
       const j = await post("/render", { image: image.toString("base64"), edits });

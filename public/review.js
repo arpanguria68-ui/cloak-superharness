@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Review queue page (admins): words the decision model was unsure about in real traffic and misses
 // people reported. Label each one (or ask the judge model), then export fine-tuning rows.
+// Image lines the OCR may have misread show the line itself: type what it says (OCR fine-tuning data).
 // Uses escapeHtml from app.js. API: /api/review* (src/server.ts, src/review-queue.ts).
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -24,6 +25,21 @@
     const at = context.indexOf(span);
     if (at < 0) return escapeHtml(context);
     return `${escapeHtml(context.slice(0, at))}<mark>${escapeHtml(span)}</mark>${escapeHtml(context.slice(at + span.length))}`;
+  }
+
+  const WHY = { "low-score": "unsure reading", "two-readings": "read two ways", "no-label": "number without a label" };
+
+  function ocrRow(i) {
+    const o = i.ocr || {};
+    const fixed = i.fix
+      ? `<div class="review-label"><span class="pill ok">${i.fix.text === i.span ? "read right" : "corrected"}</span> <span class="cell-main">${escapeHtml(i.fix.text)}</span> <button class="btn small" data-clear="${i.id}">Undo</button></div>`
+      : `<div class="review-fix"><input data-fixtext="${i.id}" value="${escapeHtml(o.alt && o.alt.length > i.span.length ? o.alt : i.span)}" aria-label="What the line says" />
+         <button class="btn small primary" data-fix="${i.id}">Save</button>
+         <button class="btn small" data-right="${i.id}" title="The OCR read it exactly">Read right</button></div>`;
+    return `<tr><td><img class="review-crop" alt="Image line" src="data:image/png;base64,${o.crop || ""}" /></td>
+      <td class="review-ctx">Read: <mark>${escapeHtml(i.span)}</mark>${o.alt ? `<div class="cell-sub">Also read: ${escapeHtml(o.alt)}</div>` : ""}</td>
+      <td><span class="pill warn">image</span><div class="cell-sub">${escapeHtml(WHY[o.why] || o.why || "")}${typeof o.score === "number" ? ` · ${o.score.toFixed(2)}` : ""} · ${escapeHtml(o.engine || "")}</div></td>
+      <td><span class="cell-sub">—</span></td><td>${fixed}</td><td><button class="btn small" data-del="${i.id}" title="Remove from the queue">✕</button></td></tr>`;
   }
 
   function modelCell(i) {
@@ -69,7 +85,8 @@
       ["Open", c.open, "Waiting for an answer"],
       ["Judged by model", c.judged, data.judge ? `${data.judge.model}${data.judge.sees === "masked" ? ", sees word shapes only" : ""}` : "No judge model set up"],
       ["Labelled", c.labelled, "A person's answer: used first"],
-      ["Training rows ready", c.judged + c.labelled, "Items with an answer"]
+      ["Training rows ready", c.judged + c.labelled - (c.imagesFixed || 0), "Words with an answer"],
+      ["Image lines", c.images || 0, `${c.imagesFixed || 0} with their true text`]
     ];
     kpis.innerHTML = tiles
       .map(([l, v, s]) => `<div class="stat"><div class="stat-label">${escapeHtml(l)}</div><div class="stat-value">${Number(v).toLocaleString()}</div><div class="stat-sub">${escapeHtml(s)}</div></div>`)
@@ -82,8 +99,10 @@
       return;
     }
     host.innerHTML = `<div class="table-wrap review-table"><table class="data-table"><thead><tr><th>Word</th><th>In context</th><th>Decision model</th><th>Judge model</th><th>Your answer</th><th></th></tr></thead><tbody>${data.items
-      .map(
-        (i) => `<tr><td class="cell-main">${escapeHtml(i.span)}</td><td class="review-ctx">${marked(i.context, i.span)}</td><td>${modelCell(i)}</td><td>${judgeCell(i)}</td><td>${labelCell(i)}</td><td><button class="btn small" data-del="${i.id}" title="Remove from the queue">✕</button></td></tr>`
+      .map((i) =>
+        i.source === "ocr"
+          ? ocrRow(i)
+          : `<tr><td class="cell-main">${escapeHtml(i.span)}</td><td class="review-ctx">${marked(i.context, i.span)}</td><td>${modelCell(i)}</td><td>${judgeCell(i)}</td><td>${labelCell(i)}</td><td><button class="btn small" data-del="${i.id}" title="Remove from the queue">✕</button></td></tr>`
       )
       .join("")}</tbody></table></div>`;
   }
@@ -122,6 +141,10 @@
       else if (d.agree) {
         const row = (await (await fetch("/api/review")).json()).items.find((i) => i.id === d.agree);
         if (row?.judge) await send("PUT", `/api/review/${d.agree}/label`, { personal: row.judge.personal, kind: row.judge.kind, note: "agreed with judge" });
+      } else if (d.fix) await send("PUT", `/api/review/${d.fix}/fix`, { text: document.querySelector(`input[data-fixtext="${d.fix}"]`).value });
+      else if (d.right) {
+        const row = (await (await fetch("/api/review")).json()).items.find((i) => i.id === d.right);
+        if (row) await send("PUT", `/api/review/${d.right}/fix`, { text: row.span });
       } else if (d.clear) await send("DELETE", `/api/review/${d.clear}/label`);
       else if (d.del) {
         if (!window.confirm("Remove this word from the queue?")) return;

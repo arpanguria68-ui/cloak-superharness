@@ -10,7 +10,11 @@ slower). Both give line text and a pixel box.
   POST /ocr     {"image": "<base64>"}                          -> {"width", "height", "lines": [{"text", "box": [x0, y0, x1, y1], "score"}]}
   POST /render  {"image": "<base64>", "edits": [{"box": [x0, y0, x1, y1], "text": "stand-in" | null}]}
                                                                -> {"image": "<base64 png>"}
+  POST /crop    {"image": "<base64>", "boxes": [[x0, y0, x1, y1], ...]}  -> {"crops": ["<base64 png>", ...]}
   GET  /health
+
+A line Mirage read twice with different text comes back once, with the other reading as "alt" (a
+likely misread). /crop cuts lines out for Cloak's review queue (OCR fine-tuning data); it keeps nothing.
 
 An edit with text paints the box in the surrounding background colour and writes the stand-in in the
 original ink colour, so the model reads a consistent stand-in Cloak can restore in the reply; an edit
@@ -73,8 +77,11 @@ def dedupe(lines):
     reading of boxes that mostly cover each other, so each place is painted once"""
     kept = []
     for l in sorted(lines, key=lambda l: (-len(l["text"]), -l["score"])):
-        if all(overlap(l["box"], k["box"]) < 0.6 for k in kept):
+        same = next((k for k in kept if overlap(l["box"], k["box"]) >= 0.6), None)
+        if same is None:
             kept.append(l)
+        elif l["text"].strip() != same["text"].strip() and "alt" not in same:
+            same["alt"] = l["text"]
     return sorted(kept, key=lambda l: (l["box"][1], l["box"][0]))
 
 
@@ -136,6 +143,21 @@ def fit(text, w, h):
     return ImageFont.truetype(FONT, 6)
 
 
+def crop(img: Image.Image, boxes, pad=4):
+    w, h = img.size
+    out = []
+    for b in boxes[:20]:
+        x0, y0, x1, y1 = (int(round(v)) for v in b)
+        x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+        if x1 <= x0 or y1 <= y0:
+            out.append("")
+            continue
+        buf = io.BytesIO()
+        img.crop((x0, y0, x1, y1)).save(buf, "PNG", optimize=True)
+        out.append(base64.b64encode(buf.getvalue()).decode())
+    return out
+
+
 def render(img: Image.Image, edits):
     d = ImageDraw.Draw(img)
     w, h = img.size
@@ -185,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, ocr(img))
             if self.path == "/render":
                 return self.reply(200, {"image": render(img, body.get("edits", []))})
+            if self.path == "/crop":
+                return self.reply(200, {"crops": crop(img, body.get("boxes", []))})
             self.reply(404, {"error": "not found"})
         except Exception as e:  # message only: never the image or its text
             self.reply(400, {"error": type(e).__name__ + ": " + str(e)[:200]})

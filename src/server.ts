@@ -24,7 +24,8 @@ import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, e
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
-import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, statusOf, type ReviewStatus } from "./review-queue.js";
+import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
+import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
 import { ocrClientFromEnv } from "./image-cloak.js";
 import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
@@ -174,6 +175,10 @@ export function createApp(opts?: {
   const reviewQueue = reviewQueueFromEnv(process.env, { dir: vaultPath ? path.dirname(vaultPath) : undefined });
   const judgeConfig = judgeConfigFromEnv(process.env);
   if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
+  const misreadOpts = reviewQueue ? misreadOptionsFromEnv(process.env) : undefined;
+  const ocrBase = ocrClientFromEnv(process.env);
+  const ocrClient = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
+  if (ocrBase && reviewQueue && misreadOpts) console.log("[cloak] Review queue also keeps image lines the OCR may have misread (CLOAK_REVIEW_OCR=0 to stop)");
   const onDecision = reviewQueue ? (traces: Parameters<typeof reviewQueue.fromDecision>[0], text: string) => void reviewQueue.fromDecision(traces, text) : undefined;
   let seeder: TextModelSeeder | undefined;
   let firstBuild = true;
@@ -376,7 +381,7 @@ export function createApp(opts?: {
     ownerExists: (userId) => authOff || !!userStore.get(userId),
     vaultFor: ownerVault,
     textModel,
-    ocr: ocrClientFromEnv(process.env),
+    ocr: ocrClient,
     onCall: onGatewayCall
   });
 
@@ -1456,6 +1461,16 @@ export function createApp(opts?: {
       res.status(400).json({ error: (e as Error).message });
     }
   });
+  // image lines: what the line really says
+  app.put("/api/review/:id/fix", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.setFix(req.params.id, req.body?.text, `admin:${userOf(res)?.username ?? "admin"}`) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
   app.delete("/api/review/:id/label", requireAdmin, (req, res) => {
     const q = needQueue(res);
     if (!q) return;
@@ -1475,7 +1490,7 @@ export function createApp(opts?: {
     const q = needQueue(res);
     if (!q) return;
     if (!judgeConfig) return res.status(400).json({ error: "No judge model. Set CLOAK_REVIEW_JUDGE_URL and CLOAK_REVIEW_JUDGE_MODEL." });
-    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : q.list({ status: "open" }).map((i) => i.id);
+    const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids.map(String) : q.list({ status: "open" }).map((i) => i.id)).filter((id: string) => q.get(id)?.source !== "ocr");
     const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 50);
     const done: string[] = [];
     const errors: string[] = [];
@@ -1499,6 +1514,16 @@ export function createApp(opts?: {
     const rows = await trainingRows(q.list(), { judged: req.query.judged !== "0" });
     res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
     res.setHeader("content-disposition", `attachment; filename="cloak-review-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
+  });
+
+  // OCR fine-tuning rows: line image + true text. Real pixels and text: for the training machine only
+  app.get("/api/review/export-ocr.jsonl", requireAdmin, (_req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    const rows = ocrRows(q.list());
+    res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("content-disposition", `attachment; filename="cloak-ocr-${new Date().toISOString().slice(0, 10)}.jsonl"`);
     res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
   });
 

@@ -14,6 +14,8 @@
  *    unless CLOAK_REVIEW_JUDGE_ALLOW_CLEAR=1
  *  - exported training rows swap every personal value for a stand-in, the judged word too when it
  *    is personal, so the dataset can go to a training machine
+ *  - image lines the OCR may have misread (src/ocr-review.ts) keep a crop of the real image: the OCR
+ *    dataset (ocrRows) holds real pixels and real text, since a reader can only learn from what it saw
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -48,8 +50,9 @@ export interface ReviewLabel {
 export interface ReviewItem {
   id: string;
   at: string;
-  /** decision: unsure or failed in traffic; report: someone said it was missed or wrongly hidden */
-  source: "decision" | "report";
+  /** decision: unsure or failed in traffic; report: someone said it was missed or wrongly hidden;
+   *  ocr: an image line the OCR may have misread (span is what it read) */
+  source: "decision" | "report" | "ocr";
   span: string;
   /** the text around the word, as it was (real values) */
   context: string;
@@ -63,12 +66,27 @@ export interface ReviewItem {
   judge?: ReviewLabel & { reason?: string; saw: "clear" | "masked" };
   /** a person's final answer: wins over the judge */
   label?: ReviewLabel;
+  /** ocr items: the line as an image and why it was kept */
+  ocr?: OcrCapture;
+  /** ocr items: what the line really says, typed by an admin */
+  fix?: { text: string; by: string; at: string };
+}
+
+export type OcrWhy = "low-score" | "two-readings" | "no-label";
+export interface OcrCapture {
+  /** the line cut from the image, base64 PNG */
+  crop: string;
+  engine: string;
+  score?: number;
+  why: OcrWhy;
+  /** another reading the OCR gave for the same place */
+  alt?: string;
 }
 
 export type ReviewStatus = "open" | "judged" | "labelled";
-export const statusOf = (i: ReviewItem): ReviewStatus => (i.label ? "labelled" : i.judge ? "judged" : "open");
+export const statusOf = (i: ReviewItem): ReviewStatus => (i.source === "ocr" ? (i.fix ? "labelled" : "open") : i.label ? "labelled" : i.judge ? "judged" : "open");
 /** the answer used for training: a person's, else the judge's */
-export const answerOf = (i: ReviewItem): ReviewLabel | undefined => i.label ?? i.judge;
+export const answerOf = (i: ReviewItem): ReviewLabel | undefined => (i.source === "ocr" ? undefined : i.label ?? i.judge);
 
 export interface ReviewQueueOptions {
   filePath?: string;
@@ -130,7 +148,7 @@ export class ReviewQueue {
     } catch (e) {
       throw new Error(`Could not read review queue ${f}: ${(e as Error).message}`);
     }
-    for (const i of this.items) this.keys.add(dedupKey(i.span, i.context));
+    for (const i of this.items) this.keys.add(keyOf(i));
     this.prune();
   }
 
@@ -167,13 +185,13 @@ export class ReviewQueue {
     }
     if (kept.length !== this.items.length) {
       this.items = kept;
-      this.keys = new Set(kept.map((i) => dedupKey(i.span, i.context)));
+      this.keys = new Set(kept.map(keyOf));
       this.changed();
     }
   }
 
   private add(item: Omit<ReviewItem, "id" | "at">): ReviewItem | undefined {
-    const k = dedupKey(item.span, item.context);
+    const k = keyOf(item);
     if (this.keys.has(k)) return undefined;
     const full: ReviewItem = { id: crypto.randomUUID(), at: new Date().toISOString(), ...item };
     this.items.push(full);
@@ -203,6 +221,29 @@ export class ReviewQueue {
     return n;
   }
 
+  /** an image line the OCR may have misread (see src/ocr-review.ts) */
+  addOcr(input: { read: string; crop: string; engine: string; score?: number; why: OcrWhy; alt?: string }): ReviewItem | undefined {
+    if (!input.crop) return undefined;
+    return this.add({
+      source: "ocr",
+      span: input.read,
+      context: "",
+      ocr: { crop: input.crop, engine: input.engine, why: input.why, ...(typeof input.score === "number" ? { score: round(input.score) } : {}), ...(input.alt ? { alt: input.alt } : {}) }
+    });
+  }
+
+  /** what an image line really says (the same text as read = the OCR read it right) */
+  setFix(id: string, text: unknown, by: string): ReviewItem {
+    const i = this.get(id);
+    if (!i) throw new Error("No such item.");
+    if (i.source !== "ocr") throw new Error("Only image lines take a corrected text.");
+    const t = String(text ?? "").replace(/\s+/g, " ").trim();
+    if (!t) throw new Error("Type what the line says.");
+    i.fix = { text: t.slice(0, 500), by, at: new Date().toISOString() };
+    this.changed();
+    return i;
+  }
+
   /** a word someone says was missed (should be hidden) or hidden wrongly */
   report(input: { text: string; span: string; personal?: boolean; kind?: string; by?: string }): ReviewItem {
     const text = String(input.text ?? "");
@@ -230,14 +271,21 @@ export class ReviewQueue {
   }
 
   counts() {
-    const c = { total: this.items.length, open: 0, judged: 0, labelled: 0 };
-    for (const i of this.items) c[statusOf(i)]++;
+    const c = { total: this.items.length, open: 0, judged: 0, labelled: 0, images: 0, imagesFixed: 0 };
+    for (const i of this.items) {
+      c[statusOf(i)]++;
+      if (i.source === "ocr") {
+        c.images++;
+        if (i.fix) c.imagesFixed++;
+      }
+    }
     return c;
   }
 
   setLabel(id: string, input: { personal: boolean; kind?: string; note?: string }, by: string): ReviewItem {
     const i = this.get(id);
     if (!i) throw new Error("No such item.");
+    if (i.source === "ocr") throw new Error("Image lines take the corrected text, not a personal/not personal answer.");
     if (typeof input.personal !== "boolean") throw new Error("personal must be true or false.");
     if (input.personal && !isKind(input.kind)) throw new Error(`kind must be one of ${KINDS.join(", ")}.`);
     i.label = { personal: input.personal, ...(input.personal ? { kind: input.kind as ReviewKind } : {}), by, at: new Date().toISOString(), ...(input.note ? { note: String(input.note).slice(0, 500) } : {}) };
@@ -249,6 +297,7 @@ export class ReviewQueue {
     const i = this.get(id);
     if (!i) throw new Error("No such item.");
     delete i.label;
+    delete i.fix;
     this.changed();
     return i;
   }
@@ -263,7 +312,7 @@ export class ReviewQueue {
   remove(id: string): boolean {
     const before = this.items.length;
     this.items = this.items.filter((i) => i.id !== id);
-    this.keys = new Set(this.items.map((i) => dedupKey(i.span, i.context)));
+    this.keys = new Set(this.items.map(keyOf));
     if (this.items.length !== before) this.changed();
     return this.items.length !== before;
   }
@@ -271,6 +320,11 @@ export class ReviewQueue {
 
 function round(p: number) {
   return Math.round(p * 1000) / 1000;
+}
+
+/** an image line: the same reading of the same pixels is one item */
+function keyOf(i: Pick<ReviewItem, "span" | "context" | "ocr">) {
+  return i.ocr ? dedupKey(i.span, `\u0001${crypto.createHash("sha256").update(i.ocr.crop).digest("base64url")}`) : dedupKey(i.span, i.context);
 }
 
 /** same word with the same surroundings (digits ignored) is one item */
@@ -434,6 +488,27 @@ export async function trainingRows(items: ReviewItem[], opts?: { judged?: boolea
     }
   }
   return rows;
+}
+
+export interface OcrRow {
+  /** the line as a PNG data URL */
+  image: string;
+  /** what it says (the training target) */
+  text: string;
+  /** what the OCR read */
+  read: string;
+  engine: string;
+  why: OcrWhy;
+}
+
+/**
+ * Line images with their true text, for fine-tuning the OCR reader (Mirage), from every corrected
+ * image line. These hold real pixels and real text: keep the file on the training machine only.
+ */
+export function ocrRows(items: ReviewItem[]): OcrRow[] {
+  return items
+    .filter((i) => i.source === "ocr" && i.ocr && i.fix)
+    .map((i) => ({ image: `data:image/png;base64,${i.ocr!.crop}`, text: i.fix!.text, read: i.span, engine: i.ocr!.engine, why: i.ocr!.why }));
 }
 
 /**

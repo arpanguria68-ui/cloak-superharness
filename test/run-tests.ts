@@ -4258,3 +4258,65 @@ test("76. Review queue: unsure words captured encrypted, judged with masked word
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("77. Review queue: image lines the OCR may have misread are kept as crops, corrected by an admin, exported for OCR fine-tuning", async () => {
+  const { ReviewQueue, ocrRows, statusOf, trainingRows } = await import("../src/review-queue.js");
+  const { misreadSuspects, withMisreadCapture, misreadOptionsFromEnv } = await import("../src/ocr-review.js");
+  const box = (y: number): [number, number, number, number] => [0, y, 200, y + 20];
+  // which lines are doubtful: per-engine cutoff, two readings first, bare numbers last
+  const lines = [
+    { text: "Invoice", box: box(0), score: 0.46 },
+    { text: "Rohit Venkataramar", box: box(30), score: 0.4, alt: "Rohit Venkataraman" },
+    { text: "4471 total", box: box(60), score: 0.21 },
+    { text: "98110 22334", box: box(90), score: 0.45 }
+  ];
+  const s = misreadSuspects(lines, "mirage");
+  assert.deepEqual(s.map((x) => x.why), ["two-readings", "low-score", "no-label"]);
+  assert.equal(misreadSuspects(lines, "rapid").length, 3, "rapid's cutoff is higher: Invoice joins, capped at 3");
+  assert.equal(misreadSuspects(lines, "mirage", { perImage: 1 }).length, 1);
+  assert.equal(misreadOptionsFromEnv({ CLOAK_REVIEW_OCR: "0" }), undefined);
+  assert.deepEqual(misreadOptionsFromEnv({ CLOAK_REVIEW_OCR_SCORE: "0.5" }), { cutoff: 0.5 });
+
+  // the wrapper returns the reading at once and fills the queue from crops afterwards
+  const q = new ReviewQueue();
+  const crops: number[] = [];
+  const client = {
+    read: async () => ({ width: 200, height: 120, lines, engine: "mirage" }),
+    render: async (b: Buffer) => b,
+    crop: async (_img: Buffer, boxes: unknown[]) => {
+      crops.push(boxes.length);
+      return boxes.map((_, k) => Buffer.from(`png${k}`).toString("base64"));
+    }
+  };
+  const wrapped = withMisreadCapture(client, q);
+  const r = await wrapped.read(Buffer.from("img"));
+  assert.equal(r.lines.length, 4);
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual(crops, [3]);
+  await wrapped.read(Buffer.from("img"));
+  await new Promise((res) => setTimeout(res, 20));
+  const items = q.list();
+  assert.equal(items.length, 3, "same reading of the same pixels is kept once");
+  assert.ok(items.every((i) => i.source === "ocr" && statusOf(i) === "open"));
+  assert.equal(q.counts().images, 3);
+  const plain = { read: client.read, render: client.render };
+  assert.equal(withMisreadCapture(plain, q), plain, "no crop endpoint: client unchanged");
+
+  // admin types the true text; image lines take no personal/not personal answer
+  const twice = items.find((i) => i.ocr?.why === "two-readings")!;
+  assert.equal(twice.ocr?.alt, "Rohit Venkataraman");
+  assert.throws(() => q.setLabel(twice.id, { personal: true, kind: "PERSON" }, "admin:a"), /corrected text/);
+  assert.throws(() => q.setFix(twice.id, "  ", "admin:a"), /Type what/);
+  q.setFix(twice.id, "Rohit  Venkataraman", "admin:a");
+  assert.equal(statusOf(q.get(twice.id)!), "labelled");
+  const rows = ocrRows(q.list());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].text, "Rohit Venkataraman");
+  assert.equal(rows[0].read, "Rohit Venkataramar");
+  assert.ok(rows[0].image.startsWith("data:image/png;base64,"));
+  assert.equal((await trainingRows(q.list())).length, 0, "image lines are not decision-model rows");
+  q.clearLabel(twice.id);
+  assert.equal(ocrRows(q.list()).length, 0);
+  const word = q.report({ text: "call tinku now", span: "tinku" });
+  assert.throws(() => q.setFix(word.id, "x", "admin:a"), /Only image lines/);
+});
