@@ -1,8 +1,14 @@
-# Cloak Superharness (`v0.1.0`)
+# Cloak Superharness (`v0.2.0`)
+
+[![CI](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/ci.yml/badge.svg)](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/codeql.yml/badge.svg)](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/arpanguria68-ui/cloak-superharness/badge)](https://scorecard.dev/viewer/?uri=github.com/arpanguria68-ui/cloak-superharness)
+[![Mozilla Observatory](https://img.shields.io/badge/Mozilla%20Observatory-A%2B-brightgreen)](https://developer.mozilla.org/en-US/observatory/analyze?host=cloak.arpan-guria.in)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 
 Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, XML, SQL dumps, and chat workflows — supporting OpenAI-compatible APIs, Anthropic, and LM Studio.
 
-**Live test service:** https://cloak.arpan-guria.in (accounts are created by the admin; sign in on the home page, where admins also get the admin view).
+**Live test service:** https://cloak.arpan-guria.in. Try it without an account in a private sandbox with a $15 guest budget; when it runs out, sign in. Accounts are created by the admin, and admins get the admin view after signing in.
 
 ## Architecture
 

@@ -405,7 +405,7 @@ function extractHeaderAndRows(sheetName: string, rawRows: CellValue[][]): SheetT
   return normalizeTableCells({ sheetName, headers, rows });
 }
 
-async function parseXlsxStreaming(buffer: Buffer): Promise<SheetTable[]> {
+export async function parseXlsxStreaming(buffer: Buffer): Promise<SheetTable[]> {
   const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {
     worksheets: "emit",
     sharedStrings: "cache",
