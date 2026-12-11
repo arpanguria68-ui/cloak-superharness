@@ -1,0 +1,605 @@
+{
+ "about": "Made-up messages; personal = should be cloaked, label = the kind. Built by make-cases.mjs. Held-out set: different patterns and words; score only at the end.",
+ "cases": [
+  {
+   "text": "Message pooja_k21 on Instagram about the giveaway prize.",
+   "span": "pooja_k21",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Schedule a call with bablu to go over the loan papers.",
+   "span": "bablu",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "My son's school, Bluefin Logistics, sent a fee reminder.",
+   "span": "Bluefin Logistics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Rahul banks with Bluefin Logistics and his card was declined.",
+   "span": "Bluefin Logistics",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Sunny said the invoice was wrong, can you check it?",
+   "span": "Sunny",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Check whether Farhan Qureshi's KYC documents were uploaded.",
+   "span": "Farhan Qureshi",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "How does the Companies Act apply to small firms?",
+   "span": "Companies Act",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask pooja_k21 on Telegram to confirm the address.",
+   "span": "pooja_k21",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Their house in Velachery was flooded, file the claim.",
+   "span": "Velachery",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "What is the best time to visit Ooty?",
+   "span": "Ooty",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Our landlord Mrs Okonkwo increased the rent, draft a reply.",
+   "span": "Okonkwo",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "What did Satya Nadella say about the budget?",
+   "span": "Satya Nadella",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Forward the complaint to Wei Lin so they can call back.",
+   "span": "Wei Lin",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "My son's school, Crescent Housing Society, sent a fee reminder.",
+   "span": "Crescent Housing Society",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Deliver the cheque book to his place at Sai Krupa.",
+   "span": "Sai Krupa",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Ishita Banerjee called this morning about the late refund.",
+   "span": "Ishita Banerjee",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "June from accounts approved the reimbursement.",
+   "span": "June",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Book the venue for the summer offsite.",
+   "span": "summer",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Can you draft a polite reply to Meenakshi Rao about the invoice?",
+   "span": "Meenakshi Rao",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Rahul banks with Orchid Dental Care and his card was declined.",
+   "span": "Orchid Dental Care",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Can you draft a polite reply to pinky about the invoice?",
+   "span": "pinky",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Our Slack licence expires next month, find the renewal cost.",
+   "span": "Slack",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Forward the complaint to Ngozi Okafor so they can call back.",
+   "span": "Ngozi Okafor",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Pay the bill before the due date.",
+   "span": "bill",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The Head of Sales must sign off the audit report.",
+   "span": "Head of Sales",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Amber from accounts approved the reimbursement.",
+   "span": "Amber",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Upgrade Docker before Monday's release.",
+   "span": "Docker",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Who reports to the Head of Sales in the new structure?",
+   "span": "Head of Sales",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Faith said the invoice was wrong, can you check it?",
+   "span": "Faith",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "The loan INV-77120 has two missed EMIs, inform the borrower.",
+   "span": "INV-77120",
+   "personal": true,
+   "label": "ID"
+  },
+  {
+   "text": "Can you draft a polite reply to kavya about the invoice?",
+   "span": "kavya",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Who reports to the Area Manager in the new structure?",
+   "span": "Area Manager",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "We hope the release fixes the login bug.",
+   "span": "hope",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Our Tally licence expires next month, find the renewal cost.",
+   "span": "Tally",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The Team Lead must sign off the audit report.",
+   "span": "Team Lead",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The jack in the server room is loose.",
+   "span": "jack",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "What did Taylor Swift say about the budget?",
+   "span": "Taylor Swift",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Policy KYC-30917 lapsed, draft a renewal reminder to the holder.",
+   "span": "KYC-30917",
+   "personal": true,
+   "label": "ID"
+  },
+  {
+   "text": "Rahul banks with Lakeview Hospital and his card was declined.",
+   "span": "Lakeview Hospital",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Plan the office celebration for Diwali.",
+   "span": "Diwali",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "She moved to Wakad last month, update her records.",
+   "span": "Wakad",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Tenzin asked for the refund to go to a different account.",
+   "span": "Tenzin",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ms Mehra wants to change the nominee on her deposit.",
+   "span": "Mehra",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Upgrade SAP before Monday's release.",
+   "span": "SAP",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Draft a LinkedIn post about the Amazon partnership announcement.",
+   "span": "Amazon",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Forward the complaint to chintu so they can call back.",
+   "span": "chintu",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "tanmay asked for the refund to go to a different account.",
+   "span": "tanmay",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Upgrade Kubernetes before Monday's release.",
+   "span": "Kubernetes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Schedule a call with Kenji Watanabe to go over the loan papers.",
+   "span": "Kenji Watanabe",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Check whether Dmitri's KYC documents were uploaded.",
+   "span": "Dmitri",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "What did Nirmala Sitharaman say about the budget?",
+   "span": "Nirmala Sitharaman",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Arjun called this morning about the late refund.",
+   "span": "Arjun",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Our Jira licence expires next month, find the renewal cost.",
+   "span": "Jira",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "What is the best time to visit Shimla?",
+   "span": "Shimla",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Who reports to the Relationship Manager in the new structure?",
+   "span": "Relationship Manager",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Please mark the ticket as done once it ships.",
+   "span": "mark",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask @meera.k on Telegram to confirm the address.",
+   "span": "@meera.k",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "She moved to Baner last month, update her records.",
+   "span": "Baner",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Deliver the cheque book to his place at Palm Grove.",
+   "span": "Palm Grove",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Our Tableau licence expires next month, find the renewal cost.",
+   "span": "Tableau",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "She moved to Malviya Nagar last month, update her records.",
+   "span": "Malviya Nagar",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Can you draft a polite reply to Joaquín about the invoice?",
+   "span": "Joaquín",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Summarise the news about Paytm in two lines.",
+   "span": "Paytm",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "What is the best time to visit Hampi?",
+   "span": "Hampi",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Upgrade Salesforce before Monday's release.",
+   "span": "Salesforce",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Plan a team outing to Mysore Palace in December.",
+   "span": "Mysore Palace",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Find the interview where Elon Musk talked about startups.",
+   "span": "Elon Musk",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Deliver the cheque book to his place at Green Acres.",
+   "span": "Green Acres",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Siobhan asked for the refund to go to a different account.",
+   "span": "Siobhan",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Grace from accounts approved the reimbursement.",
+   "span": "Grace",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "My son's school, St. Agnes Convent, sent a fee reminder.",
+   "span": "St. Agnes Convent",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Translate the welcome email into Marathi.",
+   "span": "Marathi",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Schedule a call with Anjali Deshmukh to go over the loan papers.",
+   "span": "Anjali Deshmukh",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "What is the best time to visit Mumbai airport?",
+   "span": "Mumbai airport",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Our landlord Mrs Nakamura increased the rent, draft a reply.",
+   "span": "Nakamura",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Rose said the invoice was wrong, can you check it?",
+   "span": "Rose",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Find the interview where Amitabh Bachchan talked about startups.",
+   "span": "Amitabh Bachchan",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Check whether raju's KYC documents were uploaded.",
+   "span": "raju",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ms Fernandes wants to change the nominee on her deposit.",
+   "span": "Fernandes",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Message arjun_dev on Instagram about the giveaway prize.",
+   "span": "arjun_dev",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Our landlord's agency, Sunrise Public School, has not returned the deposit.",
+   "span": "Sunrise Public School",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "Naveen Kumar called this morning about the late refund.",
+   "span": "Naveen Kumar",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "Ask vik_codes on Telegram to confirm the address.",
+   "span": "vik_codes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Add a Tamil version of the brochure.",
+   "span": "Tamil",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Plan a team outing to Mumbai airport in December.",
+   "span": "Mumbai airport",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Find the interview where Mamata Banerjee talked about startups.",
+   "span": "Mamata Banerjee",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "The amber warning light came on again.",
+   "span": "amber",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "What did APJ Abdul Kalam say about the budget?",
+   "span": "APJ Abdul Kalam",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Zoë called this morning about the late refund.",
+   "span": "Zoë",
+   "personal": true,
+   "label": "PERSON"
+  },
+  {
+   "text": "The HR Business Partner must sign off the audit report.",
+   "span": "HR Business Partner",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write release notes for the Atlas app.",
+   "span": "Atlas",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Our Redis licence expires next month, find the renewal cost.",
+   "span": "Redis",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Their house in Powai was flooded, file the claim.",
+   "span": "Powai",
+   "personal": true,
+   "label": "ADDRESS"
+  },
+  {
+   "text": "Plan a team outing to Jaipur in December.",
+   "span": "Jaipur",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Upgrade Terraform before Monday's release.",
+   "span": "Terraform",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Message ravi_k_ops on Instagram about the giveaway prize.",
+   "span": "ravi_k_ops",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Plan a team outing to Gateway of India in December.",
+   "span": "Gateway of India",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Our landlord's agency, Apex Realty, has not returned the deposit.",
+   "span": "Apex Realty",
+   "personal": true,
+   "label": "ORG"
+  },
+  {
+   "text": "The board meets again in August.",
+   "span": "August",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Find the interview where Shah Rukh Khan talked about startups.",
+   "span": "Shah Rukh Khan",
+   "personal": false,
+   "label": ""
+  }
+ ]
+}

@@ -31,7 +31,7 @@ import { DEFAULT_RULES, evaluateText } from "./guardrails.js";
 import { createCloakMcpServer } from "./mcp.js";
 import { isPrivateEndpoint, textModelSeeder, type TextDetector } from "./text-model.js";
 import { combineDetectors } from "./prompt-models.js";
-import { blockGuardRules, describeUserRules, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
+import { blockGuardRules, describeUserRules, hiddenWordsTableSeeder, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
 
 const VERSION = "0.2.0";
 const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloak built in
@@ -46,7 +46,7 @@ Local decision model (SemIf-style; judges words the rules didn't cloak):
   --decision-url <url>    OpenAI-compatible local server (LM Studio, llama-server, vLLM, Ollama)
   --decision-model <id>   Model on that server
   --decision-method <m>   auto (default) | logprobs | json
-  --threshold <p>         Cloak a word when P(personal) >= p (default 0.5)
+  --threshold <p>         Cloak a word when P(personal) >= p (default 0.3)
   --rules <file>          Your rules (cloak-rules.md or .json): words to hide, keep, block, and
                           guidance for the decision model. Default: CLOAK_RULES_FILE
   --allow-remote-decision Allow a decision server that isn't on this machine or a private network
@@ -92,7 +92,7 @@ function fail(msg: string): never {
 }
 
 function parseArgs(argv: string[]): Args {
-  const a: Args = { decisionMethod: "auto", threshold: 0.5, allowRemoteDecision: false, roots: [], profiles: [], prompts: [] };
+  const a: Args = { decisionMethod: "auto", threshold: 0.3, allowRemoteDecision: false, roots: [], profiles: [], prompts: [] };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = () => {
@@ -182,7 +182,7 @@ export async function createChatSession(opts: {
   if (opts.decider) parts.push({ detect: decisionTextDetector(opts.decider, { threshold: opts.threshold, onTrace: (t) => (lastTraces = t), guidance: opts.rules?.guidance, skip: isKept }) });
   const seed = parts.length ? textModelSeeder(combineDetectors(parts), { onError: (e) => (lastError = e.message) }) : undefined;
   const blockRules = blockGuardRules(opts.rules);
-  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed });
+  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed, tableSeeder: hiddenWordsTableSeeder(() => opts.rules) });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const mcp = new Client({ name: "cloak-chat", version: VERSION });
@@ -269,7 +269,7 @@ function traceLines(traces: DecisionTrace[]): string {
   if (!traces.length) return "  (no words to judge, or the decision model is off)";
   return traces
     .sort((a, b) => b.pPersonal - a.pPersonal)
-    .map((t) => `  ${t.pPersonal >= 0.5 ? "cloaked" : "kept   "}  P=${t.pPersonal.toFixed(2)}  ${(t.label || "-").padEnd(7)}  ${t.method}  ${t.ms} ms  ${t.span}`)
+    .map((t) => `  ${t.label ? "cloaked" : "kept   "}  P=${t.pPersonal.toFixed(2)}  ${(t.label || "-").padEnd(7)}  ${t.method}  ${t.ms} ms  ${t.span}`)
     .join("\n");
 }
 

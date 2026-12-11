@@ -26,12 +26,44 @@ function redactHeadersForTrace(headers: Record<string, string>): Record<string, 
   return safe;
 }
 
+const PROVIDER_KINDS: ReadonlyArray<ProviderConfig["provider"]> = ["mock", "openai", "anthropic", "lmstudio"];
+
+/**
+ * Checks a provider config from a request body. Returns an error message, or null when it is usable.
+ * Without this, a missing or unknown `provider` fell through to the OpenAI-compatible branch and the
+ * server made an outbound call with no key.
+ */
+/**
+ * Whether the built-in mock model (canned answers, no real model) may be used. Showcase and
+ * production servers set CLOAK_ALLOW_MOCK=0 so every answer comes from a real model.
+ */
+export function mockAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !/^(0|false|no|off)$/i.test((env.CLOAK_ALLOW_MOCK ?? "").trim());
+}
+
+export function providerConfigError(cfg: unknown): string | null {
+  if (cfg === undefined || cfg === null) return null; // caller applies its default
+  if (typeof cfg !== "object" || Array.isArray(cfg)) {
+    return 'provider must be an object such as { "provider": "mock" }';
+  }
+  const kind = (cfg as { provider?: unknown }).provider;
+  if (typeof kind !== "string" || !PROVIDER_KINDS.includes(kind as ProviderConfig["provider"])) {
+    return `provider.provider must be one of: ${PROVIDER_KINDS.join(", ")}`;
+  }
+  if (kind === "mock" && !mockAllowed()) {
+    return "the mock model is turned off on this server (CLOAK_ALLOW_MOCK=0); choose a real provider";
+  }
+  return null;
+}
+
 export async function callLlmProvider(
   config: ProviderConfig,
   systemPrompt: string,
   userPrompt: string,
   opts?: { enableAnthropicPromptCache?: boolean }
 ): Promise<ModelCallResult> {
+  const configError = providerConfigError(config ?? {});
+  if (configError) throw new Error(configError);
   const temperature = config.temperature ?? 0.2;
   const maxTokens = config.maxTokens ?? 2048;
 
@@ -212,6 +244,18 @@ export async function callLmStudioEmbeddings(
 
 const EMBED_CACHE_MAX = 50_000;
 const embeddingCache = new Map<string, number[]>();
+
+/**
+ * The model the Playground should start on when local models are reachable: CLOAK_PLAYGROUND_MODEL when it
+ * is served, else the first chat model, skipping embedding models and the fine-tuned decision model (a
+ * classifier, not a chat model).
+ */
+export function pickPlaygroundModel(models: string[], env: NodeJS.ProcessEnv = process.env): string | null {
+  const wanted = env.CLOAK_PLAYGROUND_MODEL?.trim();
+  if (wanted && models.includes(wanted)) return wanted;
+  const skip = new Set([env.CLOAK_DECISION_MODEL, env.CLOAK_TEXT_MODEL].filter(Boolean) as string[]);
+  return models.find((m) => !/embed/i.test(m) && !skip.has(m)) ?? null;
+}
 
 export async function checkLmStudioHealth(baseUrl?: string): Promise<{ reachable: boolean; models: string[] }> {
   const base = (baseUrl || process.env.LMSTUDIO_BASE_URL || "http://localhost:1234/v1").replace(/\/+$/, "");

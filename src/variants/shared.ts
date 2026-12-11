@@ -214,12 +214,9 @@ export async function hybridRankRows(
   if (rows.length === 0) return { ranked: [], mode: "none" };
   const columns = Object.keys(rows[0]);
   const texts = rows.map((r) => rowToSearchString(r, columns));
-  // Dense similarity works on prose: embed the descriptive columns (4+ words on average: notes,
-  // descriptions, remarks), not IDs, emails and fake names that blur every score together
-  const words = (v: unknown) => (typeof v === "string" ? v.trim().split(/s+/).length : 0);
-  const sample = rows.slice(0, 200);
-  const prose = columns.filter((c) => sample.reduce((n, r) => n + words(r[c]), 0) / Math.max(1, sample.length) >= 4);
-  const semTexts = prose.length > 0 ? rows.map((r) => prose.map((c) => String(r[c] ?? "")).join(" . ")) : texts;
+  // Dense similarity reads the whole row. Embedding only the long-text columns (notes) was tried and
+  // scored worse on the golden eval (status and segment words carry meaning too)
+  const semTexts = texts;
   const lexical = new Map(bm25RankRows(query, rows, columns, rows.length).map((r) => [r.rowIndex, r.score]));
   const maxLex = Math.max(1e-6, ...lexical.values());
   const byLex = rows.map((_, i) => i).sort((a, b) => (lexical.get(b) ?? 0) - (lexical.get(a) ?? 0));

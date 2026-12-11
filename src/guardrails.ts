@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DEFAULT_DOC_POLICY, validateDocPolicy, type DocPolicy } from "./documents.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -236,7 +237,7 @@ function detectHighEntropy(text: string): Span[] {
 const compiled = new Map<string, RegExp | null>();
 
 /** Reject patterns likely to backtrack catastrophically: a quantified group that is itself quantified. */
-function looksCatastrophic(pattern: string): boolean {
+export function looksCatastrophic(pattern: string): boolean {
   return /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern) || /(\.\*){2,}/.test(pattern);
 }
 
@@ -254,6 +255,14 @@ export function compileCustomRule(rule: GuardRule): RegExp {
     if (!source) throw new Error("regex rule needs a pattern");
     if (source.length > 300) throw new Error("pattern longer than 300 characters");
     if (looksCatastrophic(source)) throw new Error("pattern has nested quantifiers (catastrophic backtracking risk)");
+    // Check the pattern on its own: once wrapped for whole-word matching, a stray "[" or "(" can swallow
+    // the wrapper and turn an invalid pattern into a valid one that matches something else
+    try {
+      new RegExp(source, "u");
+    } catch (err) {
+      throw new Error(`not a valid pattern (${(err as Error).message.replace(/^Invalid regular expression: /, "")})`);
+    }
+    source = `(?:${source})`;
   }
   if (rule.wholeWord !== false) source = `(?<![\\p{L}\\p{N}_])${source}(?![\\p{L}\\p{N}_])`;
   const rx = new RegExp(source, `gu${rule.caseSensitive ? "" : "i"}`);
@@ -486,6 +495,9 @@ export function mergeReports(a: GuardReport, b: GuardReport): GuardReport {
 // ---------------------------------------------------------------- local-model pass (async)
 
 const MODEL_REMOVED = "[REMOVED: possible prompt injection]";
+
+/** The markers guardrails leave in place of what they remove: [REDACTED:rule-name], [REMOVED: reason] */
+export const GUARD_MARKER_RX = /\[(?:REDACTED|REMOVED)\b[^\]\n]{0,160}\]/g;
 
 export interface ModelTextCheck {
   finding?: GuardFinding;
@@ -730,12 +742,19 @@ export function validateUserRules(input: unknown): { rules: GuardRule[]; errors:
 export class GuardrailStore {
   private rules: GuardRule[];
   private userRules: Record<string, GuardRule[]> = {};
+  /** what may happen to each kind of document in an image (organisation-wide) */
+  private documents: DocPolicy = structuredClone(DEFAULT_DOC_POLICY);
 
   constructor(private filePath?: string) {
     this.rules = structuredClone(DEFAULT_RULES);
     if (filePath && fs.existsSync(filePath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { rules?: unknown; userRules?: Record<string, unknown> };
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { rules?: unknown; userRules?: Record<string, unknown>; documents?: unknown };
+        if (parsed.documents) {
+          const d = validateDocPolicy(parsed.documents);
+          if (d.errors.length === 0) this.documents = d.policy;
+          else console.warn(`[cloak] Ignoring invalid document policy in ${filePath}: ${d.errors[0]}`);
+        }
         const { rules, errors } = validateRules(parsed.rules);
         if (errors.length === 0) this.rules = rules;
         else console.warn(`[cloak] Ignoring invalid guardrails file ${filePath}: ${errors[0]}`);
@@ -791,6 +810,18 @@ export class GuardrailStore {
     this.persist();
   }
 
+  getDocumentPolicy(): DocPolicy {
+    return this.documents;
+  }
+
+  saveDocumentPolicy(input: unknown): { policy: DocPolicy; errors: string[] } {
+    const result = validateDocPolicy(input);
+    if (result.errors.length > 0) return result;
+    this.documents = result.policy;
+    this.persist();
+    return result;
+  }
+
   /** Resets the organisation rules only; personal rules are kept */
   reset(): GuardRule[] {
     this.rules = structuredClone(DEFAULT_RULES);
@@ -802,7 +833,7 @@ export class GuardrailStore {
     if (!this.filePath) return;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 2, savedAt: new Date().toISOString(), rules: this.rules, userRules: this.userRules }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ version: 2, savedAt: new Date().toISOString(), rules: this.rules, userRules: this.userRules, documents: this.documents }, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
   }
 }

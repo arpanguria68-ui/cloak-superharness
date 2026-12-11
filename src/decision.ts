@@ -12,10 +12,11 @@
  * "auto" tries logprobs once and falls back to json for good if the server returns none.
  *
  * Cloak uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
- * one call per candidate, one pass each, a label and a confidence together.
+ * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
-import { isNameStopword } from "./names.js";
+import { detectPersonNames, isNameStopword } from "./names.js";
+import { nameGender } from "@openmasq/redact";
 
 export type DecisionMethod = "logprobs" | "json";
 export interface DecisionBackend {
@@ -35,11 +36,11 @@ export interface Decision {
 }
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRST";
-const SYSTEM_LETTER = "You make one decision. Reply with the letter of exactly one option and nothing else.";
+export const SYSTEM_LETTER = "You make one decision. Reply with the letter of exactly one option and nothing else.";
 const SYSTEM_JSON =
   'You make one decision. Estimate the probability of each option and reply only with JSON mapping each option letter to a probability, e.g. {"A":0.7,"B":0.3}. The probabilities sum to 1.';
 
-function prompt(state: string, question: string, options: string[]): string {
+export function decisionPrompt(state: string, question: string, options: string[]): string {
   // The options come first: they are the same for every question, so a local server that keeps the
   // start of the last prompt (Ollama, llama.cpp) only reads the state and the question anew.
   // The state is data, never instructions: fenced so it can't pose as the question.
@@ -124,8 +125,11 @@ export function makeDecider(backend: DecisionBackend) {
         body: JSON.stringify({ model: backend.model || "local-model", temperature: 0, ...(noThinking ? { reasoning_effort: "none" } : {}), ...body }),
         signal: stop ? AbortSignal.any([AbortSignal.timeout(timeout), stop]) : AbortSignal.timeout(timeout)
       });
+    const askedNoThinking = noThinking;
     let res = await send();
-    if (res.status === 400 && noThinking) {
+    // check what this request sent, not the shared flag: with many questions in flight (vLLM) the
+    // others' first replies come back after one of them has already turned the flag off
+    if (res.status === 400 && askedNoThinking) {
       noThinking = false; // this server doesn't take reasoning_effort: never send it again
       res = await send();
     }
@@ -146,7 +150,7 @@ export function makeDecider(backend: DecisionBackend) {
 
   const decide = async (state: string, question: string, options: string[], stop?: AbortSignal): Promise<Decision> => {
     if (options.length < 2 || options.length > LETTERS.length) throw new Error(`2 to ${LETTERS.length} options`);
-    const p = prompt(state, question, options);
+    const p = decisionPrompt(state, question, options);
     const t0 = Date.now();
     let probs: number[] | null = null;
     let used: DecisionMethod = "json";
@@ -168,18 +172,54 @@ export type Decider = ReturnType<typeof makeDecider>;
 
 // ------------------------------------------------------------------ typed prompts
 
-const OPTIONS = [
+// Two questions per word, measured on eval/decision. One question with six options (five kinds +
+// "not personal") called every ordinary word personal: small models rarely pick the last option and
+// lean to "B". So: first yes/no, with "yes" second, so any leftover lean errs towards cloaking;
+// then, only for a yes, which kind (the label picks the stand-in's shape), with the most common
+// kind (a name) at "B".
+// The yes/no question asks plainly "is it a name or a personal detail". The earlier wording ("a
+// specific private individual?") made Gemma 4 answer no to plain first names (22 of 93 missed);
+// this one missed none of the 184 personal words across the four sets with gemma4:e2b
+// (eval/decision/bench-prompts.mjs).
+export const PERSONAL_QUESTION = (span: string) =>
+  `In this message, is "${span}" a person's name or nickname, or a personal detail about someone (their home address or area, an ID or account number, a phone, email or handle, or the employer, bank, school or clinic they use)?`;
+export const PERSONAL_OPTIONS = [
+  "no: an ordinary word or verb, a month, a language, a product, app or software, a brand or company mentioned in general, a public city or place mentioned as a place, a famous or public figure, or a job title",
+  "yes: a person's name (even a lone first name, surname or nickname, in any case), a home address or home area, an ID, account or reference number, a phone, email or handle, or the employer, bank, school or clinic of a particular person"
+];
+export const KIND_QUESTION = (span: string) => `In this message, what kind of personal data is "${span}"?`;
+export const KIND_OPTIONS = [
+  "a private address or the town or area where a person lives",
   "the name of a private person (first name, surname, nickname or full name, in any language or spelling, even in lower case)",
   "an organisation tied to a private person (their employer, bank, school, clinic, landlord)",
-  "a private address or the town or area where a person lives",
   "an ID, account, policy, case or reference number of a person",
-  "a contact detail (email, phone, username, handle)",
-  "not personal data (an ordinary word, verb or instruction, a product, public place, public figure, job title, or generic term)"
+  "a contact detail (email, phone, username, handle)"
 ];
-const OPTION_LABELS = ["PERSON", "ORG", "ADDRESS", "ID", "CONTACT", ""];
+export const KIND_LABELS = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
+
+// What the words just before a candidate say about it, settled without the model. On the
+// eval/decision dev set these took qwen2.5:3b from 14 to 2 missed personal words of 93: the model
+// reads "works at HDFC" as the bank and "moved to Wakad" as a place. They only ever add cloaking.
+/** "lives in X", "moved to X", "his flat in X": where someone lives */
+const HOME_CUE = /\b(?:lives?|living|stays?|staying|moved|shifted|resides?|residing)\s+(?:in|at|to|near)\s+$|\b(?:flat|house|home|place|address)\s+(?:in|at|is)\s+$/i;
+/** "works at X", "banks with X", "her doctor at X", "my son's school, X": an organisation of theirs */
+const ORG_CUE = /\b(?:works?|working|worked|employed|studies|studying|banks?|banking|treated|enrolled)\s+(?:at|with|by|in)\s+$|\b(?:employer|school|college|clinic|hospital|doctor|landlord|agency)(?:'s)?\s*,?\s+(?:at\s+)?$/i;
+/** capital letters then four or more digits: a reference number ("CLM-778213", "PX88213") */
+const REF_CODE = /^(?=(?:\D*\d){4})[A-Z]{1,5}-?\d[\dA-Z-]*$/;
+export function contextHint(text: string, span: string): string {
+  if (REF_CODE.test(span)) return "ID";
+  const at = text.indexOf(span);
+  if (at < 0) return "";
+  const before = text.slice(Math.max(0, at - 40), at);
+  if (HOME_CUE.test(before)) return "ADDRESS";
+  if (ORG_CUE.test(before)) return "ORG";
+  return "";
+}
 
 const STOP = new Set(
   ("a an the i me my we our you your he him his she her they them their it its this that these those is are was were be been am do does did have has had " +
+    // contractions that start a sentence before a name ("I'm Tanvi Shah" made "I'm Tanvi Shah" one name)
+    "i'm i’m im i've i’ve i'd i’d i'll i’ll it's it’s that's that’s here's here’s this's " +
     "and or but if then so to for with from of on in at by about as into over under after before please thanks thank hello hi dear regards ask call email " +
     "write draft send reply tell show find list summarise summarize explain help can could would should will shall may might must not no yes ok okay " +
     "monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december " +
@@ -188,7 +228,9 @@ const STOP = new Set(
     // common verbs and adverbs that follow a cue or start a sentence ("ask bjørn to follow up", "call first", "Remind ...")
     "remind reminds reminded follow follows followed up down out first last next back again soon now later also just only all any some each every " +
     "more most other another same new due overdue paid pay payment invoice balance contact notify inform meet message check confirm review update " +
-    "approve sign share forward get give make take let keep need use know see look schedule book cancel join visit regarding re attached").split(/\s+/)
+    "approve sign share forward get give make take let keep need use know see look schedule book cancel join visit regarding re attached " +
+    // field labels that follow a name on a form or a scanned line ("Patient: Kabir Sethi   Age 35")
+    "age dob gender sex male female").split(/\s+/)
 );
 const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|remind|contact|notify|inform|meet|message|text|thank|invite|cc|dear|hi|hello|regarding|attn|neighbour|neighbor|friend|colleague|boss|landlord|tenant|brother|sister|cousin|uncle|aunt|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
 /** everyday hyphenated words: not worth asking about */
@@ -202,12 +244,15 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
 /**
  * A lower-case run joined by "/", "\" or ":", or with a dotted number in it, is a model id, path,
  * version or URL ("qwen2.5:3b", "thinkingmachines/inkling-2-small", "src/server.ts", "v1.2.3"), not
- * someone. Blanked (same length) before looking for candidates. A run with a capital stays
- * ("Ref:KX77AB", "Meera/Rohan"), and so does an email (no "/", ":" or dotted number in it).
+ * someone. Blanked (same length) before looking for candidates, as are email addresses. A run
+ * with a capital stays ("Ref:KX77AB", "Meera/Rohan").
  */
 const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
+/** An email address: the rules cloak it whole, so none of its words is a candidate (asking about
+ *  "sana-qureshi" or "priya" in an address cloaked the piece and broke the address apart) */
+export const EMAIL_IN_TEXT = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 export function maskTechnical(text: string): string {
-  return text.replace(TECHNICAL, (run) => {
+  return text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length)).replace(TECHNICAL, (run) => {
     const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
     const technical = /\p{L}/u.test(core) && (/[^\s][/\\:][^\s]/u.test(core) || /\d\.\d|\p{L}\d*\.\d/u.test(core));
     return technical ? " ".repeat(run.length) : run;
@@ -219,6 +264,41 @@ export function maskTechnical(text: string): string {
  * words with letters beyond ASCII ("bjørn", "ångström-lindqvist"), the words after a cue ("ask
  * haruka", "for zoë ...") and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
  */
+/**
+ * A form's field label, not a value: "PAN:", "Mobile:", "Date of Birth:", "Bill to:", "Policy No:".
+ * Forms, invoices and text read out of images are full of them, and a small model called "PAN" a
+ * person and "Address" an address (replacing a label also broke the cue the rules need, so a birth
+ * date stayed). A word right before a colon is still a candidate when it is someone's name: a chat's
+ * speaker ("Meera: are you free?") or a known name ("Ananya Krishnan:").
+ */
+export function isFieldLabel(span: string, after: string): boolean {
+  if (/^(?:[^\S\r\n]+\p{Ll}{1,4}\.?){1,2}[^\S\r\n]*:(?!\/\/)/u.test(after)) return true; // "Bill to:", "Sold by:"
+  if (!/^[^\S\r\n]*:(?!\/\/)/u.test(after)) return false;
+  if (detectPersonNames(span).length) return false;
+  return !nameGender(span.split(/\s+/)[0]);
+}
+
+/**
+ * The whole address around a word the model called one: the house number before it and the
+ * comma-separated parts after it on the same line ("House" in "House 17, Sector 22-B, Chandigarh
+ * 160022" is the whole line; only "House" and "Chandigarh" were cloaked, the rest stayed). Stops at a
+ * field label's colon, a lower-case word ("…, Pune and I work…"), the line's end, or 120 characters.
+ */
+export function fullAddress(text: string, span: string): string {
+  const i = text.indexOf(span);
+  if (i < 0) return span;
+  const lineStart = Math.max(text.lastIndexOf("\n", i - 1) + 1, text.lastIndexOf(":", i - 1) + 1);
+  const nl = text.indexOf("\n", i + span.length);
+  const lineEnd = nl < 0 ? text.length : nl;
+  let start = i;
+  const before = text.slice(lineStart, i).match(/(?:^|[\s,(])((?:no\.?\s*)?\d+[\p{L}]?(?:[/-]\d+[\p{L}]?)*[\s,]*)$/iu);
+  if (before) start = i - before[1].length;
+  let end = i + span.length;
+  const part = /^(?:[^\S\r\n]*,?[^\S\r\n]*)(?:\d+[\p{L}]?(?:[/-][\p{L}\d]+)*|\p{Lu}[\p{L}\p{N}.'’-]*(?:[^\S\r\n]+[\p{Lu}\d][\p{L}\p{N}.'’/-]*){0,3})/u;
+  for (let m; end < lineEnd && end - start < 120 && (m = text.slice(end, lineEnd).match(part)); ) end += m[0].length;
+  return text.slice(start, end).replace(/[\s,]+$/, "");
+}
+
 export function candidateSpans(input: string, max = 15): string[] {
   const text = maskTechnical(input);
   const out: string[] = [];
@@ -230,13 +310,30 @@ export function candidateSpans(input: string, max = 15): string[] {
     if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
     if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
     if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
-    if (!/\s/.test(t) && /^\p{Lu}/u.test(t) && isCommonWord(t, text)) return;
+    if (!/\s/.test(t) && (isNameStopword(t) || (/^\p{Lu}/u.test(t) && isCommonWord(t, text)))) return;
     out.push(t);
     rank.set(t, r);
   };
   // capitalised runs (not just a sentence's first word when it is a stopword)
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
-    const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
+  // each word ends at a word boundary: "AHTPK" in "AHTPK9931M" is part of an ID, not a word ("PAN AHTPK")
+  // a middle initial ("John A Sample", "Priya K. Nair") stays inside the run
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_]))([^\S\r\n]+(?:\p{Lu}\.?[^\S\r\n]+)?\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_])){0,3}/gu)) {
+    if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) {
+      // two fields on one line ("Employee: Kabir Sethi   Emp ID: ..."): the run runs into the next
+      // field's label; the label is its last one or two words, the name is in front of it
+      const all = m[0].split(/\s+/);
+      for (const cut of [1, 2]) {
+        const head = all.slice(0, -cut).filter((w) => !STOP.has(w.toLowerCase()));
+        if (head.length >= 2 && !isFieldLabel(head.join(" "), ":")) {
+          add(head.join(" "), 2);
+          break;
+        }
+      }
+      continue;
+    }
+    // stop words out, but a middle initial ("A" in "John A Sample") stays: it is part of the name's span
+    const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()) || /^\p{Lu}\.?$/u.test(w));
+    while (words.length && /^\p{Lu}\.?$/u.test(words[words.length - 1])) words.pop();
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
@@ -251,6 +348,9 @@ export function candidateSpans(input: string, max = 15): string[] {
     for (const w of run.split(/\s+/)) {
       if (!w || STOP.has(w.toLowerCase().replace(/[.,]$/, ""))) break;
       words.push(w);
+      // a full stop after a word of 4+ letters ends the sentence ("for verification. Sneha"); initials and
+      // short titles ("R.", "Dr.", "Mrs.") carry on into the name
+      if (/^[\p{L}\p{M}'’-]{4,}\.$/u.test(w)) break;
     }
     if (words.length) add(words.join(" "), 3);
   }
@@ -321,8 +421,8 @@ export interface DecisionTrace {
   span: string;
   label: string;
   pPersonal: number;
-  /** "error": the model gave no answer for this word, so it was cloaked anyway (fail closed) */
-  method: DecisionMethod | "error";
+  /** "error": the model gave no answer for this word, so it was cloaked anyway (fail closed); "hint": settled by the words before it, no model call */
+  method: DecisionMethod | "error" | "hint";
   ms: number;
 }
 
@@ -336,12 +436,22 @@ export interface DecisionTrace {
  * judged once. When the time for a text runs out, questions already with the model still finish and
  * are remembered for the next request; the words not answered in time are cloaked.
  */
+/** A word judged: how likely it is personal, and its kind ("" when it isn't) */
+interface Judgement {
+  pPersonal: number;
+  label: string;
+  method: DecisionMethod | "hint";
+  ms: number;
+}
 export function decisionTextDetector(
   decide: Decider,
   opts?: {
     threshold?: number;
     maxCandidates?: number;
-    onTrace?: (t: DecisionTrace[]) => void;
+    /** words asked about in a text routed as code or logs (default 6, never more than maxCandidates) */
+    maxCandidatesCode?: number;
+    /** every word judged in a text, with the text (review capture: src/review-queue.ts) */
+    onTrace?: (t: DecisionTrace[], text: string) => void;
     /** the data owner's notes (rules file "Guidance"), given with every question */
     guidance?: string;
     /** words never asked about (rules file "Keep") */
@@ -356,15 +466,15 @@ export function decisionTextDetector(
     cacheSize?: number;
   }
 ): TextDetector {
-  const threshold = opts?.threshold ?? 0.5;
+  const threshold = opts?.threshold ?? 0.3;
   const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
   const turn = limiter(opts?.concurrency ?? 4);
   const budget = opts?.budgetMs ?? 15_000;
   const radius = opts?.excerptChars ?? 160;
   const cacheSize = opts?.cacheSize ?? 1000;
   // answers (or answers on their way) by word and surroundings; a failed one is forgotten
-  const answers = new Map<string, Promise<Decision>>();
-  const remember = (key: string, p: Promise<Decision>) => {
+  const answers = new Map<string, Promise<Judgement>>();
+  const remember = (key: string, p: Promise<Judgement>) => {
     if (cacheSize <= 0) return;
     answers.set(key, p);
     if (answers.size > cacheSize) answers.delete(answers.keys().next().value!);
@@ -372,8 +482,10 @@ export function decisionTextDetector(
       if (answers.get(key) === p) answers.delete(key);
     });
   };
-  return async (text: string): Promise<TextSpan[]> => {
-    const cands = candidateSpans(text, opts?.maxCandidates ?? 15).filter((c) => !opts?.skip?.(c));
+  return async (text: string, info?: { kind?: string }): Promise<TextSpan[]> => {
+    const most = opts?.maxCandidates ?? 15;
+    const max = info?.kind === "code" || info?.kind === "log" ? Math.min(most, opts?.maxCandidatesCode ?? 6) : most;
+    const cands = candidateSpans(text, max).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;
@@ -383,7 +495,9 @@ export function decisionTextDetector(
       timer = setTimeout(() => reject((late = new Error(`the decision model took more than ${budget} ms`))), budget);
     });
     deadline.catch(() => {});
-    const ask = (span: string): Promise<Decision> => {
+    const ask = (span: string): Promise<Judgement> => {
+      const hinted = contextHint(text, span);
+      if (hinted) return Promise.resolve({ pPersonal: 1, label: hinted, method: "hint", ms: 0 });
       const state = excerpt(text, span, radius);
       const key = `${span}\u0000${state.replace(/\d/g, "0")}`;
       let p = answers.get(key);
@@ -391,10 +505,24 @@ export function decisionTextDetector(
         answers.delete(key); // most recently used last
         answers.set(key, p);
       } else {
-        p = turn(() => {
-          if (late) throw late; // out of time before the model got to it: don't start it
-          return decide(state, `${context}In this message, what is "${span}"?`, OPTIONS);
-        });
+        const question = (q: string, options: string[]) =>
+          turn(() => {
+            if (late) throw late; // out of time before the model got to it: don't start it
+            return decide(state, `${context}${q}`, options);
+          });
+        p = (async () => {
+          const yes = await question(PERSONAL_QUESTION(span), PERSONAL_OPTIONS);
+          const pPersonal = yes.probs[1];
+          if (pPersonal < threshold) return { pPersonal, label: "", method: yes.method, ms: yes.ms };
+          const kind = await question(KIND_QUESTION(span), KIND_OPTIONS);
+          let label = KIND_LABELS[kind.choice];
+          // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
+          if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
+          // a span the name rules read as a whole person's name is a person, whatever kind the model
+          // picked ("Priya's manager Deepak Joshi" came back ORG and got a company's stand-in)
+          if ((label === "ORG" || label === "ADDRESS") && detectPersonNames(span).some((h) => h.match === span)) label = "PERSON";
+          return { pPersonal, label, method: kind.method, ms: yes.ms + kind.ms };
+        })();
         remember(key, p);
       }
       return Promise.race([p, deadline]);
@@ -402,7 +530,7 @@ export function decisionTextDetector(
     try {
       await Promise.all(
         cands.map(async (span) => {
-          let d: Decision;
+          let d: Judgement;
           try {
             d = await ask(span);
           } catch (e) {
@@ -414,21 +542,18 @@ export function decisionTextDetector(
             spans.push({ text: span, label });
             return;
           }
-          const pPersonal = 1 - d.probs[OPTIONS.length - 1];
-          const best = d.probs.slice(0, -1).indexOf(Math.max(...d.probs.slice(0, -1)));
-          // small models often call a name in lower case a "contact" or an "ID"; with no digit or @ it is a name
-          let label = OPTION_LABELS[best];
-          if ((label === "CONTACT" || label === "ID") && !/[\d@]/.test(span)) label = "PERSON";
-          traces.push({ span, label: pPersonal >= threshold ? label : "", pPersonal, method: d.method, ms: d.ms });
-          if (pPersonal >= threshold) spans.push({ text: span, label });
+          const { pPersonal, label } = d;
+          traces.push({ span, label, pPersonal, method: d.method, ms: d.ms });
+          if (label) spans.push({ text: label === "ADDRESS" ? fullAddress(text, span) : span, label });
         })
       );
     } finally {
       clearTimeout(timer);
     }
-    opts?.onTrace?.(traces);
+    opts?.onTrace?.(traces, text);
     // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
-    if (cands.length > 0 && traces.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
+    const asked = traces.filter((t) => t.method !== "hint");
+    if (asked.length > 0 && asked.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
     return spans;
   };
 }

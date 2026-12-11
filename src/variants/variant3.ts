@@ -96,8 +96,23 @@ export async function runVariant3(
       }
     }
   }
+  // A named value in a column that is not a join key ("who owns phone X?") still points at its
+  // row: match it against every cell
+  const unmatched = new Set(queryEntities.map((e) => e.toLowerCase()).filter((e) => !matchedNodes.some((n) => n.includes(e))));
+  if (unmatched.size > 0) {
+    sheetResults.forEach((res, sIdx) =>
+      res.cloakedRows.forEach((row, rIdx) => {
+        for (const v of Object.values(row)) {
+          const cell = String(v ?? "").trim().toLowerCase();
+          if (!unmatched.has(cell)) continue;
+          matchedNodes.push(`cell:${cell}`);
+          graphHitSet.set(`${sIdx}:${rIdx}`, { sheetIdx: sIdx, sheetName: res.sheetName, rowIndex: rIdx });
+        }
+      })
+    );
+  }
 
-  // If entity graph found no matching entities, fall back to BM25 over primary sheet
+  // No named entity matched: pick rows by the column values the question names, else rank them
   const primaryRes = sheetResults[0] ?? {
     sheetName: "Sheet1",
     columns: [],
@@ -105,7 +120,55 @@ export async function runVariant3(
     reviewItems: []
   };
   const prunedColumns = pruneColumnsForQuery(cloakedQuery, primaryRes.columns);
+  // Counts for every low-cardinality column of the primary sheet (status, segment, region, bands...),
+  // computed over the CLOAKED rows, so they reveal nothing the rows themselves don't. Columns with
+  // many distinct values (names, IDs) or mostly empty ones say nothing useful as counts.
+  const nRows = primaryRes.cloakedRows.length;
+  const candidates = primaryRes.columns
+    .map((c) => {
+      const counts: Record<string, number> = {};
+      let filled = 0;
+      for (const row of primaryRes.cloakedRows) {
+        const v = row[c.name];
+        if (v === null || v === undefined || String(v).trim() === "") continue;
+        const key = String(v).trim();
+        if (key.length > 40) continue;
+        counts[key] = (counts[key] ?? 0) + 1;
+        filled++;
+      }
+      return { name: c.name, counts, filled, distinct: Object.keys(counts).length };
+    })
+    // at most 20 values and clearly fewer values than rows (a near-unique column is an identifier)
+    .filter((c) => nRows >= 4 && c.distinct >= 2 && c.distinct <= 20 && c.distinct <= c.filled * 0.8 && c.filled >= nRows * 0.6)
+    .sort((a, b) => a.distinct - b.distinct)
+    .slice(0, 10);
+
+  // A question naming values of those columns ("Platinum customers", "high-risk with pending KYC")
+  // asks for every row with those values, not the top few: AND across columns, OR within one
+  const MAX_FILTERED = 25;
+  const filterRefs: GraphRef[] = [];
   if (graphHitSet.size === 0) {
+    const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const said = candidates
+      .map((c) => ({
+        name: c.name,
+        values: new Set(
+          Object.keys(c.counts).filter(
+            (v) => v.length >= 3 && new RegExp(`(?<![\\p{L}\\p{N}])${escape(v)}(?![\\p{L}\\p{N}])`, "iu").test(cloakedQuery)
+          )
+        )
+      }))
+      .filter((c) => c.values.size > 0);
+    if (said.length > 0) {
+      primaryRes.cloakedRows.forEach((row, rIdx) => {
+        if (said.every((c) => c.values.has(String(row[c.name] ?? "").trim()))) {
+          filterRefs.push({ sheetIdx: 0, sheetName: primaryRes.sheetName, rowIndex: rIdx });
+        }
+      });
+      if (filterRefs.length > MAX_FILTERED) filterRefs.length = 0;
+    }
+  }
+  if (graphHitSet.size === 0 && filterRefs.length === 0) {
     // No named entity: rank rows in EVERY sheet ("which transactions are on hold?" lives in the
     // second sheet); the second hop below then brings in the matching customers
     // The primary sheet keeps its own top-k (other sheets must not crowd it out); other sheets add
@@ -129,7 +192,11 @@ export async function runVariant3(
   // Second hop: rows in OTHER sheets sharing a join key with a hit row (customer -> their
   // transactions via CustomerId). The question names a person, the other sheet only carries the key.
   // Keys shared by many rows (a common company name) say nothing about this entity and are skipped.
-  const directRefs = Array.from(graphHitSet.values()).slice(0, opts?.topK ?? 8);
+  const filtered = new Set(filterRefs.map((r) => `${r.sheetIdx}:${r.rowIndex}`));
+  const directRefs = [
+    ...filterRefs,
+    ...Array.from(graphHitSet.values()).filter((r) => !filtered.has(`${r.sheetIdx}:${r.rowIndex}`)).slice(0, opts?.topK ?? 8)
+  ];
   const MAX_FANOUT = 50;
   const MAX_JOINED = 24;
   const joinedRefs: GraphRef[] = [];
@@ -155,29 +222,7 @@ export async function runVariant3(
     totalSheets: sheetResults.length,
     totalRows: sheetResults.reduce((s, r) => s + r.cloakedRows.length, 0)
   };
-  // Counts for every low-cardinality column of the primary sheet (status, segment, region, bands...),
-  // computed over the CLOAKED rows, so they reveal nothing the rows themselves don't. Columns with
-  // many distinct values (names, IDs) or mostly empty ones say nothing useful as counts.
   const countsBy: Record<string, Record<string, number>> = {};
-  const nRows = primaryRes.cloakedRows.length;
-  const candidates = primaryRes.columns
-    .map((c) => {
-      const counts: Record<string, number> = {};
-      let filled = 0;
-      for (const row of primaryRes.cloakedRows) {
-        const v = row[c.name];
-        if (v === null || v === undefined || String(v).trim() === "") continue;
-        const key = String(v).trim();
-        if (key.length > 40) continue;
-        counts[key] = (counts[key] ?? 0) + 1;
-        filled++;
-      }
-      return { name: c.name, counts, filled, distinct: Object.keys(counts).length };
-    })
-    // at most 20 values and clearly fewer values than rows (a near-unique column is an identifier)
-    .filter((c) => nRows >= 4 && c.distinct >= 2 && c.distinct <= 20 && c.distinct <= c.filled * 0.8 && c.filled >= nRows * 0.6)
-    .sort((a, b) => a.distinct - b.distinct)
-    .slice(0, 10);
   for (const c of candidates) countsBy[c.name] = c.counts;
   if (Object.keys(countsBy).length > 0) localAggregations.countsBy = countsBy;
 

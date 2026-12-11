@@ -26,6 +26,8 @@ export interface OAuthDeps {
   currentUser: (req: Request) => { id: string; username: string; role: string } | undefined;
   /** clients + refresh tokens file (null = memory only) */
   filePath?: string;
+  /** sign-in buttons for identity providers (Google, GitHub, OIDC), shown first on the sign-in page */
+  ssoProviders?: Array<{ label: string; startPath: string }>;
   /** public origin override, e.g. https://cloak.example.com (default: from the request) */
   publicUrl?: string;
 }
@@ -73,6 +75,22 @@ export function validRedirectUri(u: unknown): boolean {
   if (url.protocol === "https:") return true;
   if (url.protocol === "http:") return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !["javascript:", "data:", "file:", "vbscript:", "blob:", "about:"].includes(url.protocol);
+}
+
+/**
+ * A registered redirect matches exactly, or, for loopback http (native apps such as Claude Code),
+ * with any port: RFC 8252 section 7.3 says the server must allow any port at request time.
+ */
+export function redirectMatches(registered: string, requested: string): boolean {
+  if (registered === requested) return true;
+  try {
+    const a = new URL(registered);
+    const b = new URL(requested);
+    const loop = (u: URL) => u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+    return loop(a) && loop(b) && a.hostname === b.hostname && a.pathname === b.pathname && a.search === b.search;
+  } catch {
+    return false;
+  }
 }
 
 export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Request) => string } {
@@ -164,14 +182,14 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
 .card{max-width:420px;width:100%;background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px}
 h1{font-size:18px;margin:0 0 12px}p{color:#9da7b3;margin:8px 0}label{display:block;margin:12px 0 4px;font-size:13px}
 input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}
-.row{display:flex;gap:8px;margin-top:18px}button{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;font:inherit;cursor:pointer}
-button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-height:1.4em}code{color:#e6edf3}</style></head><body><div class="card">${body}</div></body></html>`;
+.row{display:flex;gap:8px;margin-top:18px}button,.btn{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;font:inherit;cursor:pointer}
+button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-height:1.4em}code{color:#e6edf3}.legal{margin-top:16px;font-size:12px;text-align:center}.legal a{color:#9da7b3}</style></head><body><div class="card">${body}<p class="legal"><a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p></div></body></html>`;
 
   const authorizeParams = (q: Record<string, unknown>) => {
     const client = clients[String(q.client_id ?? "")];
     if (!client) return { ok: false as const, error: "Unknown client. Add the connector again so it can register." };
     const redirectUri = String(q.redirect_uri ?? "");
-    if (!client.redirect_uris.includes(redirectUri)) return { ok: false as const, error: "This redirect address isn't registered for the client." };
+    if (!client.redirect_uris.some((r) => redirectMatches(r, redirectUri))) return { ok: false as const, error: "This redirect address isn't registered for the client." };
     if (q.response_type !== "code") return { ok: false as const, error: "Only the authorization code flow is supported." };
     if (q.code_challenge_method !== "S256" || typeof q.code_challenge !== "string" || q.code_challenge.length < 43) return { ok: false as const, error: "PKCE (S256) is required." };
     return { ok: true as const, client, redirectUri, challenge: q.code_challenge as string, state: typeof q.state === "string" ? q.state : undefined, resource: typeof q.resource === "string" ? q.resource : undefined };
@@ -187,10 +205,15 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
     }
     const user = deps.currentUser(req);
     if (!user) {
+      const sso = deps.ssoProviders ?? [];
+      const buttons = sso
+        .map((b) => `<div class="row"><a class="btn${sso.length === 1 ? " primary" : ""}" style="flex:1;text-align:center;text-decoration:none" href="${esc(b.startPath)}?return=${encodeURIComponent(req.originalUrl)}">${esc(b.label)}</a></div>`)
+        .join("");
       res.send(page("Sign in to Cloak", `<h1>Sign in to Cloak</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloak on your behalf.</p>
+${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloak password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
-<p class="err" id="e"></p><div class="row"><button class="primary" type="submit">Sign in</button></div></form>
-<script>document.getElementById("f").addEventListener("submit",async(ev)=>{ev.preventDefault();const r=await fetch("/api/auth/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:document.getElementById("u").value,password:document.getElementById("p").value})});if(r.ok){location.reload()}else{const j=await r.json().catch(()=>({}));document.getElementById("e").textContent=j.error||"Sign-in failed."}});</script>`));
+<p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
+<script src="/oauth-login.js"></script>`));
       return;
     }
     const connections = deps.store.usableConnections(user.id);

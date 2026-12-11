@@ -4,6 +4,8 @@ dist/
 # Secrets and runtime data: vaults, keys, users, workspaces, audit logs
 data/
 deploy/oracle/data/
+deploy/oracle/models/
+deploy/vllm/models/
 .env
 .env.*
 !.env.example
@@ -36,3 +38,8 @@ eval/results/
 eval/mcp-harness/runs/
 # Synthetic dataset of the MCP test kit (made-up values, safe to commit)
 !eval/mcp-harness/data/
+
+# keys and backup secrets never belong in git
+/ck_*
+*.key
+*SECRET*.asc

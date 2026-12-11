@@ -17,6 +17,10 @@ import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
+import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { textOnlyNote, type DocumentGate } from "./documents.js";
+import { addFile, addText, emptyMix } from "./content-profile.js";
+import type { OwnerGate } from "./owner-gate.js";
 
 /**
  * OpenAI-compatible gateway. Apps point their base URL at /v1 (or /openai/v1) and use an internal
@@ -47,9 +51,25 @@ export interface GatewayDeps {
   showSent?: boolean;
   /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
   onCall?: (call: GatewayCall) => void;
+  /** a person's monthly allowance across their keys: calls left (Infinity = no limit) and the limit */
+  ownerAllowance?: (owner: string) => { left: number; limit: number };
+  /** at most this many requests per person being checked at once; more wait (fair share of the models) */
+  ownerGate?: OwnerGate;
   /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
    *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
   systemNote?: string | null;
+  /** OCR sidecar (image-cloak.ts): inline images a key allows are cloaked instead of passed through */
+  ocr?: OcrClient;
+  /** what kind of document each image is, and the policy for it (documents.ts) */
+  documents?: DocumentGate;
+}
+
+/** An inline image in the request, to be read and painted over */
+export interface ImageSlot {
+  data: Buffer;
+  set: (png: Buffer) => void;
+  /** replace the image with text (the document policy allows only its text) */
+  toText: (text: string) => void;
 }
 
 type ContentPart = {
@@ -124,8 +144,10 @@ function decodeDataUrl(data: string): Buffer {
 }
 
 /** Walk the messages: text slots in place, file parts expanded, images refused unless allowed */
-async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[] }> {
+async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[] }> {
   const slots: Slot[] = [];
+  const fileNames: string[] = [];
+  const images: ImageSlot[] = [];
   const files: AttachedTable[] = [];
   messages.forEach((m, i) => {
     if (!m || typeof m !== "object") throw new GatewayError(400, `messages[${i}] must be an object.`);
@@ -150,6 +172,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           const f = part.file ?? {};
           if (!f.file_data) throw new GatewayError(400, "Attach files inline (file_data). Uploaded file ids can't be checked for personal data.", "invalid_request_error", "file_id_unsupported");
           const filename = String(f.filename || "attachment.csv");
+          fileNames.push(filename);
           const buf = decodeDataUrl(f.file_data);
           const parts = m.content;
           if (TABLE_EXT.test(filename)) {
@@ -168,6 +191,26 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           }
         } else if (t === "image_url" || t === "input_image" || t === "input_audio") {
           if (!key.allowImages) throw new GatewayError(400, "Images and audio can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
+          // an inline image (chat: image_url.url, responses: image_url string) is read and cloaked when
+          // OCR is set up; remote URLs and audio pass through as before
+          const holder = part as ContentPart & { image_url?: string | { url?: string } };
+          const url = typeof holder.image_url === "string" ? holder.image_url : holder.image_url?.url;
+          const img = t !== "input_audio" && url ? parseImageDataUrl(url) : null;
+          if (img) {
+            images.push({
+              data: img.data,
+              set: (png) => {
+                const u = `data:image/png;base64,${png.toString("base64")}`;
+                if (typeof holder.image_url === "string") holder.image_url = u;
+                else if (holder.image_url) holder.image_url.url = u;
+              },
+              toText: (text) => {
+                for (const k of Object.keys(holder)) delete (holder as Record<string, unknown>)[k];
+                holder.type = t === "input_image" ? "input_text" : "text";
+                holder.text = text;
+              }
+            });
+          }
         }
       }
     }
@@ -178,7 +221,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
       }
     }
   }
-  return { slots, files };
+  return { slots, files, images, fileNames };
 }
 
 /** Render a cloaked sheet as CSV text the model can read */
@@ -296,6 +339,10 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     if (store.quotaLeft(key) <= 0) {
       throw new GatewayError(429, `Monthly quota of ${key.monthlyQuota} calls used for this key. It resets on the 1st; an admin can raise it.`, "insufficient_quota", "insufficient_quota");
     }
+    const allowance = deps.ownerAllowance?.(key.owner);
+    if (allowance && allowance.left <= 0) {
+      throw new GatewayError(429, `Your monthly allowance of ${allowance.limit} calls is used. It resets on the 1st; ask the service's owner for more.`, "insufficient_quota", "insufficient_quota");
+    }
     const now = Date.now();
     const recent = (windows.get(key.id) ?? []).filter((t) => t > now - 60_000);
     if (recent.length >= key.rateLimit) throw new GatewayError(429, `Rate limit: ${key.rateLimit} requests per minute for this key.`, "rate_limit_error");
@@ -384,11 +431,32 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const messages = body.messages as ChatMessage[];
       if (!Array.isArray(messages) || messages.length === 0) throw new GatewayError(400, "messages must be a non-empty array.");
       if (messages.length > MAX_MESSAGES) throw new GatewayError(400, `At most ${MAX_MESSAGES} messages.`);
+      // fair share: wait for a turn among this person's requests being checked (released on forward or on error)
+      let leave: () => void = () => {};
+      if (deps.ownerGate) {
+        try {
+          leave = await deps.ownerGate.enter(key.owner);
+        } catch (e) {
+          throw new GatewayError(429, (e as Error).message, "rate_limit_error");
+        }
+        res.once("close", leave);
+      }
       const state = vaultFor(key.owner);
       const rules = deps.rulesFor(key.owner);
 
       // 1. Find every piece of text and attached sheet
-      const { slots, files } = await collect(messages, key);
+      const { slots, files, images, fileNames } = await collect(messages, key);
+      // what this request holds (counts only, for the dashboard): text kinds, images, files
+      const mix = emptyMix();
+      for (const sl of slots) addText(mix, sl.get());
+      for (const n of fileNames) addFile(mix, n);
+      mix.images = images.length;
+      const stages: { modelsMs?: number; imagesMs?: number } = {};
+      const rec0 = callContext(req);
+      if (rec0) {
+        rec0.content = mix;
+        rec0.stages = stages;
+      }
 
       // 2. Guardrails before anything is cloaked or sent: newest user message as the query,
       //    history / tool output / attached text and sheet cells as data
@@ -414,10 +482,13 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       //    A custom text model, if set up, first adds what the rules can't see (seeded in the vault)
       let replaced = 0;
       if (deps.textModel) {
+        const t0 = Date.now();
         try {
           replaced += (await deps.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
         } catch (e) {
           throw new GatewayError(503, (e as Error).message, "text_model_unavailable", "text_model_unavailable");
+        } finally {
+          stages.modelsMs = Date.now() - t0;
         }
       }
       for (const s of slots) {
@@ -426,6 +497,27 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         const enc = await encodeText(text, state);
         replaced += enc.matchCount;
         s.set(enc.cloaked);
+      }
+      if (deps.ocr && images.length) {
+        const t0 = Date.now();
+        for (const im of images) {
+          let r;
+          try {
+            r = await cloakImage(im.data, state, deps.ocr, deps.textModel, { documents: deps.documents });
+          } catch (e) {
+            if (e instanceof DocumentBlockedError) {
+              (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
+              throw new GatewayError(422, e.message, "invalid_request_error", "document_blocked");
+            }
+            throw new GatewayError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "ocr_unavailable", "ocr_unavailable");
+          }
+          if (r.cached) mix.imagesCached++;
+          replaced += r.replaced;
+          if (r.document) (mix.documents ??= []).push({ type: r.document.document.type, action: r.document.action, confidence: r.document.document.confidence });
+          if (r.textOnly && r.document) im.toText(textOnlyNote(r.document.document, r.text));
+          else if (r.replaced) im.set(r.image);
+        }
+        stages.imagesMs = Date.now() - t0;
       }
       const engine = new CloakEngine(state);
       for (let i = 0; i < files.length; i++) {
@@ -437,6 +529,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows, f.table.rows.length));
       }
 
+      leave();
       // 4. Forward with the real key
       const { base, headers } = upstream(conn);
       const requested = typeof body.model === "string" ? body.model.trim() : "";
@@ -662,6 +755,9 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     rulesFor: deps.rulesFor,
     classify: deps.classify,
     textModel: deps.textModel,
+    ocr: deps.ocr,
+    documents: deps.documents,
+    ownerGate: deps.ownerGate,
     systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),
     StreamDecoder

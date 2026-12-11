@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { mountLegal } from "./legal.js";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
@@ -12,24 +13,31 @@ import { CloakState, hmacKey } from "./cache.js";
 import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
 import { mountMcpHttp } from "./mcp-http.js";
 import { mountOAuth } from "./oauth.js";
+import { INVITE_COOKIE, OIDC_COOKIE, clearedInviteCookie, clearedOidcCookie, inviteCookie, oidcCookie, oidcFromEnv, type OidcConfig } from "./oidc.js";
+import { decideSignIn, inviteMatches, inviteToken, signupPolicyFromEnv, ssoProvidersFromEnv, type SsoProvider } from "./sso.js";
+import { ownerGateFromEnv } from "./owner-gate.js";
 import { SchemaStore } from "./schema-store.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
 import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
 import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
-import { GatewayTraffic, summarize, type GatewayCall } from "./gateway-traffic.js";
+import { GatewayTraffic, overview, summarize, type GatewayCall } from "./gateway-traffic.js";
 import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
-import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
+import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
+import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
+import { cachedOcr, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { DOC_TYPES, classifyDocument, decideDocument, documentGate, documentModelFromEnv, type DocModel } from "./documents.js";
+import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
-import { checkLmStudioHealth } from "./providers.js";
+import { checkLmStudioHealth, mockAllowed, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
 import { runVariant2 } from "./variants/variant2.js";
@@ -100,6 +108,10 @@ export function createApp(opts?: {
   rulesPath?: string | null;
   /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
   auth?: "required" | "off";
+  /** sign-in through an OpenID Connect provider (tests pass one); null = off. Default: CLOAK_OIDC_* */
+  oidc?: OidcConfig | null;
+  /** sign-in providers in place of the ones from the environment (tests) */
+  ssoProviders?: SsoProvider[];
   /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
   usersPath?: string | null;
   /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or CLOAK_GATEWAY_PATH */
@@ -112,6 +124,10 @@ export function createApp(opts?: {
   workspaceDir?: string;
   /** local model for unsure columns in remote MCP; default from CLOAK_CLASSIFIER_URL */
   columnClassifier?: ColumnClassifier;
+  /** OCR in place of the one at OCR_URL (tests pass a fake) */
+  ocr?: OcrClient;
+  /** local model for unclear document types; null = none. Default from CLOAK_DOCUMENT_MODEL */
+  documentModel?: DocModel | null;
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -164,10 +180,22 @@ export function createApp(opts?: {
   let userRules: UserRules | undefined =
     rulesPath && fs.existsSync(rulesPath) ? parseUserRules(fs.readFileSync(rulesPath, "utf8"), path.basename(rulesPath), { allowEmpty: true }) : undefined;
   let fileGuardRules: GuardRule[] = [];
+  // Review queue (CLOAK_REVIEW_CAPTURE=1): words the decision model was unsure about, kept encrypted
+  // for an admin or a judge model to answer, then exported as fine-tuning rows (src/review-queue.ts)
+  const reviewQueue = reviewQueueFromEnv(process.env, { dir: vaultPath ? path.dirname(vaultPath) : undefined });
+  const judgeConfig = judgeConfigFromEnv(process.env);
+  if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
+  const misreadOpts = reviewQueue ? misreadOptionsFromEnv(process.env) : undefined;
+  const ocrBase = opts?.ocr ?? ocrClientFromEnv(process.env);
+  // repeat images (a chat resends earlier ones every turn) are read once; misread capture sees first reads only
+  const ocrCaptured = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
+  const ocrClient = ocrCaptured ? cachedOcr(ocrCaptured, { max: Number(process.env.OCR_CACHE_IMAGES) || undefined }) : undefined;
+  if (ocrBase && reviewQueue && misreadOpts) console.log("[cloak] Review queue also keeps image lines the OCR may have misread (CLOAK_REVIEW_OCR=0 to stop)");
+  const onDecision = reviewQueue ? (traces: Parameters<typeof reviewQueue.fromDecision>[0], text: string) => void reviewQueue.fromDecision(traces, text) : undefined;
   let seeder: TextModelSeeder | undefined;
   let firstBuild = true;
   const applyRules = (r: UserRules | undefined) => {
-    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
+    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, onDecision, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
     firstBuild = false;
     userRules = r;
     fileGuardRules = blockGuardRules(r);
@@ -181,6 +209,9 @@ export function createApp(opts?: {
     const asJson = /\.json$/i.test(rulesPath);
     fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
   };
+  // what kind of document an image is, and what the admin allows for it (documents.ts)
+  const documentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? documentModelFromEnv(process.env));
+  const documents = documentGate(() => guardStore.getDocumentPolicy(), documentModel, (e) => console.warn(`[cloak] Document model: ${e.message}`));
   const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
   // one stable entry point for the gateway, MCP and the workbench, following the rules as they are saved
   const textModel: TextModelSeeder = (texts, st) => (seeder ? seeder(texts, st) : Promise.resolve({ added: 0, failed: 0 }));
@@ -194,11 +225,11 @@ export function createApp(opts?: {
 
   // Accounts: admins manage users and organisation guardrails; users add personal rules on top
   const authOff = opts?.auth === "off";
-  const userStore = new UserStore(
+  const usersPath =
     opts?.usersPath === null
       ? undefined
-      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined)
-  );
+      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined);
+  const userStore = new UserStore(usersPath);
   // Headless first run: create the admin from the environment instead of the setup screen
   if (!authOff && userStore.count() === 0 && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
     userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
@@ -270,7 +301,8 @@ export function createApp(opts?: {
       ? openAiColumnClassifier({ baseUrl: process.env.CLOAK_CLASSIFIER_URL, model: process.env.CLOAK_CLASSIFIER_MODEL || DEFAULT_GUARD_MODEL, apiKey: process.env.CLOAK_CLASSIFIER_KEY })
       : undefined);
 
-  const sessions = new SessionStore();
+  // Sign-ins live next to the accounts file, so a restart or deploy does not sign everyone out
+  const sessions = new SessionStore(usersPath ? path.join(path.dirname(usersPath), "sessions.json") : undefined);
   const throttle = new LoginThrottle();
   const LOCAL_ADMIN: SessionUser = { id: "local", username: "local", role: "admin" };
   const userOf = (res: Response): SessionUser => res.locals.user as SessionUser;
@@ -283,14 +315,74 @@ export function createApp(opts?: {
   };
   const sessionUser = (req: Request): SessionUser | undefined => {
     const token = readCookie(req.headers.cookie, SESSION_COOKIE);
-    const user = userStore.get(sessions.userId(token) ?? "");
-    return user ? { id: user.id, username: user.username, role: user.role } : undefined;
+    const found = userStore.get(sessions.userId(token) ?? "");
+    const user = found?.disabled ? undefined : found;
+    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}) } : undefined;
   };
   const startSession = (req: Request, res: Response, userId: string) => {
     res.setHeader("Set-Cookie", sessionCookie(sessions.create(userId), req.secure));
   };
+  // Optional sign-in through an OpenID Connect provider (routes below, next to /api/auth/login)
+  const oidcCfg = authOff || opts?.oidc === null ? undefined : (opts?.oidc ?? oidcFromEnv());
+  // every sign-in provider (Google, GitHub, the generic OIDC one), each with its own button
+  const ssoProviders: SsoProvider[] = authOff ? [] : (opts?.ssoProviders ?? ssoProvidersFromEnv(process.env, oidcCfg));
+  const signup = signupPolicyFromEnv(process.env);
+  if (ssoProviders.length) console.log(`[cloak] Sign-in through ${ssoProviders.map((p) => p.id).join(", ")} (new accounts: ${signup.mode}${signup.monthlyLimit ? `, ${signup.monthlyLimit} calls a month each` : ""})`);
+  // a person's monthly allowance across all their keys, and their fair share of the checks
+  const ownerAllowance = (owner: string) => {
+    const limit = userStore.get(owner)?.monthlyLimit ?? 0;
+    return { left: gatewayStore.ownerLeft(owner, limit), limit };
+  };
+  const ownerGate = ownerGateFromEnv(process.env);
+  const ownerActive = (userId: string) => {
+    const u = userStore.get(userId);
+    return !!u && !u.disabled;
+  };
+
+  // Prose files (.txt, .md, .log) become one row per line. Their lines are free text like a chat message,
+  // so the local models read them too (the rules alone miss things like a street written in a sentence);
+  // spreadsheet columns keep their column rules. Bounded so a long log doesn't stall the request.
+  const PROSE_MODEL_LINES = 200;
+  const seedHiddenWords = hiddenWordsTableSeeder(() => userRules);
+  const seedProse = async (tables: SheetTable[]): Promise<SheetTable[]> => {
+    // Always-hide words and patterns apply to every cell, not only to the question
+    await seedHiddenWords(tables, state);
+    if (!seeder) return tables;
+    const lines = tables
+      .filter((t) => t.headers.length === 2 && t.headers[0] === "LineNo" && t.headers[1] === "Notes")
+      .flatMap((t) => t.rows.map((r) => String(r.Notes ?? "")))
+      .filter((l) => /[\p{L}]{2,}/u.test(l))
+      .slice(0, PROSE_MODEL_LINES);
+    if (lines.length === 0) return tables;
+    try {
+      await seeder(lines, state);
+    } catch (err) {
+      console.warn(`[cloak] local models unavailable for a text file, rules only: ${(err as Error).message}`);
+    }
+    return tables;
+  };
 
   const resolveRequestTables = async (body: {
+    datasetId?: string;
+    tables?: SheetTable[];
+    rawText?: string;
+    secondaryRawText?: string;
+    filename?: string;
+  }): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body));
+
+  // Data guardrails for cloaked downloads and batch jobs: what leaves as a file goes to an AI just as
+  // surely as a chat does. Redactions apply; a block refuses the file (422). Null when it answered.
+  const guardDataOrRefuse = (res: Response, tables: SheetTable[]): SheetTable[] | null => {
+    const pre = guardRequest("", tables, rulesFor(userOf(res).id));
+    if (pre.report.blocked) {
+      const rule = rulesFor(userOf(res).id).find((r) => r.name === pre.report.blockedBy);
+      res.status(422).json({ error: `Blocked by guardrail "${pre.report.blockedBy}"${rule?.message ? `: ${rule.message}` : ""}`, guardrails: pre.report });
+      return null;
+    }
+    return pre.tables;
+  };
+
+  const resolveTablesOnly = async (body: {
     datasetId?: string;
     tables?: SheetTable[];
     rawText?: string;
@@ -350,6 +442,25 @@ export function createApp(opts?: {
     app.use(cors({ origin: allowedOrigins }));
   }
   app.use(express.json({ limit: "100mb" }));
+  // Pages load scripts and data only from this origin. Inline styles stay allowed (the UI sets
+  // style attributes from templates); inline scripts, plugins and framing by other sites do not.
+  app.use((_req, res, next) => {
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+        "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    );
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+    next();
+  });
+  mountLegal(app, publicDir);
+  // liveness for uptime monitors: no details, no sign-in
+  const startedAt = Date.now();
+  app.get("/healthz", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, uptimeS: Math.round((Date.now() - startedAt) / 1000) });
+  });
   app.use(express.static(publicDir));
 
   // OpenAI-compatible endpoint for any app: /v1/chat/completions, /v1/models (internal key auth)
@@ -358,16 +469,21 @@ export function createApp(opts?: {
     baseSalt: () => state.vault.salt,
     rulesFor,
     classify,
-    ownerExists: (userId) => authOff || !!userStore.get(userId),
+    ownerExists: (userId) => authOff || ownerActive(userId),
     vaultFor: ownerVault,
     textModel,
-    onCall: onGatewayCall
+    ocr: ocrClient,
+    documents,
+    onCall: onGatewayCall,
+    ownerAllowance: authOff ? undefined : ownerAllowance,
+    ownerGate
   });
 
   // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
+    ssoProviders: ssoProviders.map((p) => ({ label: p.label, startPath: p.id === "oidc" ? "/api/auth/oidc/start" : `/api/auth/sso/${p.id}/start` })),
     publicUrl: publicUrl(),
     filePath: dataDir ? path.join(dataDir, "oauth.json") : undefined
   });
@@ -380,21 +496,92 @@ export function createApp(opts?: {
           store: gatewayStore,
           vaultFor: ownerVault,
           rulesFor,
-          ownerExists: (userId) => authOff || !!userStore.get(userId),
+          ownerExists: (userId) => authOff || ownerActive(userId),
+          ownerAllowance: authOff ? undefined : ownerAllowance,
+          ownerGate,
           workspaceDir: (owner) => path.join(workspaceRoot, safeOwner(owner)),
           schemaStoreFor,
           classifier: columnClassifier,
           textModel,
+          tableSeeder: seedHiddenWords,
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
           publicUrl: publicUrl(),
           workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
         });
 
+  // Sign-in through an OpenID Connect provider (Keycloak, Auth0, Okta, Entra ID, Google...), next to
+  // the local accounts. The remote MCP's OAuth sign-in page offers it too, so connectors and harness keys
+  // belong to the same person.
+
   app.get("/api/auth/me", (req, res) => {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
-    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null });
+    const providers = ssoProviders.map((p) => ({ id: p.id, label: p.label, start: p.id === "oidc" ? "/api/auth/oidc/start" : `/api/auth/sso/${p.id}/start` }));
+    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null, sso: providers[0] ? { label: providers[0].label } : null, providers, signup: signup.mode });
   });
+
+  if (ssoProviders.length) {
+    const ssoPage = (status: number, res: Response, title: string, body: string, refreshTo?: string) => {
+      const e = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+      res.status(status).type("html").setHeader("Cache-Control", "no-store");
+      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloak"}</a></p></div></body></html>`);
+    };
+    const origin = (req: Request) => publicUrl() ?? `${req.protocol}://${req.headers.host}`;
+    const start = (p: SsoProvider) => async (req: Request, res: Response) => {
+      try {
+        const redirectUri = p.redirectUri ?? `${origin(req)}${p.callbackPath}`;
+        const { url, browser } = await p.start(redirectUri, String(req.query.return ?? "/"));
+        const cookies = [oidcCookie(browser, req.secure)];
+        // an invite link (?invite=...) lets a new account in when sign-up is invite-only
+        if (typeof req.query.invite === "string" && signup.inviteCode && req.query.invite === signup.inviteCode) cookies.push(inviteCookie(inviteToken(signup.inviteCode), req.secure));
+        res.setHeader("Set-Cookie", cookies);
+        res.setHeader("Cache-Control", "no-store");
+        res.redirect(302, url);
+      } catch (err) {
+        console.warn(`[cloak] ${p.id} sign-in start failed: ${(err as Error).message}`);
+        ssoPage(502, res, "Sign-in is unavailable", "Cloak could not reach the sign-in provider. Try again, or sign in with a Cloak password.");
+      }
+    };
+    const finish = (p: SsoProvider) => async (req: Request, res: Response) => {
+      const clear = [clearedOidcCookie(), clearedInviteCookie()];
+      try {
+        const { identity, returnTo, access } = await p.finish(req.query as Record<string, unknown>, readCookie(req.headers.cookie, OIDC_COOKIE));
+        if (access && !access.allowed) {
+          res.setHeader("Set-Cookie", clear);
+          return ssoPage(403, res, "Not allowed", access.reason ?? "This account may not sign in.");
+        }
+        const existing = !!userStore.findByOidc(identity.iss, identity.sub);
+        const decision = decideSignIn(identity, signup, { existing, invited: inviteMatches(readCookie(req.headers.cookie, INVITE_COOKIE), signup) });
+        if (!decision.allowed) {
+          res.setHeader("Set-Cookie", clear);
+          return ssoPage(403, res, "Not allowed", decision.reason);
+        }
+        const user = userStore.upsertOidc({
+          iss: identity.iss,
+          sub: identity.sub,
+          username: identity.username,
+          email: identity.email,
+          admin: decision.admin || !!access?.admin,
+          provider: p.id,
+          // the demo allowance is for people, not for the service's own admins
+          monthlyLimit: decision.admin || access?.admin ? undefined : signup.monthlyLimit || undefined
+        });
+        res.setHeader("Set-Cookie", [sessionCookie(sessions.create(user.id), req.secure), ...clear]);
+        // A page, not a 302: the session cookie is SameSite=Strict, so the browser sends it only on a
+        // navigation started from this site, not on the tail of the provider's cross-site redirect
+        ssoPage(200, res, "Signed in", `Signed in as ${user.username}.`, returnTo);
+      } catch (err) {
+        res.setHeader("Set-Cookie", clear);
+        ssoPage(400, res, "Sign-in failed", (err as Error).message);
+      }
+    };
+    for (const p of ssoProviders) {
+      // the generic OIDC provider keeps its original paths (already registered at the provider)
+      const base = p.id === "oidc" ? "/api/auth/oidc" : `/api/auth/sso/${p.id}`;
+      app.get(`${base}/start`, start(p));
+      app.get(p.callbackPath, finish(p));
+    }
+  }
 
   // First run only: the first account is the admin
   app.post("/api/auth/setup", (req, res) => {
@@ -421,7 +608,12 @@ export function createApp(opts?: {
       res.status(429).json({ error: `Too many failed attempts. Try again in ${wait} s.` });
       return;
     }
-    const user = username && password ? userStore.authenticate(username, password) : undefined;
+    const found = username && password ? userStore.authenticate(username, password) : undefined;
+    if (found?.disabled) {
+      res.status(403).json({ error: "This account is turned off. Ask the service's owner." });
+      return;
+    }
+    const user = found;
     if (!user) {
       throttle.fail(username);
       res.status(401).json({ error: "Wrong username or password." });
@@ -467,7 +659,58 @@ export function createApp(opts?: {
   });
 
   app.get("/api/users", requireAdmin, (_req, res) => {
-    res.json({ users: userStore.list(), persisted: userStore.persisted });
+    // with this month's usage across each person's keys (calls, values hidden)
+    const users = userStore.list().map((u) => {
+      const use = gatewayStore.ownerUsage(u.id);
+      return { ...u, usage: { calls: use.chat + use.mcp, chat: use.chat, mcp: use.mcp, values: use.values } };
+    });
+    res.json({ users, persisted: userStore.persisted, signup: signup.mode, defaultMonthlyLimit: signup.monthlyLimit });
+  });
+  // a person's monthly call limit across their keys (0 = none), and turning their access off or on
+  app.put("/api/users/:id/limit", requireAdmin, (req, res) => {
+    try {
+      const u = userStore.setMonthlyLimit(String(req.params.id), req.body?.monthlyLimit);
+      res.json({ ok: true, monthlyLimit: u.monthlyLimit ?? 0 });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+  app.put("/api/users/:id/disabled", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    if (id === userOf(res)?.id) {
+      res.status(400).json({ error: "You can't turn off your own account." });
+      return;
+    }
+    try {
+      const u = userStore.setDisabled(id, req.body?.disabled === true);
+      if (u.disabled) sessions.revokeUser(u.id);
+      res.json({ ok: true, disabled: !!u.disabled });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+  // anyone signed in: their own usage this month, their allowance and their keys' usage
+  app.get("/api/me/usage", (_req, res) => {
+    const me = userOf(res);
+    if (!me) {
+      res.status(401).json({ error: "Sign in first." });
+      return;
+    }
+    const use = gatewayStore.ownerUsage(me.id);
+    const limit = authOff ? 0 : (userStore.get(me.id)?.monthlyLimit ?? 0);
+    const now = new Date();
+    const resets = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+    res.json({
+      month: now.toISOString().slice(0, 7),
+      calls: use.chat + use.mcp,
+      chat: use.chat,
+      mcp: use.mcp,
+      valuesHidden: use.values,
+      limit,
+      left: limit ? Math.max(0, limit - use.chat - use.mcp) : null,
+      resets,
+      inProgress: ownerGate ? ownerGate.load(me.id) : null
+    });
   });
 
   app.post("/api/users", requireAdmin, (req, res) => {
@@ -553,6 +796,23 @@ export function createApp(opts?: {
     });
   });
 
+  // KPI row and trend for the dashboard: same scope as /api/gateway/traffic. Counts only, no text.
+  app.get("/api/gateway/overview", (req, res) => {
+    const me = userOf(res);
+    const all = me.role === "admin" && req.query.all !== "0";
+    const keys = gatewayStore.listKeys(me).filter((k) => all || k.owner === me.id);
+    res.json({
+      scope: all ? "everyone" : "mine",
+      ...overview(traffic, {
+        owner: all ? undefined : me.id,
+        keys,
+        tzOffsetMin: Number(req.query.tz) || 0,
+        days: Number(req.query.days) || 14,
+        ownerName: (id) => (id === me.id ? me.username : userStore.get(id)?.username ?? "(removed user)")
+      })
+    });
+  });
+
   app.post("/api/gateway/traffic/clear", (_req, res) => {
     const me = userOf(res);
     traffic.clear(me.role === "admin" ? undefined : me.id);
@@ -621,7 +881,8 @@ export function createApp(opts?: {
       vaultEpoch: state.vault.epoch,
       promptCacheSize: state.promptCache.size(),
       answerCacheSize: state.answerCache.size(),
-      lmStudio: lm,
+      lmStudio: { ...lm, playgroundModel: lm.reachable ? pickPlaygroundModel(lm.models) : null },
+      mockAllowed: mockAllowed(),
       langsmith: getLangSmithEnvStatus(),
       langfuse: getLangfuseEnvStatus()
     });
@@ -685,7 +946,8 @@ export function createApp(opts?: {
         batchSize?: number;
       };
 
-      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename });
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename }));
+      if (!tables) return;
 
       const engine = new CloakEngine(state);
       const results = [];
@@ -771,8 +1033,13 @@ export function createApp(opts?: {
         topK?: number;
       };
 
-      if (!query || !query.trim()) {
+      if (typeof query !== "string" || !query.trim()) {
         res.status(400).json({ error: "query is required" });
+        return;
+      }
+      const providerError = providerConfigError(provider);
+      if (providerError) {
+        res.status(400).json({ error: providerError });
         return;
       }
 
@@ -798,6 +1065,10 @@ export function createApp(opts?: {
         return;
       }
 
+      if (!provider && !mockAllowed()) {
+        res.status(400).json({ error: "provider is required: the mock model is turned off on this server" });
+        return;
+      }
       const providerCfg: ProviderConfig = provider ?? {
         provider: "mock",
         model: "cloak-echo-sim-v1"
@@ -848,7 +1119,10 @@ export function createApp(opts?: {
         vaultEpoch: state.vault.epoch
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      // Message only (no request body): enough to see failures in `docker logs` without logging data
+      console.error(`[${variant}/chat] failed: ${message.slice(0, 300)}`);
+      res.status(500).json({ error: message });
     }
   };
 
@@ -866,7 +1140,28 @@ export function createApp(opts?: {
         allowHybridFuzzy?: boolean;
         exportFormat?: "json" | "csv" | "xlsx";
       };
+      // A payload file is { columns: [{ name }...], rows: [...] }; anything else is the caller's mistake, not a crash
+      const payloadShapeError = (p: unknown, where: string): string | null => {
+        const o = p as { columns?: unknown; rows?: unknown } | null;
+        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Cloak payload object (the "Encoded Payload (.json)" download).`;
+        if (!Array.isArray(o.columns) || !o.columns.every((c) => c && typeof (c as { name?: unknown }).name === "string")) {
+          return `${where}.columns must be a list of { name } entries.`;
+        }
+        if (!Array.isArray(o.rows)) return `${where}.rows must be a list.`;
+        return null;
+      };
+      if (payloads !== undefined && !Array.isArray(payloads)) {
+        res.status(400).json({ ok: false, error: "payloads must be a list of { sheetName, payload } entries." });
+        return;
+      }
       if (payloads && payloads.length > 0) {
+        for (const [i, entry] of payloads.entries()) {
+          const err = payloadShapeError((entry as { payload?: unknown } | null)?.payload, `payloads[${i}].payload`);
+          if (err) {
+            res.status(400).json({ ok: false, error: err });
+            return;
+          }
+        }
         const decodedSheets = payloads.map((entry, idx) => ({
           sheetName: entry.sheetName || `Sheet${idx + 1}`,
           decoded: decodePayload(entry.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }),
@@ -901,6 +1196,11 @@ export function createApp(opts?: {
         return;
       }
       if (payload) {
+        const shapeErr = payloadShapeError(payload, "payload");
+        if (shapeErr) {
+          res.status(400).json({ ok: false, error: shapeErr });
+          return;
+        }
         const decoded = decodePayload(payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
         if (!decoded.ok) {
           res.status(400).json(decoded);
@@ -922,6 +1222,10 @@ export function createApp(opts?: {
           return;
         }
         res.json(decoded);
+        return;
+      }
+      if ((text !== undefined && typeof text !== "string") || (token !== undefined && typeof token !== "string")) {
+        res.status(400).json({ ok: false, error: "text and token must be strings." });
         return;
       }
       if (text !== undefined) {
@@ -1144,7 +1448,8 @@ export function createApp(opts?: {
         sampleLimit?: number;
       };
 
-      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename });
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }));
+      if (!tables) return;
       const status = batchManager.startJob({
         tables,
         state,
@@ -1201,8 +1506,50 @@ export function createApp(opts?: {
       userRules: guardStore.getUserRules(me.id),
       canEditGlobal: me.role === "admin",
       detectors: DETECTORS,
-      persisted: guardStore.persisted
+      persisted: guardStore.persisted,
+      documents: { policy: guardStore.getDocumentPolicy(), types: DOC_TYPES, ocr: !!ocrClient, model: !!documentModel }
     });
+  });
+
+  // Documents in images: one action per kind of document (admin)
+  app.put("/api/guardrails/documents", requireAdmin, (req, res) => {
+    const { policy, errors } = guardStore.saveDocumentPolicy((req.body as { policy?: unknown })?.policy);
+    if (errors.length > 0) {
+      res.status(400).json({ error: "Invalid document policy", errors });
+      return;
+    }
+    res.json({ policy, persisted: guardStore.persisted });
+  });
+
+  // Try it: what type a document is and what would happen (text, or an image read by the OCR). Nothing is sent.
+  app.post("/api/guardrails/documents/test", async (req, res) => {
+    const body = (req.body ?? {}) as { text?: unknown; image?: unknown };
+    let text = typeof body.text === "string" ? body.text.slice(0, 20_000) : "";
+    let read = false;
+    if (typeof body.image === "string" && body.image) {
+      if (!ocrClient) {
+        res.status(400).json({ error: "OCR isn't set up on this server, so images can't be read. Paste the document's text instead." });
+        return;
+      }
+      const img = parseImageDataUrl(body.image) ?? { data: Buffer.from(body.image, "base64") };
+      if (img.data.length > 8 * 1024 * 1024) {
+        res.status(413).json({ error: "Image is over 8 MB." });
+        return;
+      }
+      try {
+        text = mergeRows((await ocrClient.read(img.data)).lines).map((l) => l.text).join("\n");
+        read = true;
+      } catch (e) {
+        res.status(503).json({ error: `Couldn't read the image: ${(e as Error).message}` });
+        return;
+      }
+    } else if (!text.trim()) {
+      res.status(400).json({ error: "Paste a document's text or choose an image." });
+      return;
+    }
+    const policy = guardStore.getDocumentPolicy();
+    const decision = decideDocument(await classifyDocument(text, { model: documentModel, minConfidence: policy.minConfidence }), policy);
+    res.json({ ...decision, readFromImage: read, lines: text ? text.split("\n").length : 0 });
   });
 
   // Your rules: four plain boxes on the Rules page. Everyone can read and try them; admins save them.
@@ -1257,10 +1604,18 @@ export function createApp(opts?: {
       res.json({ blocked: true, word: ev.findings.find((f) => f.action === "block")?.preview ?? "" });
       return;
     }
+    // the saved guardrails too (redact and block), so this shows what would really leave
+    const guarded = evaluateText(text, "query", guardStore.effectiveRules(userOf(res).id));
+    if (guarded.blocked) {
+      const rule = guarded.blockedBy;
+      res.json({ blocked: true, rule: rule?.name ?? "", message: rule?.message ?? "", word: guarded.findings.find((f) => f.action === "block")?.preview ?? "" });
+      return;
+    }
     const scratch = new CloakState({ salt: crypto.randomBytes(16).toString("hex") });
-    if (r?.hide.length) await textModelSeeder(hideDetector(r))([text], scratch);
-    const enc = await encodeText(text, scratch);
-    res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size() });
+    if (r?.hide.length) await textModelSeeder(hideDetector(r))([guarded.text], scratch);
+    const enc = await encodeText(guarded.text, scratch);
+    const redacted = guarded.findings.filter((f) => f.action === "redact").length;
+    res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size(), redacted });
   });
 
   // Personal rules: any signed-in user, applied to their own requests only
@@ -1340,6 +1695,110 @@ export function createApp(opts?: {
   app.get("/api/metrics", (req, res) => {
     const limit = Number(req.query.limit) || 50;
     res.json(metricsStore.snapshot(limit));
+  });
+
+  // ---------- review queue (unsure words -> labels -> fine-tuning rows) ----------
+  const needQueue = (res: Response) => {
+    if (reviewQueue) return reviewQueue;
+    res.status(404).json({ error: "The review queue is off. Set CLOAK_REVIEW_CAPTURE=1 to turn it on." });
+    return undefined;
+  };
+  app.get("/api/review", requireAdmin, (req, res) => {
+    if (!reviewQueue) return res.json({ enabled: false });
+    const status = ["open", "judged", "labelled"].includes(String(req.query.status)) ? (String(req.query.status) as ReviewStatus) : undefined;
+    res.json({
+      enabled: true,
+      counts: reviewQueue.counts(),
+      band: reviewQueue.band,
+      ttlDays: reviewQueue.ttlMs / 86_400_000,
+      judge: judgeConfig ? { model: judgeConfig.model, sees: judgeSeesClear(judgeConfig) ? "clear" : "masked" } : null,
+      items: reviewQueue.list({ status }).slice(0, 500).map((i) => ({ ...i, status: statusOf(i) }))
+    });
+  });
+  // anyone signed in can report a word Cloak missed or hid wrongly; only admins see the queue
+  app.post("/api/review/report", (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      const item = q.report({ ...req.body, by: userOf(res)?.username });
+      res.json({ ok: true, id: item.id });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.put("/api/review/:id/label", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.setLabel(req.params.id, req.body ?? {}, `admin:${userOf(res)?.username ?? "admin"}`) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  // image lines: what the line really says
+  app.put("/api/review/:id/fix", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.setFix(req.params.id, req.body?.text, `admin:${userOf(res)?.username ?? "admin"}`) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.delete("/api/review/:id/label", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    try {
+      res.json({ ok: true, item: q.clearLabel(req.params.id) });
+    } catch (e) {
+      res.status(400).json({ error: (e as Error).message });
+    }
+  });
+  app.delete("/api/review/:id", requireAdmin, (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    res.json({ ok: q.remove(req.params.id) });
+  });
+  // ask the judge model about open items (one by one; a few at a time from the page)
+  app.post("/api/review/judge", requireAdmin, async (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    if (!judgeConfig) return res.status(400).json({ error: "No judge model. Set CLOAK_REVIEW_JUDGE_URL and CLOAK_REVIEW_JUDGE_MODEL." });
+    const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids.map(String) : q.list({ status: "open" }).map((i) => i.id)).filter((id: string) => q.get(id)?.source !== "ocr");
+    const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 50);
+    const done: string[] = [];
+    const errors: string[] = [];
+    const known = knownPersonal(q.list());
+    for (const id of ids.slice(0, limit)) {
+      const item = q.get(id);
+      if (!item) continue;
+      try {
+        q.setJudge(id, await judgeItem(judgeConfig, item, fetch, known));
+        done.push(id);
+      } catch (e) {
+        errors.push((e as Error).message);
+      }
+    }
+    res.json({ ok: errors.length === 0, judged: done.length, errors: [...new Set(errors)], counts: q.counts() });
+  });
+  // fine-tuning rows (stand-ins only), in the decision model's prompt layout; ?judged=0 = people's labels only
+  app.get("/api/review/export.jsonl", requireAdmin, async (req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    const rows = await trainingRows(q.list(), { judged: req.query.judged !== "0" });
+    res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("content-disposition", `attachment; filename="cloak-review-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
+  });
+
+  // OCR fine-tuning rows: line image + true text. Real pixels and text: for the training machine only
+  app.get("/api/review/export-ocr.jsonl", requireAdmin, (_req, res) => {
+    const q = needQueue(res);
+    if (!q) return;
+    const rows = ocrRows(q.list());
+    res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("content-disposition", `attachment; filename="cloak-ocr-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
   });
 
   app.post("/api/metrics/clear", requireAdmin, (_req, res) => {

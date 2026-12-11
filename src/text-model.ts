@@ -28,7 +28,8 @@ export interface TextSpan {
   label: string;
 }
 /** `typed`: false for text the person didn't type (system prompt, tool output, attachments) */
-export type TextDetector = (text: string, info?: { typed?: boolean }) => Promise<TextSpan[]>;
+/** typed: written by the person; kind: what the text is (src/content-profile.ts), when routed */
+export type TextDetector = (text: string, info?: { typed?: boolean; kind?: string }) => Promise<TextSpan[]>;
 /** A text to check; a plain string counts as typed */
 export type SeedText = string | { text: string; typed?: boolean };
 
@@ -156,7 +157,8 @@ export function isPrivateEndpoint(url: string): boolean {
     const m = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
     if (!m) return false;
     const [a, b] = [Number(m[1]), Number(m[2])];
-    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    // RFC 1918, and 100.64.0.0/10 (carrier-grade NAT space: Tailscale and similar VPNs to a GPU host)
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
   } catch {
     return false;
   }
@@ -228,7 +230,11 @@ function usable(span: string, text: string, state: CloakState): boolean {
   if (STOP.has(s.toLowerCase())) return false;
   if (/__CLK_|\[SUPPRESSED\]|^TOK-/.test(s)) return false;
   if (state.vault.hasFake(s)) return false; // already a stand-in (e.g. a fake echoed back in history)
-  return text.includes(s);
+  if (!text.includes(s)) return false;
+  // a piece of an email address ("priya" in priya@corp.in): the rules cloak the address whole, and
+  // cloaking the piece first would break it apart ("Kiara Saxena@corp.in")
+  const outside = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, (m) => " ".repeat(m.length));
+  return outside.includes(s);
 }
 
 export interface TextModelRun {
@@ -267,12 +273,14 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
           cache.set(k, spans);
           if (cache.size > max) cache.delete(cache.keys().next().value!);
         }
+        // every person the model found in this text: no one's stand-in reuses another one's name
+        const nameWordsHere = spans.filter((sp) => conceptForLabel(sp.label) === "PersonName").flatMap((sp) => sp.text.toLowerCase().split(/\s+/));
         for (const sp of spans) {
           const s = sp.text.trim();
           if (!usable(s, text, state)) continue;
           const concept = conceptForLabel(sp.label);
           if (state.vault.getByReal(concept, s)) continue;
-          const fake = encodeValue(s, concept, state);
+          const fake = encodeValue(s, concept, state, concept === "PersonName" ? { avoidNameWords: nameWordsHere } : undefined);
           if (fake && fake !== s) run.added++;
         }
       })

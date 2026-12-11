@@ -70,6 +70,8 @@ export interface CloakMcpOptions {
   allowKeepSensitive?: boolean;
   /** local text / decision model for free text: what it finds is cloaked along with the rules' finds */
   textModel?: TextModelSeeder;
+  /** run over every cell of a spreadsheet before it is cloaked (the user's Always-hide words and patterns) */
+  tableSeeder?: (tables: SheetTable[], state: CloakState) => Promise<unknown>;
 }
 
 /** One audit line per tool call. Never holds a value, a file path or a tool argument. */
@@ -149,7 +151,8 @@ const LOCAL_TOOLS: Tool[] = [
       },
       required: ["content", "path"]
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    // destructive: with overwrite it replaces an existing file
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
   },
   {
     name: "cloak_status",
@@ -737,6 +740,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const wanted = pickSheets(tables, args.sheet);
     if (wanted.length === 0) throw new ToolError(`No sheet named "${String(args.sheet)}". Sheets: ${tables.map((t) => t.sheetName).join(", ")}`);
     const limited = wanted.map((t) => ({ ...t, rows: t.rows.slice(0, maxRows) }));
+    if (opts.tableSeeder) await opts.tableSeeder(limited, state);
     const pre = guardRequest("", limited, rules);
     stats.guardFindings += pre.report.totalFindings;
     call.guardFindings += pre.report.totalFindings;

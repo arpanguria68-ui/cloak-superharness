@@ -5,13 +5,15 @@
  * workbench question.
  *
  *  - Text model (CLOAK_TEXT_MODEL_URL): one call per chunk, returns the personal values it sees.
- *  - Decision model (CLOAK_DECISION_URL): SemIf-style, one question per candidate word the rules
- *    didn't catch ("person / organisation / address / ID / contact / not personal"), one pass each.
+ *  - Decision model (CLOAK_DECISION_URL): SemIf-style, per candidate word the rules didn't catch a
+ *    yes/no question ("personal?"), then for a yes which kind (address / person / organisation / ID / contact).
  *
  * Both only ADD to the rules: what they find is seeded in the vault, so the normal encoder replaces it
  * with consistent fakes everywhere it appears. With both set up, their findings are combined.
  */
-import { decisionTextDetector, makeDecider, type DecisionMethod } from "./decision.js";
+import { GUARD_MARKER_RX } from "./guardrails.js";
+import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
+import { contentRoutingFromEnv, modelView, textKind } from "./content-profile.js";
 import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
 import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
 
@@ -21,10 +23,12 @@ export interface DecisionModelConfig {
   apiKey?: string;
   method: DecisionMethod | "auto";
   timeoutMs?: number;
-  /** keep a word when P(personal) is at least this (default 0.5) */
+  /** keep a word when P(personal) is at least this (default 0.3) */
   threshold?: number;
   /** candidate words asked about per text (default 15) */
   maxWords?: number;
+  /** words asked about in code and logs (fewer: mostly technical; default 6) */
+  maxWordsCode?: number;
   /** the server may be off this machine / private network (it reads text before it is cloaked) */
   allowRemote: boolean;
   /** refuse the request when the model can't answer, instead of using the rules alone */
@@ -51,6 +55,8 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
   if (threshold !== undefined && !(threshold > 0 && threshold <= 1)) throw new Error("CLOAK_DECISION_THRESHOLD must be a number above 0 and at most 1.");
   const maxWords = env.CLOAK_DECISION_MAX_WORDS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS)) : undefined;
   if (maxWords !== undefined && !(maxWords >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS must be 1 or more.");
+  const maxWordsCode = env.CLOAK_DECISION_MAX_WORDS_CODE?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS_CODE)) : undefined;
+  if (maxWordsCode !== undefined && !(maxWordsCode >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS_CODE must be 1 or more.");
   const budgetMs = env.CLOAK_DECISION_BUDGET_MS?.trim() ? Number(env.CLOAK_DECISION_BUDGET_MS) : undefined;
   if (budgetMs !== undefined && !(budgetMs >= 100)) throw new Error("CLOAK_DECISION_BUDGET_MS must be at least 100 (milliseconds).");
   const concurrency = env.CLOAK_DECISION_CONCURRENCY?.trim() ? Math.floor(Number(env.CLOAK_DECISION_CONCURRENCY)) : undefined;
@@ -65,6 +71,7 @@ export function decisionModelFromEnv(env = process.env): DecisionModelConfig | u
     timeoutMs: Number(env.CLOAK_DECISION_TIMEOUT_MS) || undefined,
     threshold,
     maxWords,
+    maxWordsCode,
     allowRemote: on(env.CLOAK_DECISION_ALLOW_REMOTE),
     required: on(env.CLOAK_DECISION_REQUIRED),
     budgetMs,
@@ -101,6 +108,33 @@ export function combineDetectors(parts: Array<{ detect: TextDetector; required?:
   };
 }
 
+/**
+ * A model reads only what can hold a person (src/content-profile.ts): code's comments and strings,
+ * not its identifiers; nothing of a base64 blob. A text with nothing left costs no model call.
+ */
+export function routed(detect: TextDetector): TextDetector {
+  return async (text, info) => {
+    const kind = textKind(text);
+    const view = modelView(text, kind);
+    if (view.trim().length < 3) return [];
+    return detect(view, { ...info, kind });
+  };
+}
+
+/**
+ * Findings that occur only inside a guardrail marker are dropped. Otherwise a rule's name in
+ * "[REDACTED:t1-codenames]" can be taken for a person and swapped, and the model reads
+ * "[REDACTED:Pooja Das]" as being about someone.
+ */
+export function outsideGuardMarkers(detect: TextDetector): TextDetector {
+  return async (text, info) => {
+    const spans = await detect(text, info);
+    if (text.search(GUARD_MARKER_RX) === -1) return spans;
+    const rest = text.replace(GUARD_MARKER_RX, (m) => " ".repeat(m.length)).toLowerCase();
+    return spans.filter((s) => s.text.trim() !== "" && rest.includes(s.text.trim().toLowerCase()));
+  };
+}
+
 /** A model's findings minus the words on the Keep list */
 function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextDetector {
   return async (text, info) => (await detect(text, info)).filter((s) => !isKept(s.text));
@@ -115,7 +149,13 @@ function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextD
  */
 export function promptSeederFromEnv(
   env = process.env,
-  opts?: { textDetector?: TextDetector; log?: (line: string) => void; rules?: UserRules | null }
+  opts?: {
+    textDetector?: TextDetector;
+    log?: (line: string) => void;
+    rules?: UserRules | null;
+    /** every word the decision model judged, with its text (the review queue picks the unsure ones) */
+    onDecision?: (traces: DecisionTrace[], text: string) => void;
+  }
 ): TextModelSeeder | undefined {
   const log = opts?.log ?? (() => {});
   const rules = opts?.rules === null ? undefined : opts?.rules ?? userRulesFromEnv(env);
@@ -128,11 +168,13 @@ export function promptSeederFromEnv(
   // the models read only typed text unless CLOAK_MODEL_SCOPE=all (system prompts and tool output
   // too: slower, and harness boilerplate is mostly ordinary words). The rules always read everything.
   const typedOnly = (env.CLOAK_MODEL_SCOPE ?? "").trim().toLowerCase() !== "all";
-  if (opts?.textDetector) parts.push({ detect: keeping(opts.textDetector, isKept), typedOnly });
+  // CLOAK_CONTENT_ROUTING=0: the models read every text whole (code identifiers and blobs too)
+  const route = contentRoutingFromEnv(env) ? routed : (d: TextDetector) => d;
+  if (opts?.textDetector) parts.push({ detect: keeping(route(opts.textDetector), isKept), typedOnly });
   else {
     const t = textModelFromEnv(env);
     if (t) {
-      parts.push({ detect: keeping(makeTextDetector({ ...t, guidance }), isKept), required: t.required, typedOnly });
+      parts.push({ detect: keeping(route(makeTextDetector({ ...t, guidance })), isKept), required: t.required, typedOnly });
       log(`Text model for prompts: ${t.kind} at ${new URL(t.baseUrl).host}${t.model ? ` (${t.model})` : ""}${t.required ? ", required" : ""}`);
     }
   }
@@ -143,11 +185,11 @@ export function promptSeederFromEnv(
       throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
-    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency, excerptChars: d.excerptChars });
-    parts.push({ detect: keeping(detect, isKept), required: d.required, typedOnly });
+    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, maxCandidatesCode: d.maxWordsCode, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency, excerptChars: d.excerptChars, onTrace: opts?.onDecision });
+    parts.push({ detect: keeping(route(detect), isKept), required: d.required, typedOnly });
     log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
   }
 
   if (!parts.length) return undefined;
-  return textModelSeeder(combineDetectors(parts), { required: parts.some((p) => p.required) });
+  return textModelSeeder(outsideGuardMarkers(combineDetectors(parts)), { required: parts.some((p) => p.required) });
 }

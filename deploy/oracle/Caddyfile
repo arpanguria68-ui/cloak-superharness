@@ -14,9 +14,17 @@
 		-X-Powered-By
 	}
 
+	# Keycloak sign-in (only with COMPOSE_PROFILES=keycloak; otherwise /kc answers 502)
+	@keycloak path /kc /kc/*
+	handle @keycloak {
+		reverse_proxy keycloak:8080
+	}
+
 	# Streamed chat replies and MCP (Server-Sent Events) must not be buffered
-	reverse_proxy cloak:8787 {
-		flush_interval -1
+	handle {
+		reverse_proxy cloak:8787 {
+			flush_interval -1
+		}
 	}
 
 	request_body {

@@ -13,6 +13,35 @@ import { streamArrowChunks } from "../src/stream.js";
 import { runVariant1 } from "../src/variants/variant1.js";
 import { runVariant2 } from "../src/variants/variant2.js";
 import { runVariant3 } from "../src/variants/variant3.js";
+import { legalInfoFromEnv, renderLegal } from "../src/legal.js";
+
+/**
+ * Stand-in decision model for the typed-prompt detector: judge(word) gives the kind ("" = not
+ * personal) and it answers both of Cloak's questions (yes/no, then which kind)
+ */
+const KIND_ORDER = ["ADDRESS", "PERSON", "ORG", "ID", "CONTACT"];
+const askedWord = (q: string) => q.match(/(?:message, is|data is) "([^"]+)"/)?.[1] ?? "";
+function decisionAnswer(q: string, judge: (span: string) => string): number {
+  const label = judge(askedWord(q));
+  if (/what kind of personal data/.test(q)) return Math.max(0, KIND_ORDER.indexOf(label));
+  return label ? 1 : 0; // yes is the second option
+}
+function judgeBy(judge: (span: string) => string, method: "json" | "logprobs" = "json") {
+  return Object.assign(
+    async (_s: string, q: string, options: string[]) => {
+      const choice = decisionAnswer(q, judge);
+      const probs = options.map((_, i) => (i === choice ? 0.95 : 0.05 / (options.length - 1)));
+      return { probs, choice, method, ms: 1 };
+    },
+    { currentMethod: () => method }
+  );
+}
+/** The same, as an OpenAI-style logprobs reply from a model server */
+function decisionReply(body: { messages: Array<{ content: unknown }> }, judge: (span: string) => string): string {
+  const letter = "ABCDE"[decisionAnswer(String(body.messages.at(-1)!.content), judge)];
+  const other = letter === "A" ? "B" : "A";
+  return JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] });
+}
 
 test("1. Determinism, no-leak, and vault collision safety", () => {
   const state = new CloakState({ salt: "fixed-test-salt" });
@@ -2459,11 +2488,7 @@ test("50. SemIf-style decisions: option probabilities from logprobs or JSON, aut
   }
 
   // detector: personal when P(not personal) is low; label from the most likely kind
-  const fake = Object.assign(async (_s: string, q: string, options: string[]) => {
-    const span = q.match(/"(.+)"/)![1];
-    const probs = options.map((_, i) => (span === "bjørn" ? (i === 0 ? 0.9 : 0.02) : i === options.length - 1 ? 0.95 : 0.01));
-    return { probs, choice: probs.indexOf(Math.max(...probs)), method: "logprobs" as const, ms: 1 };
-  }, { currentMethod: () => "logprobs" as const });
+  const fake = judgeBy((span) => (span === "bjørn" ? "PERSON" : ""), "logprobs");
   let traces: unknown[] = [];
   const spans = await decisionTextDetector(fake, { onTrace: (t) => (traces = t) })("ask bjørn about Lake Tiber");
   assert.deepEqual(spans, [{ text: "bjørn", label: "PERSON" }]);
@@ -2489,16 +2514,13 @@ test("51. cloak-chat harness: typed names (rules + decision model) and file valu
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-chat-"));
   fs.writeFileSync(path.join(dir, "clients.csv"), "Full Name,Email,Balance\nMeera Pillai,meera.pillai@example.in,52000\nDev Anand Rao,dev.rao@example.in,91000\n");
 
-  // decision server: logprobs, "personal" (A) for one lower-case name only
+  // decision server: logprobs, personal for one lower-case name only
   const decision = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const body = JSON.parse(raw);
-      const q = body.messages[1].content as string;
-      const personal = /what is "haruka watanabe-sato"/.test(q);
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: personal ? "A" : "F" }, logprobs: { content: [{ token: personal ? "A" : "F", logprob: Math.log(0.9), top_logprobs: [{ token: "A", logprob: Math.log(personal ? 0.9 : 0.05) }, { token: "F", logprob: Math.log(personal ? 0.05 : 0.9) }] }] } }] }));
+      res.end(decisionReply(JSON.parse(raw), (span) => (span === "haruka watanabe-sato" ? "PERSON" : "")));
     });
   });
   // provider: first asks for the file, then answers using what it saw
@@ -2622,12 +2644,10 @@ test("53. Decision model everywhere: gateway, workbench and MCP free text cloak 
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
       const body = JSON.parse(raw);
-      const span = String(body.messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
-      asked.push(span);
-      const letter = PEOPLE.includes(span) ? "A" : "F";
-      const other = letter === "A" ? "F" : "A";
+      const q = String(body.messages.at(-1).content);
+      if (!/what kind of personal data/.test(q)) asked.push(askedWord(q));
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+      res.end(decisionReply(body, (span) => (PEOPLE.includes(span) ? "PERSON" : "")));
     });
   });
   const received: string[] = [];
@@ -2809,9 +2829,10 @@ test("55. Your rules file (markdown or JSON): Hide terms cloaked and restored, K
   assert.ok(!evaluateText("internally we only use it", "query", block).blocked);
   // Keep + Guidance reach the decision model: Keep words are never asked about, notes come with every question
   const asked: string[] = [];
-  const decide = async (_s: string, q: string, options: string[]) => {
+  const notPersonal = judgeBy(() => "");
+  const decide = async (s: string, q: string, options: string[]) => {
     asked.push(q);
-    return { probs: options.map((_, i) => (i === options.length - 1 ? 1 : 0)), choice: options.length - 1, method: "json" as const, ms: 1 };
+    return notPersonal(s, q, options);
   };
   await decisionTextDetector(decide, { guidance: r.guidance, skip: keepFilter(r) })("Ask Northwind and bjørn about it.");
   assert.ok(asked.every((q) => q.startsWith("Notes from the data owner (follow them):\nVillage names in our data are home addresses.")));
@@ -3113,11 +3134,8 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      const span = String(JSON.parse(raw).messages.at(-1).content).match(/what is "([^"]+)"\?/)?.[1] ?? "";
-      const letter = /haruka|tanaka/i.test(span) ? "A" : "F";
-      const other = letter === "A" ? "F" : "A";
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ choices: [{ message: { content: letter }, logprobs: { content: [{ token: letter, logprob: Math.log(0.95), top_logprobs: [{ token: letter, logprob: Math.log(0.95) }, { token: other, logprob: Math.log(0.05) }] }] } }] }));
+      res.end(decisionReply(JSON.parse(raw), (span) => (/haruka|tanaka/i.test(span) ? "PERSON" : "")));
     });
   });
   const upstream = http.createServer((req, res) => {
@@ -3172,7 +3190,7 @@ test("58. cloak-gateway check: decision model alone, the provider alone, then to
     const { candidateSpans, decisionTextDetector } = await import("../src/decision.js");
     const cands = candidateSpans("Write a two-line reminder for haruka tanaka about the three-day plan.");
     assert.ok(cands.includes("haruka tanaka") && !cands.some((c) => /two-line|three-day/.test(c)), cands.join(" | "));
-    const contactFirst = Object.assign(async (_s: string, q: string) => ({ probs: /haruka/.test(q) ? [0.1, 0, 0, 0.1, 0.7, 0.1] : [0, 0, 0, 0, 0.9, 0.1], choice: 4, method: "json" as const, ms: 1 }), { currentMethod: () => "json" as const });
+    const contactFirst = judgeBy(() => "CONTACT");
     const found = await decisionTextDetector(contactFirst as never)("Write to haruka tanaka at haruka@x.example or 98765 43210");
     assert.deepEqual(found.find((s) => s.text === "haruka tanaka")?.label, "PERSON");
 
@@ -3376,7 +3394,7 @@ test("60. Harness traffic: models read only typed text, ordinary words aren't as
   const partly = Object.assign(
     (s: string, q: string, o: string[], stop?: AbortSignal) =>
       q.includes('"bjørn"')
-        ? Promise.resolve({ probs: [0.9, 0.02, 0.02, 0.02, 0.02, 0.02], choice: 0, method: "json" as const, ms: 1 })
+        ? judgeBy(() => "PERSON")(s, q, o)
         : hangs(s, q, o, stop),
     { currentMethod: () => "json" as const }
   );
@@ -3416,10 +3434,9 @@ test("61. Decision model speed: short questions with the fixed part first, answe
   const { decisionTextDetector, makeDecider } = await import("../src/decision.js");
   const asked: Array<{ state: string; q: string }> = [];
   const quick = Object.assign(
-    async (state: string, q: string) => {
+    async (state: string, q: string, options: string[]) => {
       asked.push({ state, q });
-      const name = /"(Meera|Priya)"/.test(q);
-      return { probs: name ? [0.97, 0.01, 0, 0, 0, 0.02] : [0.01, 0.01, 0, 0, 0, 0.98], choice: name ? 0 : 5, method: "logprobs" as const, ms: 1 };
+      return judgeBy((span) => (/^(Meera|Priya)$/.test(span) ? "PERSON" : ""), "logprobs")(state, q, options);
     },
     { currentMethod: () => "logprobs" as const }
   );
@@ -3470,7 +3487,7 @@ test("61. Decision model speed: short questions with the fixed part first, answe
     async () => {
       calls++;
       await gate;
-      return { probs: [0.01, 0.01, 0, 0, 0, 0.98], choice: 5, method: "logprobs" as const, ms: 1 };
+      return { probs: [0.98, 0.02], choice: 0, method: "logprobs" as const, ms: 1 };
     },
     { currentMethod: () => "logprobs" as const }
   );
@@ -3500,7 +3517,8 @@ test("62. Harness notes, model names and email stand-ins: the person's question 
   for (const c of cands) assert.ok(!/qwen|thinkingmachines|inkling/.test(c), `${c} is a model name`);
   assert.deepEqual(candidateSpans("Use qwen2.5 for src/server.ts on v1.2.3 via https://api.example.com/v1"), []);
   assert.ok(candidateSpans("Check Ref:KX77AB for Meera/Rohan.").includes("KX77AB"));
-  assert.equal(maskTechnical("ask meera.iyer@example.com"), "ask meera.iyer@example.com", "an email is not technical");
+  // an email address is cloaked whole by the rules: blanked (same length) so no piece of it is asked about
+  assert.equal(maskTechnical("ask meera.iyer@example.com"), `ask ${" ".repeat(22)}`, "an email is blanked");
   assert.equal(maskTechnical("by qwen2.5:3b; ok").length, "by qwen2.5:3b; ok".length, "same length: excerpts line up");
 
   // email stand-ins: a public provider keeps its domain, an example domain gets another example domain
@@ -3659,4 +3677,1626 @@ test("63. Gateway system prompt and first-token timing: the note goes first, aft
     server.close();
     upstream.close();
   }
+});
+
+test("64. Variant 3 retrieval: a phone written another way finds its row, and a question naming column values gets every matching row", async () => {
+  const state = new CloakState({ salt: "v3-retrieval" });
+  const csv = [
+    "MemberId,Name,Mobile,Tier,Region,Remarks",
+    "M-1,Ishaan Verma,+919811100001,Gold,North,Asked about lounge access at the airport",
+    "M-2,Farah Sheikh,+919811100002,Bronze,South,Changed billing address last month",
+    "M-3,Tanvi Rao,+919811100003,Gold,South,Wants a paper statement every quarter",
+    "M-4,Kabir Malhotra,+919811100004,Silver,North,Complained about slow branch service",
+    "M-5,Diya Menon,+919811100005,Gold,North,Requested a higher daily withdrawal limit",
+    "M-6,Rohan Das,+919811100006,Bronze,North,Card replaced after it was damaged",
+    "M-7,Anika Joshi,+919811100007,Silver,South,Moved savings to a fixed deposit",
+    "M-8,Vivaan Kapoor,+919811100008,Gold,South,Closed an old joint account"
+  ].join("\n");
+  const table = parseDelimitedText(csv, "Members");
+  const mockProvider = { provider: "mock" as const, model: "cloak-echo-sim-v1" };
+
+  // One number written two ways is one value: the same stand-in either way
+  const compact = encodeValue("+919811100004", "Phone", state);
+  assert.equal(encodeValue("+91 98111 00004", "Phone", state), compact);
+  assert.equal(encodeValue("+91-98111-00004", "Phone", state), compact);
+
+  const phone = await runVariant3([table], "Who has the mobile number +91 98111 00004?", mockProvider, state);
+  assert.deepEqual(phone.retrievedRowIndices, [3], "the row with that number, from a column that is not a join key");
+
+  // Every Gold member in the North, not the top few by score
+  const gold = await runVariant3([table], "List the Gold members in the North region.", mockProvider, state);
+  assert.deepEqual([...gold.retrievedRowIndices].sort(), [0, 4]);
+  const all = await runVariant3([table], "Which members are Gold tier?", mockProvider, state);
+  assert.deepEqual([...all.retrievedRowIndices].sort(), [0, 2, 4, 7]);
+  assert.ok(!JSON.stringify(all.outboundPayload).includes("Ishaan Verma"), "names stay cloaked");
+});
+
+test("65. Decision model questions: yes/no first, the kind only for a yes", async () => {
+  const { decisionTextDetector, PERSONAL_OPTIONS, KIND_OPTIONS } = await import("../src/decision.js");
+  assert.ok(PERSONAL_OPTIONS[0].startsWith("no:") && PERSONAL_OPTIONS[1].startsWith("yes:"), "yes is the second option");
+  assert.match(KIND_OPTIONS[1], /^the name of a private person/, "a name, the most common kind, is option B");
+  const asked: string[] = [];
+  const judge = judgeBy((span) => ({ zephyrine: "PERSON", KX77AB: "CONTACT" })[span] ?? "");
+  const spy = Object.assign(async (s: string, q: string, o: string[]) => (asked.push(q), judge(s, q, o)), { currentMethod: () => "json" as const });
+  const found = await decisionTextDetector(spy)("ask zephyrine about KX77AB and the Orbital report");
+  assert.deepEqual(found.sort((a, b) => a.text.localeCompare(b.text)), [
+    { text: "KX77AB", label: "CONTACT" },
+    { text: "zephyrine", label: "PERSON" }
+  ]);
+  const kinds = asked.filter((q) => /what kind of personal data/.test(q)).map(askedWord).sort();
+  assert.deepEqual(kinds, ["KX77AB", "zephyrine"], "the kind is asked only about words judged personal");
+});
+
+test("66. Decision hints: the words before a candidate settle home areas, employers and reference codes without the model", async () => {
+  const { decisionTextDetector, contextHint } = await import("../src/decision.js");
+  assert.equal(contextHint("She moved to Wakad last month.", "Wakad"), "ADDRESS");
+  assert.equal(contextHint("He has a flat in Palm Grove, Pune.", "Palm Grove"), "ADDRESS");
+  assert.equal(contextHint("She works at Bluefin Logistics now.", "Bluefin Logistics"), "ORG");
+  assert.equal(contextHint("Rahul banks with Kotak.", "Kotak"), "ORG");
+  assert.equal(contextHint("Check claim CLM-778213 today.", "CLM-778213"), "ID");
+  // a place, a brand and a product named for themselves get no hint
+  for (const [t, s] of [["Plan a trip to Lonavala.", "Lonavala"], ["Compare Kotak with HDFC.", "Kotak"], ["Upgrade to Postgres 16.", "Postgres"]]) assert.equal(contextHint(t, s), "", s);
+
+  const asked: string[] = [];
+  const spy = Object.assign(async (s: string, q: string, o: string[]) => (asked.push(askedWord(q)), judgeBy(() => "")(s, q, o)), { currentMethod: () => "json" as const });
+  let traces: Array<{ span: string; method: string }> = [];
+  const found = await decisionTextDetector(spy, { onTrace: (t) => (traces = t) })("Ask Zephyrine, who moved to Wakad and works at Bluefin Logistics, about claim CLM-778213.");
+  assert.deepEqual(found.sort((a, b) => a.text.localeCompare(b.text)), [
+    { text: "Bluefin Logistics", label: "ORG" },
+    { text: "CLM-778213", label: "ID" },
+    { text: "Wakad", label: "ADDRESS" }
+  ]);
+  assert.ok(!asked.some((w) => ["Wakad", "Bluefin Logistics", "CLM-778213"].includes(w)), `hinted words are not asked about: ${asked.join(", ")}`);
+  assert.ok(traces.filter((t) => t.method === "hint").length === 3);
+  // a model that is down is still reported when some words were settled by hints
+  const down = Object.assign(async () => { throw new Error("connection refused"); }, { currentMethod: () => "json" as const });
+  await assert.rejects(decisionTextDetector(down)("Ask Zephyrine, who moved to Wakad."), /connection refused/);
+});
+
+test("67. An address built from a cloaked name follows that name's stand-in (one person, not two)", async () => {
+  const state = new CloakState({ salt: "email-name-salt" });
+  const name = encodeValue("Meera Iyer", "PersonName", state);
+  const words = name.toLowerCase().replace(/\./g, "").split(" "); // stand-ins may carry a middle initial
+  const [first, last] = [words[0], words[words.length - 1]];
+  const enc = await encodeText("Write to Meera Iyer (meera.iyer@example.com) and cc m_iyer@corp.in.", state);
+  assert.ok(enc.cloaked.includes(`${name} (${first}.${last}@`), enc.cloaked);
+  assert.ok(enc.cloaked.includes(`${first[0]}_${last}@`), enc.cloaked);
+  assert.ok(!/meera|iyer/i.test(enc.cloaked), enc.cloaked);
+  assert.equal(decodeText(enc.cloaked, state).restored, "Write to Meera Iyer (meera.iyer@example.com) and cc m_iyer@corp.in.");
+  // an address that isn't the name keeps its own stand-in
+  const other = encodeValue("support.desk@corp.in", "Email", state);
+  assert.ok(!other.startsWith(`${first}.`) && !other.includes(last), other);
+
+  // the address cloaked first: the name follows it
+  const s2 = new CloakState({ salt: "email-first-salt" });
+  const mail = encodeValue("rohan.kapoor@gmail.com", "Email", s2);
+  const [mf, ml] = mail.split("@")[0].split(".");
+  assert.equal(encodeValue("Rohan Kapoor", "PersonName", s2), `${mf[0].toUpperCase()}${mf.slice(1)} ${ml[0].toUpperCase()}${ml.slice(1)}`);
+});
+
+test("68. Typed prompts keep email addresses whole: no model question about their pieces, no name inside one, \"I'm\" is not a name, a recognised name is a person", async () => {
+  const { decisionTextDetector, candidateSpans } = await import("../src/decision.js");
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const text = "Hi, I'm Tanvi Shah (tanvi.shah@gmail.com). Email priya@brightlabs.in and Priya Venkatesh's manager Deepak Joshi (deepak.joshi@brightlabs.in), cc sana-qureshi@outlook.com.";
+  const cands = candidateSpans(text);
+  assert.deepEqual(cands.sort(), ["Deepak Joshi", "Priya Venkatesh", "Tanvi Shah"], cands.join(" | "));
+
+  // a model that calls every word personal and every name a company: names still come out as people
+  const found = await decisionTextDetector(judgeBy((s) => (s ? "ORG" : "")))(text);
+  for (const n of ["Tanvi Shah", "Priya Venkatesh", "Deepak Joshi"]) assert.ok(found.some((f) => f.text === n && f.label === "PERSON"), `${n}: ${JSON.stringify(found)}`);
+
+  // a model finding that is only a piece of an address ("priya", "sana-qureshi") is not seeded
+  const state = new CloakState({ salt: "email-whole-salt" });
+  await textModelSeeder(async () => [{ text: "priya", label: "PERSON" }, { text: "sana-qureshi", label: "PERSON" }, { text: "Priya Venkatesh", label: "PERSON" }])([text], state);
+  assert.ok(!state.vault.getByReal("PersonName", "priya") && !state.vault.getByReal("PersonName", "sana-qureshi"));
+
+  // even with a lone first name already in the vault, the address is replaced whole, never split
+  encodeValue("priya", "PersonName", state);
+  const enc = await encodeText(text, state);
+  for (const m of enc.cloaked.matchAll(/\S+@\S+/g)) assert.ok(!/\s/.test(m[0]) && /^\(?[\w.+-]+@[\w-]+(\.[\w-]+)+[),.]*$/.test(m[0]), `broken address: ${m[0]}`);
+  assert.ok(!/priya|qureshi|tanvi|joshi/i.test(enc.cloaked), enc.cloaked);
+  assert.equal(decodeText(enc.cloaked, state).restored, text);
+});
+
+test("69. A person's stand-in never reuses a word of another real name in the same text", async () => {
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const people = ["Neha Bose", "Karan Mehra", "Divya Pillai", "Rohan Gupta", "Pooja Arora", "Rahul Verma", "Priya Shah", "Amit Joshi"];
+  const words = people.flatMap((p) => p.toLowerCase().split(" "));
+  for (let i = 0; i < 25; i++) {
+    const state = new CloakState({ salt: `avoid-salt-${i}` });
+    const text = `Forward the agenda to ${people.join(", ")}.`;
+    // through the model seeder (all names known up front) and through the name rules (encodeText)
+    if (i % 2) await textModelSeeder(async () => people.map((p) => ({ text: p, label: "PERSON" })))([text], state);
+    const enc = await encodeText(text, state);
+    for (const p of people) {
+      const fake = state.vault.getByReal("PersonName", p)?.fake ?? "";
+      assert.ok(fake, `${p} not cloaked: ${enc.cloaked}`);
+      for (const w of fake.toLowerCase().replace(/\./g, "").split(" ")) assert.ok(w.length < 3 || !words.includes(w), `${p} -> ${fake} reuses "${w}"`);
+    }
+  }
+});
+
+test("70. DeepSeek Harness's time context is a harness note, and loopback addresses stay as they are", async () => {
+  const { isHarnessNote, newestTypedUserIndex } = await import("../src/harness-notes.js");
+  const time = "Time sampled while preparing turn 3, step 1: 2026-12-10T10:46:56+05:30[Asia/Calcutta]\nBrowser time zone for this request: Asia/Calcutta.\nElapsed since the preceding model-visible message: 2m.";
+  assert.ok(isHarnessNote(time));
+  assert.ok(!isHarnessNote("Time sampled while I was away, call Ravi Kumar"), "only the exact opening line");
+  const msgs = [{ role: "user", c: "<system-reminder>x</system-reminder>" }, { role: "user", c: "Email Meera Iyer" }, { role: "user", c: time }];
+  assert.equal(newestTypedUserIndex(msgs, (m) => m.role, (m) => [m.c]), 1, "the prompt is the question, not the time note");
+  const state = new CloakState({ salt: "loopback" });
+  const text = 'GUI at "http://127.0.0.1:60826" and http://localhost:3000/x, server https://api.acme-corp.in/v1 and 10.20.30.40';
+  const { cloaked } = await encodeText(text, state);
+  assert.ok(cloaked.includes("http://127.0.0.1:60826") && cloaked.includes("http://localhost:3000/x"), cloaked);
+  assert.ok(!cloaked.includes("api.acme-corp.in") && !cloaked.includes("10.20.30.40"), cloaked);
+});
+
+test("71. Gateway overview: today / 7-day counters, latency, keys and daily trend outlive the ring buffer", async () => {
+  const { GatewayTraffic, overview } = await import("../src/gateway-traffic.js");
+  const t = new GatewayTraffic(4);
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const call = (hoursAgo: number, owner: string, keyId: string, status: "ok" | "blocked" | "error", ms: number, replaced = 0, httpStatus = 200) =>
+    t.record({ id: `${hoursAgo}${owner}`, at: new Date(now - hoursAgo * 3_600_000).toISOString(), api: "openai", path: "/v1/chat/completions", owner, keyId, stream: false, status, httpStatus, replaced, ms });
+  call(1, "u1", "k1", "ok", 100, 2);
+  call(2, "u1", "k1", "ok", 300, 1);
+  call(3, "u2", "k2", "blocked", 5, 0, 422);
+  call(30, "u1", "k1", "error", 50, 0, 503);
+  call(24 * 9, "u2", "k2", "ok", 80, 4); // outside the 7-day window, inside the 14-day trend
+  const keys = [
+    { id: "k1", name: "Harness A", owner: "u1", prefix: "ck_a", lastUsedAt: new Date(now - 3_600_000).toISOString(), usage: { "2026-12": { chat: 10, mcp: 2, values: 7 } } },
+    { id: "k2", name: "Harness B", owner: "u2", prefix: "ck_b", lastUsedAt: new Date(now - 20 * 86_400_000).toISOString() }
+  ];
+  const o = overview(t, { keys, now, ownerName: (id) => id.toUpperCase() });
+  assert.equal(t.size(), 4, "ring buffer kept only 4 calls");
+  assert.deepEqual([o.today.calls, o.today.values, o.today.blocked], [3, 3, 1]);
+  assert.deepEqual([o.week.calls, o.week.errors, o.week.unavailable, o.week.values], [4, 1, 1, 3]);
+  assert.equal(o.daily.length, 14);
+  assert.equal(o.daily.reduce((s, d) => s + d.calls, 0), 5);
+  assert.equal(o.daily.at(-1)!.day, "2026-12-10");
+  assert.deepEqual([o.keys.total, o.keys.activeWeek], [2, 1]);
+  assert.deepEqual([o.month.calls, o.month.values], [12, 7]);
+  assert.equal(o.byKey[0].id, "k1");
+  assert.deepEqual([o.byKey[0].week, o.byKey[0].failed, o.byKey[0].owner], [3, 1, "U1"], "failed = errors, not blocks");
+  assert.ok(o.byOwner && o.byOwner.length === 2);
+  assert.equal(o.latency.sample, 1, "latency from ok calls still in the ring");
+  // one owner sees only their own numbers; India's +5:30 moves "today" to the local day
+  const mine = overview(t, { owner: "u2", keys: keys.filter((k) => k.owner === "u2"), now, tzOffsetMin: 330 });
+  assert.equal(mine.byOwner, undefined);
+  assert.deepEqual([mine.week.calls, mine.week.blocked], [1, 1]);
+  t.clear("u1");
+  assert.equal(overview(t, { keys, now }).week.calls, 1);
+});
+
+test("72. OIDC sign-in: mock provider, PKCE + state + nonce, signed ID token, auto-created users, admin by email or group, local login kept", async () => {
+  const crypto = await import("node:crypto");
+  const { OidcClient, checkIdTokenClaims, decideAccess, groupsOf, oidcFromEnv, safeReturnTo, usernameFrom, verifyJwtSignature } = await import("../src/oidc.js");
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...(publicKey.export({ format: "jwk" }) as Record<string, unknown>), kid: "k1", use: "sig", alg: "RS256" };
+  const sign = (payload: Record<string, unknown>, key = privateKey, kid = "k1") => {
+    const h = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid })).toString("base64url");
+    const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    return `${h}.${p}.${crypto.sign("sha256", Buffer.from(`${h}.${p}`), key).toString("base64url")}`;
+  };
+
+  // Mock provider: discovery, JWKS, authorize (remembers nonce + PKCE challenge per code), token (checks them)
+  const codes = new Map<string, { nonce: string; challenge: string; redirect: string; who: Record<string, unknown> }>();
+  let nextUser: Record<string, unknown> = {};
+  let tamper: (p: Record<string, unknown>) => Record<string, unknown> = (p) => p;
+  let issuer = "";
+  const idp = http.createServer(async (req, res) => {
+    const u = new URL(req.url!, issuer);
+    const json = (o: unknown, status = 200) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+    if (u.pathname.endsWith("/.well-known/openid-configuration")) return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` });
+    if (u.pathname.endsWith("/jwks")) return json({ keys: [jwk] });
+    if (u.pathname.endsWith("/authorize")) {
+      assert.equal(u.searchParams.get("code_challenge_method"), "S256");
+      assert.equal(u.searchParams.get("client_id"), "cloak-web");
+      const code = crypto.randomBytes(8).toString("hex");
+      codes.set(code, { nonce: u.searchParams.get("nonce")!, challenge: u.searchParams.get("code_challenge")!, redirect: u.searchParams.get("redirect_uri")!, who: nextUser });
+      const back = new URL(u.searchParams.get("redirect_uri")!);
+      back.searchParams.set("code", code);
+      back.searchParams.set("state", u.searchParams.get("state")!);
+      res.writeHead(302, { location: back.toString() });
+      return res.end();
+    }
+    if (u.pathname.endsWith("/token")) {
+      let raw = "";
+      for await (const c of req) raw += c;
+      const b = new URLSearchParams(raw);
+      const c = codes.get(b.get("code") ?? "");
+      codes.delete(b.get("code") ?? "");
+      if (!c || b.get("client_secret") !== "test-secret" || b.get("redirect_uri") !== c.redirect) return json({ error: "invalid_grant" }, 400);
+      if (crypto.createHash("sha256").update(b.get("code_verifier") ?? "").digest("base64url") !== c.challenge) return json({ error: "invalid_grant", error_description: "PKCE" }, 400);
+      const now = Math.floor(Date.now() / 1000);
+      return json({ access_token: "at", token_type: "Bearer", id_token: sign(tamper({ iss: issuer, aud: "cloak-web", iat: now, exp: now + 300, nonce: c.nonce, ...c.who })) });
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => idp.listen(0, "127.0.0.1", () => r()));
+  issuer = `http://127.0.0.1:${(idp.address() as { port: number }).port}/realms/cloak`;
+
+  // Config from the environment; pure helpers
+  const cfg = oidcFromEnv({ CLOAK_OIDC_ISSUER: issuer, CLOAK_OIDC_CLIENT_ID: "cloak-web", CLOAK_OIDC_CLIENT_SECRET: "test-secret", CLOAK_OIDC_ADMIN_EMAILS: "Boss@Example.com", CLOAK_OIDC_ADMIN_GROUPS: "cloak-admins", CLOAK_OIDC_GROUPS_CLAIM: "realm_access.roles" })!;
+  assert.deepEqual(cfg.adminEmails, ["boss@example.com"]);
+  assert.equal(oidcFromEnv({}), undefined);
+  assert.throws(() => oidcFromEnv({ CLOAK_OIDC_ISSUER: "http://idp.example.com", CLOAK_OIDC_CLIENT_ID: "x" }), /https/);
+  assert.throws(() => oidcFromEnv({ CLOAK_OIDC_ISSUER: issuer }), /CLIENT_ID/);
+  assert.deepEqual(groupsOf({ realm_access: { roles: ["a", "cloak-admins"] } }, "realm_access.roles"), ["a", "cloak-admins"]);
+  assert.deepEqual(groupsOf({ "https://cloak/roles": ["r"] }, "https://cloak/roles"), ["r"]);
+  assert.equal(decideAccess({ email: "boss@example.com", email_verified: false }, cfg).allowed && (decideAccess({ email: "boss@example.com", email_verified: false }, cfg) as { admin: boolean }).admin, false, "an unverified email never makes an admin");
+  assert.equal((decideAccess({ email: "x@other.org", email_verified: true }, { ...cfg, allowedDomains: ["example.com"] }) as { allowed: boolean }).allowed, false);
+  assert.equal(usernameFrom({ preferred_username: "Priya Sharma!" }), "Priya-Sharma");
+  assert.equal(usernameFrom({ email: "a@x.com" }), "sso-a");
+  assert.deepEqual([safeReturnTo("/oauth/authorize?x=1"), safeReturnTo("//evil.com"), safeReturnTo("https://evil.com"), safeReturnTo("/\\evil.com")], ["/oauth/authorize?x=1", "/", "/", "/"]);
+  // signature and claims checks
+  const now = Math.floor(Date.now() / 1000);
+  const good = sign({ iss: issuer, aud: "cloak-web", exp: now + 60, nonce: "n", sub: "s" });
+  assert.equal(verifyJwtSignature(good, { keys: [jwk] }).payload.sub, "s");
+  const other = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+  assert.throws(() => verifyJwtSignature(sign({ sub: "s" }, other), { keys: [jwk] }), /signature/);
+  const noneTok = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from('{"sub":"s"}').toString("base64url")}.`;
+  assert.throws(() => verifyJwtSignature(noneTok, { keys: [jwk] }), /not accepted/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "other", exp: now + 60, nonce: "n", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /not for this client/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "cloak-web", exp: now - 600, nonce: "n", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /expired/);
+  assert.throws(() => checkIdTokenClaims({ iss: issuer, aud: "cloak-web", exp: now + 60, nonce: "m", sub: "s" }, { issuer, clientId: "cloak-web", nonce: "n" }), /nonce/);
+  void OidcClient;
+
+  // Whole flow through the app
+  const { app } = createApp({ salt: "oidc-salt", usersPath: null, gatewayPath: null, guardrailsPath: null, mcpHttp: false, oidc: cfg });
+  const server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const cookieOf = (res: Response, name: string) => (res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? "").split(";")[0];
+  const signIn = async (who: Record<string, unknown>, returnTo = "/") => {
+    nextUser = who;
+    const start = await fetch(`${base}/api/auth/oidc/start?return=${encodeURIComponent(returnTo)}`, { redirect: "manual" });
+    assert.equal(start.status, 302);
+    const browser = cookieOf(start, "cloak_oidc");
+    assert.ok(/SameSite=Lax/.test(start.headers.getSetCookie().join()), "the browser-binding cookie must survive the provider's redirect");
+    const auth = await fetch(start.headers.get("location")!, { redirect: "manual" });
+    const callback = auth.headers.get("location")!;
+    const done = await fetch(callback, { headers: { cookie: browser } });
+    return { done, session: cookieOf(done, "cloak_sid"), callback, browser, html: await done.text() };
+  };
+  try {
+    const me0 = await (await fetch(`${base}/api/auth/me`)).json();
+    assert.deepEqual(me0.sso, { label: "Sign in with SSO" });
+
+    // a new person: auto-created as a user, sent back to where they started (by a page, for the Strict cookie)
+    const a = await signIn({ sub: "u-1", preferred_username: "priya", email: "priya@example.com", email_verified: true }, "/oauth/authorize?client_id=c1");
+    assert.equal(a.done.status, 200);
+    assert.match(a.html, /http-equiv="refresh" content="0;url=\/oauth\/authorize\?client_id=c1"/);
+    const me1 = await (await fetch(`${base}/api/auth/me`, { headers: { cookie: a.session } })).json();
+    assert.deepEqual([me1.user.username, me1.user.role, me1.user.via], ["priya", "user", "sso"]);
+    // signed-in API works and is scoped as this user (not an admin)
+    assert.equal((await fetch(`${base}/api/users`, { headers: { cookie: a.session } })).status, 403);
+    // the same person again: the same account
+    const a2 = await signIn({ sub: "u-1", preferred_username: "priya-renamed", email: "priya@example.com", email_verified: true });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: a2.session } })).json()).user.id, me1.user.id);
+
+    // a replayed callback (state used once) and a callback from another browser both fail
+    assert.equal((await fetch(a.callback, { headers: { cookie: a.browser } })).status, 400);
+    nextUser = { sub: "u-x" };
+    const s2 = await fetch(`${base}/api/auth/oidc/start`, { redirect: "manual" });
+    const cb2 = (await fetch(s2.headers.get("location")!, { redirect: "manual" })).headers.get("location")!;
+    const stolen = await fetch(cb2, { headers: { cookie: "cloak_oidc=someone-elses" } });
+    assert.equal(stolen.status, 400);
+    assert.match(await stolen.text(), /another browser/);
+    assert.equal(cookieOf(stolen, "cloak_sid"), "");
+
+    // a token for another client is refused
+    tamper = (p) => ({ ...p, aud: "someone-else" });
+    const bad = await signIn({ sub: "u-2" });
+    assert.equal(bad.done.status, 400);
+    assert.equal(bad.session, "");
+    tamper = (p) => p;
+
+    // admin by verified email, and by group claim; a same-named local user is not taken over
+    const boss = await signIn({ sub: "u-boss", preferred_username: "priya", email: "boss@example.com", email_verified: true });
+    const meB = (await (await fetch(`${base}/api/auth/me`, { headers: { cookie: boss.session } })).json()).user;
+    assert.deepEqual([meB.role, meB.username], ["admin", "priya-2"], "a free username, never the existing account");
+    const grp = await signIn({ sub: "u-grp", preferred_username: "ops", realm_access: { roles: ["cloak-admins"] } });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: grp.session } })).json()).user.role, "admin");
+    // the admin list shows SSO accounts without their provider subject
+    const users = (await (await fetch(`${base}/api/users`, { headers: { cookie: boss.session } })).json()).users as Array<Record<string, any>>;
+    const ops = users.find((u) => u.username === "ops")!;
+    assert.ok(ops.sso && !("oidc" in ops) && !("passwordHash" in ops));
+    // removed from the group: the admin role that came from the provider goes
+    const grp2 = await signIn({ sub: "u-grp", preferred_username: "ops", realm_access: { roles: [] } });
+    assert.equal((await (await fetch(`${base}/api/auth/me`, { headers: { cookie: grp2.session } })).json()).user.role, "user");
+    // an SSO-only account has no password to guess
+    assert.equal((await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "ops", password: "" }) })).status, 401);
+
+    // local login stays as the fallback: an admin can make a local account and it signs in
+    const created = await fetch(`${base}/api/users`, { method: "POST", headers: { "content-type": "application/json", cookie: boss.session }, body: JSON.stringify({ username: "local-ana", password: "local-pass-123", role: "user" }) });
+    assert.equal(created.status, 200);
+    assert.equal((await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "local-ana", password: "local-pass-123" }) })).status, 200);
+  } finally {
+    server.close();
+    idp.close();
+  }
+});
+
+test("73. vLLM-style decision server: logprobs answers, reasoning_effort refused once then dropped, many questions in flight, private GPU hosts allowed", async () => {
+  const { makeDecider } = await import("../src/decision.js");
+  const { isPrivateEndpoint } = await import("../src/text-model.js");
+  let inFlight = 0;
+  let peak = 0;
+  let refusals = 0;
+  const seen: Array<Record<string, unknown>> = [];
+  // Behaves like vLLM's OpenAI server: validates reasoning_effort (low|medium|high only), caps top_logprobs
+  // at --max-logprobs (20), answers concurrent requests together (continuous batching)
+  const vllm = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    if (req.headers.authorization !== "Bearer vllm-test-key") { res.writeHead(401).end(); return; }
+    if (body.reasoning_effort !== undefined && !["low", "medium", "high"].includes(body.reasoning_effort)) {
+      refusals++;
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "error", message: "reasoning_effort: Input should be 'low', 'medium' or 'high'", code: 400 }));
+      return;
+    }
+    if (body.top_logprobs > 20) { res.writeHead(400).end(); return; }
+    seen.push(body);
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    await new Promise((r) => setTimeout(r, 30));
+    inFlight--;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "cmpl-1", object: "chat.completion", model: body.model, choices: [{ index: 0, message: { role: "assistant", content: "B" }, logprobs: { content: [{ token: "B", logprob: Math.log(0.9), bytes: [66], top_logprobs: [{ token: "B", logprob: Math.log(0.9), bytes: [66] }, { token: "A", logprob: Math.log(0.08), bytes: [65] }, { token: " ", logprob: Math.log(0.02), bytes: [32] }] }] }, finish_reason: "length" }] }));
+  });
+  await new Promise<void>((r) => vllm.listen(0, "127.0.0.1", () => r()));
+  try {
+    const decide = makeDecider({ baseUrl: `http://127.0.0.1:${(vllm.address() as { port: number }).port}/v1`, model: "cloak-decision", apiKey: "vllm-test-key", method: "logprobs" });
+    const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => decide(`state ${i}`, "Is it personal?", ["no", "yes"])));
+    for (const a of answers) {
+      assert.equal(a.method, "logprobs");
+      assert.equal(a.choice, 1);
+      assert.ok(Math.abs(a.probs[1] - 0.9 / 0.98) < 1e-6, "normalised over the offered letters only");
+    }
+    assert.ok(refusals >= 1 && refusals <= 8, "reasoning_effort refused, then no longer sent");
+    const later = await decide("s", "q", ["no", "yes"]);
+    assert.equal(later.choice, 1);
+    assert.ok(seen.every((b) => b.reasoning_effort === undefined && b.logprobs === true && b.max_tokens === 1 && b.model === "cloak-decision"));
+    assert.ok(peak > 1, "questions run side by side on a batching server");
+  } finally {
+    vllm.close();
+  }
+  // a GPU host on the LAN, a VPN (Tailscale 100.64/10) or a compose service name counts as private; the public internet does not
+  assert.ok(isPrivateEndpoint("http://10.0.0.7:8000/v1") && isPrivateEndpoint("http://100.101.102.103:8000/v1") && isPrivateEndpoint("http://vllm:8000/v1"));
+  assert.ok(!isPrivateEndpoint("http://100.200.1.1:8000/v1") && !isPrivateEndpoint("https://gpu.example.com/v1"));
+});
+
+test("74. Images: OCR'd personal values get their stand-ins painted over, consistent with the text, and a failed OCR is not sent", async () => {
+  const { cloakImage, changedSpan, subBox, parseImageDataUrl } = await import("../src/image-cloak.js");
+  // word edges: a stand-in sharing a first letter never leaves the real value's letter showing
+  assert.deepEqual(changedSpan("Name: Ananya Krishnan", "Name: Aarav Mehta"), { start: 6, end: 21, text: "Aarav Mehta" });
+  assert.equal(changedSpan("Total due: 60,600", "Total due: 60,600"), null);
+  const box = subBox({ text: "Name: Ananya Krishnan", box: [100, 50, 310, 80] }, 6, 21);
+  assert.ok(box[0] < 100 + 6 * 10 && box[2] >= 310, `covers the name: ${box}`);
+  assert.equal(parseImageDataUrl("https://example.com/a.png"), null);
+  assert.equal(parseImageDataUrl("data:image/jpeg;base64,AAAA")?.mime, "image/jpeg");
+
+  const lines = [
+    { text: "IDENTITY CARD", box: [10, 10, 200, 30] as [number, number, number, number] },
+    { text: "Name: Ananya Krishnan", box: [10, 40, 220, 60] as [number, number, number, number] },
+    { text: "PAN: BQRPK4821M", box: [10, 70, 170, 90] as [number, number, number, number] },
+    { text: "Email: ananya.k@example.com", box: [10, 100, 280, 120] as [number, number, number, number] }
+  ];
+  let rendered: Array<{ box: number[]; text: string | null }> = [];
+  const ocr = {
+    read: async () => ({ width: 300, height: 130, lines }),
+    render: async (_img: Buffer, edits: Array<{ box: number[]; text: string | null }>) => ((rendered = edits), Buffer.from("PAINTED"))
+  };
+  const state = new CloakState({ salt: "image-salt" });
+  const r = await cloakImage(Buffer.from("ORIGINAL"), state, ocr);
+  assert.equal(r.image.toString(), "PAINTED");
+  assert.equal(r.replaced, 3, JSON.stringify(rendered));
+  for (const real of ["Ananya", "Krishnan", "BQRPK4821M", "ananya.k"]) assert.ok(!r.text.includes(real), `${real} left in ${r.text}`);
+  assert.ok(r.text.startsWith("IDENTITY CARD\nName: "), r.text);
+  // the same person in typed text gets the same stand-in as in the image
+  const typed = await encodeText("Please verify Ananya Krishnan", state);
+  const fakeName = state.vault.getByReal("PersonName", "Ananya Krishnan")!.fake;
+  assert.ok(typed.cloaked.includes(fakeName) && r.text.includes(fakeName));
+  assert.equal(rendered.find((e) => e.box[1] < 60 && e.box[1] > 30)?.text, fakeName);
+
+  // nothing personal: the image goes unchanged, no render call
+  rendered = [];
+  const plain = await cloakImage(Buffer.from("ORIGINAL"), state, { ...ocr, read: async () => ({ width: 1, height: 1, lines: [lines[0]] }) });
+  assert.equal(plain.image.toString(), "ORIGINAL");
+  assert.equal(rendered.length, 0);
+  // OCR down: an error, never the unchecked image
+  await assert.rejects(cloakImage(Buffer.from("x"), state, { ...ocr, read: async () => { throw new Error("connect ECONNREFUSED"); } }), /ECONNREFUSED/);
+});
+
+test("75. Forms and images: field labels aren't asked about, an address is taken whole, split OCR lines join, a bare long number is blacked out", async () => {
+  const { candidateSpans, isFieldLabel, fullAddress } = await import("../src/decision.js");
+  const { mergeRows, bareNumber, cloakImage } = await import("../src/image-cloak.js");
+  const form = "Name: Ananya Krishnan\nDate of Birth: 14/08/1991\nPAN: BQRPK4821M\nAadhaar: 4821 7730 9156\nBill to: Rohit Venkataraman\nPolicy No: STAR-HL-7730215\nDestor: Dr. Kavita Deshmukh";
+  const c = candidateSpans(form);
+  for (const label of ["PAN", "Aadhaar", "Birth", "Bill", "Policy No", "Destor", "Name"]) assert.ok(!c.includes(label), `${label} asked about: ${JSON.stringify(c)}`);
+  for (const value of ["Ananya Krishnan", "Rohit Venkataraman", "Kavita Deshmukh"]) assert.ok(c.some((x) => x.includes(value)), `${value} missing: ${JSON.stringify(c)}`);
+  // a chat speaker is still a candidate, by a known first name or a full name
+  assert.ok(!isFieldLabel("Meera", ": are you free?") && !isFieldLabel("Gurpreet Kaur Sandhu", ": done"));
+  assert.ok(isFieldLabel("Mobile", ": 99871 30452") && isFieldLabel("Bill", " to: Rohit"));
+  assert.ok(!isFieldLabel("Visit", " https://x.example"), "a URL's colon is not a label's");
+
+  assert.equal(fullAddress("House 17, Sector 22-B, Chandigarh 160022", "House"), "House 17, Sector 22-B, Chandigarh 160022");
+  assert.equal(fullAddress("Address: 42 Lotus Residency, Baner Road, Pune 411045", "Lotus Residency"), "42 Lotus Residency, Baner Road, Pune 411045");
+  assert.equal(fullAddress("I moved to 42 Lotus Residency, Baner Road, Pune and I love it", "Lotus Residency"), "42 Lotus Residency, Baner Road, Pune");
+  assert.equal(fullAddress("no match here", "Elsewhere"), "Elsewhere");
+
+  const merged = mergeRows([
+    { text: "Ph: 70098 1", box: [30, 180, 200, 205] },
+    { text: "16623", box: [205, 181, 260, 204] },
+    { text: "Qty", box: [450, 300, 500, 320] },
+    { text: "Item", box: [50, 300, 110, 320] }
+  ]);
+  assert.deepEqual(merged.map((l) => l.text), ["Ph: 70098 1 16623", "Item", "Qty"], "a split line joins; table columns stay apart");
+  assert.ok(bareNumber(":70098 1 16623") && bareNumber("4821 7730 9156") && !bareNumber("48,000.00") && !bareNumber("Qty 3") && !bareNumber("12345"));
+
+  let edits: Array<{ text: string | null }> = [];
+  const ocr = {
+    read: async () => ({ width: 400, height: 100, lines: [{ text: ":70098 1", box: [10, 10, 90, 30] as [number, number, number, number] }, { text: "16623", box: [92, 11, 140, 29] as [number, number, number, number] }] }),
+    render: async (_i: Buffer, e: Array<{ text: string | null }>) => ((edits = e), Buffer.from("P"))
+  };
+  const r = await cloakImage(Buffer.from("I"), new CloakState({ salt: "bare" }), ocr);
+  assert.equal(r.replaced, 1);
+  assert.deepEqual(edits.map((e) => e.text), [null], "the unlabelled number is blacked out");
+});
+
+test("76. Review queue: unsure words captured encrypted, judged with masked words, labelled, exported as stand-in-only training rows", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { ReviewQueue, trainingRows, judgeItem, judgeQuestion, shapeOf, statusOf } = await import("../src/review-queue.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-review-"));
+  const file = path.join(dir, "review-queue.enc");
+  try {
+    const q = new ReviewQueue({ filePath: file, band: [0.5, 0.97] });
+    const text = "Please ask Bunty to call me at 98220 41736 before the Marriott booking for Priya Sharma.";
+    const added = q.fromDecision(
+      [
+        { span: "Bunty", label: "", pPersonal: 0.71, method: "logprobs", ms: 5 },
+        { span: "Marriott", label: "ORG", pPersonal: 0.9, method: "logprobs", ms: 5 },
+        { span: "Priya Sharma", label: "PERSON", pPersonal: 0.999, method: "logprobs", ms: 5 }, // sure: not kept
+        { span: "booking", label: "", pPersonal: 0.02, method: "logprobs", ms: 5 }, // sure: not kept
+        { span: "me", label: "PERSON", pPersonal: 1, method: "hint", ms: 0 },
+        { span: "Bunty2", label: "PERSON", pPersonal: 1, method: "error", ms: 0 }
+      ],
+      text
+    );
+    assert.equal(added, 3, "two unsure words and one the model failed on");
+    assert.equal(q.fromDecision([{ span: "Bunty", label: "", pPersonal: 0.6, method: "logprobs", ms: 1 }], text.replace("98220", "91111")), 0, "same word, same surroundings (digits aside): one item");
+    assert.throws(() => q.report({ text: "hello there", span: "Rahul" }), /appear in the text/);
+    const rep = q.report({ text: "my landlord shanku wants rent", span: "shanku", personal: true, kind: "PERSON", by: "tester" });
+    assert.equal(rep.source, "report");
+    assert.equal(q.counts().open, 4);
+
+    // encrypted at rest, readable again with the key file next to it
+    q.flush();
+    const raw = fs.readFileSync(file, "utf8");
+    for (const secret of ["Bunty", "98220", "Priya", "shanku"]) assert.ok(!raw.includes(secret), `${secret} in the file`);
+    assert.ok(fs.existsSync(path.join(dir, "review.key")));
+    const q2 = new ReviewQueue({ filePath: file });
+    assert.equal(q2.counts().total, 4);
+
+    // a judge off this machine sees the word's shape and stand-ins for the rest; a private one sees the word
+    const bunty = q2.list().find((i) => i.span === "Bunty")!;
+    const masked = await judgeQuestion(bunty, false);
+    assert.ok(!masked.includes("Bunty") && masked.includes(`⟦${shapeOf("Bunty")}⟧`), masked);
+    assert.ok(!masked.includes("98220 41736"), "the phone number is a stand-in: " + masked);
+    assert.ok((await judgeQuestion(bunty, true)).includes("⟦Bunty⟧"));
+    let sent = "";
+    const fakeFetch = (async (_url: string, init: { body: string }) => {
+      sent = init.body;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Sure: {"personal": true, "kind": "PERSON", "reason": "nickname of someone asked to call"}' } }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const j = await judgeItem({ baseUrl: "https://api.example.com/v1", model: "frontier-x" }, bunty, fakeFetch);
+    assert.deepEqual([j.personal, j.kind, j.saw, j.by], [true, "PERSON", "masked", "judge:frontier-x"]);
+    assert.ok(!sent.includes("Bunty"), "the remote judge never got the word");
+    const j2 = await judgeItem({ baseUrl: "http://llamacpp:8080/v1", model: "local" }, bunty, fakeFetch);
+    assert.equal(j2.saw, "clear");
+    q2.setJudge(bunty.id, j);
+    assert.equal(statusOf(q2.get(bunty.id)!), "judged");
+
+    // labels: a person's answer wins; kind required for personal
+    const marriott = q2.list().find((i) => i.span === "Marriott")!;
+    assert.throws(() => q2.setLabel(marriott.id, { personal: true }, "admin:x"), /kind/);
+    q2.setLabel(marriott.id, { personal: false }, "admin:x");
+    const shanku = q2.list().find((i) => i.span === "shanku")!;
+    q2.setLabel(shanku.id, { personal: true, kind: "PERSON" }, "admin:x");
+
+    const rows = await trainingRows(q2.list());
+    // Bunty (judge, personal): 2 rows; Marriott (not personal): 1; shanku (personal): 2
+    assert.equal(rows.length, 5);
+    const all = JSON.stringify(rows);
+    for (const secret of ["Bunty", "shanku", "98220 41736"]) assert.ok(!all.includes(secret), `${secret} in the training rows`);
+    const marriottRow = rows.find((r) => r.messages[1].content.includes('is "Marriott"'))!;
+    assert.equal(marriottRow.messages[2].content, "A", "not personal: the word stays and the answer is no");
+    const kindRows = rows.filter((r) => r.messages[1].content.includes("what kind of personal data"));
+    assert.deepEqual(kindRows.map((r) => r.messages[2].content), ["B", "B"], "PERSON is option B");
+    assert.equal((await trainingRows(q2.list(), { judged: false })).length, 3, "people's labels only");
+    const shankuRow = rows.find((r) => r.messages[1].content.includes("my landlord"))!.messages[1].content;
+    assert.match(shankuRow, /my landlord \p{Ll}+ wants rent/u, "a lower-case nickname's stand-in is one lower-case word: " + shankuRow);
+
+    // expired items go
+    const old = new ReviewQueue({ ttlDays: 0.0000001 });
+    old.report({ text: "ask Golu", span: "Golu" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(old.list().length, 0);
+
+    // API: off by default; on with CLOAK_REVIEW_CAPTURE
+    const offApp = createApp({ auth: "off", salt: "rv-off" }).app.listen(0);
+    const offPort = (offApp.address() as { port: number }).port;
+    try {
+      assert.deepEqual(await (await fetch(`http://127.0.0.1:${offPort}/api/review`)).json(), { enabled: false });
+    } finally {
+      offApp.close();
+    }
+    process.env.CLOAK_REVIEW_CAPTURE = "1";
+    process.env.CLOAK_REVIEW_PATH = path.join(dir, "api.enc");
+    let server: http.Server | undefined;
+    try {
+      server = createApp({ auth: "off", salt: "rv-on" }).app.listen(0);
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      const post = (u: string, b: unknown, m = "POST") => fetch(base + u, { method: m, headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
+      assert.equal((await post("/api/review/report", { text: "send it to tinku please", span: "tinku", personal: true, kind: "PERSON" })).status, 200);
+      const list = await (await fetch(`${base}/api/review`)).json();
+      assert.equal(list.enabled, true);
+      assert.equal(list.items.length, 1);
+      assert.equal((await post(`/api/review/${list.items[0].id}/label`, { personal: true, kind: "PERSON" }, "PUT")).status, 200);
+      assert.equal((await post("/api/review/judge", {})).status, 400, "no judge model set up");
+      const exp = await fetch(`${base}/api/review/export.jsonl`);
+      const lines = (await exp.text()).trim().split("\n");
+      assert.equal(lines.length, 2);
+      assert.ok(!lines.join("").includes("tinku"));
+    } finally {
+      server?.close();
+      delete process.env.CLOAK_REVIEW_CAPTURE;
+      delete process.env.CLOAK_REVIEW_PATH;
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("77. Review queue: image lines the OCR may have misread are kept as crops, corrected by an admin, exported for OCR fine-tuning", async () => {
+  const { ReviewQueue, ocrRows, statusOf, trainingRows } = await import("../src/review-queue.js");
+  const { misreadSuspects, withMisreadCapture, misreadOptionsFromEnv } = await import("../src/ocr-review.js");
+  const box = (y: number): [number, number, number, number] => [0, y, 200, y + 20];
+  // which lines are doubtful: per-engine cutoff, two readings first, bare numbers last
+  const lines = [
+    { text: "Invoice", box: box(0), score: 0.46 },
+    { text: "Rohit Venkataramar", box: box(30), score: 0.4, alt: "Rohit Venkataraman" },
+    { text: "4471 total", box: box(60), score: 0.21 },
+    { text: "98110 22334", box: box(90), score: 0.45 }
+  ];
+  const s = misreadSuspects(lines, "mirage");
+  assert.deepEqual(s.map((x) => x.why), ["two-readings", "low-score", "no-label"]);
+  assert.equal(misreadSuspects(lines, "rapid").length, 3, "rapid's cutoff is higher: Invoice joins, capped at 3");
+  assert.equal(misreadSuspects(lines, "mirage", { perImage: 1 }).length, 1);
+  assert.equal(misreadOptionsFromEnv({ CLOAK_REVIEW_OCR: "0" }), undefined);
+  assert.deepEqual(misreadOptionsFromEnv({ CLOAK_REVIEW_OCR_SCORE: "0.5" }), { cutoff: 0.5 });
+
+  // the wrapper returns the reading at once and fills the queue from crops afterwards
+  const q = new ReviewQueue();
+  const crops: number[] = [];
+  const client = {
+    read: async () => ({ width: 200, height: 120, lines, engine: "mirage" }),
+    render: async (b: Buffer) => b,
+    crop: async (_img: Buffer, boxes: unknown[]) => {
+      crops.push(boxes.length);
+      return boxes.map((_, k) => Buffer.from(`png${k}`).toString("base64"));
+    }
+  };
+  const wrapped = withMisreadCapture(client, q);
+  const r = await wrapped.read(Buffer.from("img"));
+  assert.equal(r.lines.length, 4);
+  await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual(crops, [3]);
+  await wrapped.read(Buffer.from("img"));
+  await new Promise((res) => setTimeout(res, 20));
+  const items = q.list();
+  assert.equal(items.length, 3, "same reading of the same pixels is kept once");
+  assert.ok(items.every((i) => i.source === "ocr" && statusOf(i) === "open"));
+  assert.equal(q.counts().images, 3);
+  const plain = { read: client.read, render: client.render };
+  assert.equal(withMisreadCapture(plain, q), plain, "no crop endpoint: client unchanged");
+
+  // admin types the true text; image lines take no personal/not personal answer
+  const twice = items.find((i) => i.ocr?.why === "two-readings")!;
+  assert.equal(twice.ocr?.alt, "Rohit Venkataraman");
+  assert.throws(() => q.setLabel(twice.id, { personal: true, kind: "PERSON" }, "admin:a"), /corrected text/);
+  assert.throws(() => q.setFix(twice.id, "  ", "admin:a"), /Type what/);
+  q.setFix(twice.id, "Rohit  Venkataraman", "admin:a");
+  assert.equal(statusOf(q.get(twice.id)!), "labelled");
+  const rows = ocrRows(q.list());
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].text, "Rohit Venkataraman");
+  assert.equal(rows[0].read, "Rohit Venkataramar");
+  assert.ok(rows[0].image.startsWith("data:image/png;base64,"));
+  assert.equal((await trainingRows(q.list())).length, 0, "image lines are not decision-model rows");
+  q.clearLabel(twice.id);
+  assert.equal(ocrRows(q.list()).length, 0);
+  const word = q.report({ text: "call tinku now", span: "tinku" });
+  assert.throws(() => q.setFix(word.id, "x", "admin:a"), /Only image lines/);
+});
+
+test("78. Content routing: texts sorted by kind, models read code's comments and strings only and skip blobs, repeat images read once, the mix is counted", async () => {
+  const { textKind, modelView, focusCode, emptyMix, addText, addFile, mixKinds } = await import("../src/content-profile.js");
+  const { routed } = await import("../src/prompt-models.js");
+  const { cachedOcr } = await import("../src/image-cloak.js");
+  const { contentRows } = await import("../src/gateway-traffic.js");
+
+  const code = `import { HttpClient } from "./http";\nexport class ReviewQueue {\n  // owner: Rahul Sharma\n  private client = new HttpClient("Ananya Rao");\n  run() {\n    return this.client.get();\n  }\n}`;
+  const py = `def send(user):\n    # ping Kavya Menon first\n    msg = "Dear Arjun Patel"\n    return Mailer(msg).go()\n`;
+  const blob = "iVBORw0KGgo" + "QUJD".repeat(150) + "==";
+  assert.equal(textKind("Can you write a polite email to Meera Iyer about last week's invoice? Thanks."), "prose");
+  assert.equal(textKind(code), "code");
+  assert.equal(textKind(py), "code");
+  assert.equal(textKind(`2026-12-10 10:01:22 INFO User Priya Nair logged in\n2026-12-10 10:01:23 ERROR TimeoutError: upstream`), "log");
+  assert.equal(textKind(`{"name": "Vikram Singh", "city": "Pune"}`), "data");
+  assert.equal(textKind(`name,email,phone\nRavi Kumar,ravi@x.com,98110 22334\nSita Ram,sita@y.com,98220 11223`), "data");
+  assert.equal(textKind("Name: Rohit Verma\nPAN: ABCDE1234F\nAddress: 12 MG Road, Pune"), "data");
+  assert.equal(textKind(blob), "blob");
+
+  // code keeps comments and strings, at their places; identifiers are blanked
+  const v = focusCode(code);
+  assert.equal(v.length, code.length);
+  assert.ok(v.includes("// owner: Rahul Sharma") && v.includes('"Ananya Rao"'));
+  assert.ok(!v.includes("HttpClient") && !v.includes("ReviewQueue"));
+  assert.ok(modelView(py).includes("Kavya Menon") && modelView(py).includes("Arjun Patel") && !modelView(py).includes("Mailer"));
+  assert.equal(modelView(blob).trim(), "");
+  const mixed = 'My manager Deepak Joshi wrote this:\n```ts\nconst x = new FooService("Deepak");\nx.run();\n```\nWhy does it fail?';
+  const mv = modelView(mixed);
+  assert.ok(mv.includes("Deepak Joshi") && mv.includes('"Deepak"') && !mv.includes("FooService") && mv.includes("Why does it fail?"));
+  const prose = "Ask Meera about it.";
+  assert.equal(modelView(prose), prose);
+
+  // the models see the view; a blob costs no model call
+  const seen: string[] = [];
+  const detect = routed(async (t) => {
+    seen.push(t);
+    return t.includes("Rahul Sharma") ? [{ text: "Rahul Sharma", label: "PERSON" }] : [];
+  });
+  assert.deepEqual(await detect(blob), []);
+  assert.equal(seen.length, 0);
+  assert.deepEqual(await detect(code), [{ text: "Rahul Sharma", label: "PERSON" }]);
+  assert.ok(!seen[0].includes("HttpClient"));
+
+  // code and logs get a smaller word budget at the decision model
+  const { decisionTextDetector } = await import("../src/decision.js");
+  let asked = 0;
+  const decide = async () => {
+    asked++;
+    return { probs: [0.9, 0.1], choice: 0, method: "logprobs" as const, ms: 1 };
+  };
+  const many = Array.from({ length: 12 }, (_, i) => `// ask ${["Meera", "Rohan", "Kavya", "Arjun", "Nisha", "Dev", "Ira", "Kabir", "Tara", "Veer", "Zoya", "Om"][i]} Patel${i} first`).join("\n");
+  await decisionTextDetector(decide as never, { cacheSize: 0 })(many, { kind: "code" });
+  assert.ok(asked <= 6, `code: ${asked} questions`);
+  asked = 0;
+  await decisionTextDetector(decide as never, { cacheSize: 0 })(many, { kind: "prose" });
+  assert.ok(asked > 6, `prose: ${asked} questions`);
+
+  // repeat images: one OCR read, one paint; a failed read is not remembered
+  let reads = 0;
+  let paints = 0;
+  let fail = false;
+  const ocr = cachedOcr({
+    read: async () => {
+      reads++;
+      if (fail) throw new Error("down");
+      return { width: 10, height: 10, lines: [{ text: "Hi", box: [0, 0, 5, 5] as [number, number, number, number] }], engine: "mirage" };
+    },
+    render: async (b: Buffer) => {
+      paints++;
+      return Buffer.concat([b, Buffer.from("!")]);
+    }
+  });
+  const img = Buffer.from("image-1");
+  const a = await ocr.read(img);
+  a.lines[0].text = "changed by caller";
+  const b = await ocr.read(img);
+  assert.equal(reads, 1);
+  assert.equal(b.cached, true);
+  assert.equal(b.lines[0].text, "Hi", "a caller's change does not reach the cache");
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Yo" }]);
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Yo" }]);
+  await ocr.render(img, [{ box: [0, 0, 5, 5], text: "Ok" }]);
+  assert.equal(paints, 2);
+  fail = true;
+  await assert.rejects(ocr.read(Buffer.from("image-2")));
+  fail = false;
+  await ocr.read(Buffer.from("image-2"));
+  assert.equal(reads, 3);
+
+  // the mix and the dashboard rows
+  const mix = emptyMix();
+  addText(mix, code);
+  addText(mix, "Ask Meera about the invoice, please.");
+  addFile(mix, "people.CSV");
+  mix.images = 2;
+  mix.imagesCached = 1;
+  assert.deepEqual(mixKinds(mix).sort(), ["code", "file:csv", "image", "prose"]);
+  const base = { id: "x", at: new Date().toISOString(), api: "openai" as const, path: "/v1/chat/completions", owner: "", stream: false, status: "ok" as const, httpStatus: 200, replaced: 0, ms: 900 };
+  const rows = contentRows([
+    { ...base, cloakMs: 300, stages: { modelsMs: 120, imagesMs: 150 }, content: mix },
+    { ...base, cloakMs: 40, stages: { modelsMs: 30 }, content: { text: { prose: 50 }, images: 0, imagesCached: 0, files: {} } }
+  ]);
+  const prow = rows.find((r) => r.kind === "prose")!;
+  assert.equal(prow.calls, 2);
+  assert.equal(prow.amount, 50 + "Ask Meera about the invoice, please.".length);
+  const irow = rows.find((r) => r.kind === "image")!;
+  assert.deepEqual([irow.amount, irow.cached, irow.imagesMedianMs], [2, 1, 150]);
+  assert.equal(rows.find((r) => r.kind === "file:csv")!.amount, 1);
+});
+
+test("79. Google / GitHub sign-in for a metered demo: several providers, sign-up policy, invite links, a monthly allowance per person, turned-off accounts, fair share", async () => {
+  const { decideSignIn, githubProvider, signupPolicyFromEnv, inviteToken, inviteMatches } = await import("../src/sso.js");
+  const { OwnerGate } = await import("../src/owner-gate.js");
+  const { GatewayStore } = await import("../src/gateway-store.js");
+
+  // who may sign in
+  const open = signupPolicyFromEnv({});
+  const gh = { iss: "https://github.com", sub: "1", username: "ana", provider: "github" };
+  assert.deepEqual(decideSignIn({ ...gh, email: "ana@x.com" }, open, { existing: false, invited: false }), { allowed: true, admin: false });
+  const closed = signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "closed" });
+  assert.equal(decideSignIn(gh, closed, { existing: false, invited: false }).allowed, false);
+  assert.equal(decideSignIn(gh, closed, { existing: true, invited: false }).allowed, true, "existing accounts still sign in");
+  assert.throws(() => signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "invite" }), /INVITE_CODE/);
+  const inv = signupPolicyFromEnv({ CLOAK_SSO_SIGNUP: "invite", CLOAK_SSO_INVITE_CODE: "demo-2026-abc" });
+  assert.equal(decideSignIn(gh, inv, { existing: false, invited: false }).allowed, false);
+  assert.equal(decideSignIn(gh, inv, { existing: false, invited: true }).allowed, true);
+  assert.equal(inviteMatches(inviteToken("demo-2026-abc"), inv), true);
+  assert.equal(inviteMatches(inviteToken("wrong-code-123"), inv), false);
+  const listed = signupPolicyFromEnv({ CLOAK_SSO_ALLOWED_DOMAINS: "acme.com", CLOAK_SSO_ADMIN_EMAILS: "boss@acme.com" });
+  assert.equal(decideSignIn({ ...gh, email: "ana@x.com" }, listed, { existing: true, invited: false }).allowed, false, "allow-lists apply to everyone");
+  assert.equal(decideSignIn(gh, listed, { existing: false, invited: false }).allowed, false, "no verified email: not on the list");
+  assert.deepEqual(decideSignIn({ ...gh, email: "boss@acme.com" }, listed, { existing: false, invited: false }), { allowed: true, admin: true });
+
+  // GitHub: state, PKCE, browser binding; verified primary email, never a noreply address
+  assert.equal(githubProvider({}), undefined);
+  assert.throws(() => githubProvider({ CLOAK_GITHUB_CLIENT_ID: "id" }), /CLIENT_SECRET/);
+  const calls: string[] = [];
+  const fake = (async (url: string, init?: RequestInit) => {
+    calls.push(url);
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
+    if (url.endsWith("/login/oauth/access_token")) {
+      const body = new URLSearchParams(String(init?.body));
+      assert.equal(body.get("client_secret"), "test-secret");
+      assert.ok(body.get("code_verifier"));
+      return json({ access_token: "gho_test" });
+    }
+    if (url.endsWith("/user")) return json({ id: 42, login: "ana-dev" });
+    if (url.endsWith("/user/emails")) return json([{ email: "42+ana@users.noreply.github.com", primary: true, verified: true }, { email: "Ana@Example.com", primary: false, verified: true }, { email: "x@y.com", primary: false, verified: false }]);
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const ghp = githubProvider({ CLOAK_GITHUB_CLIENT_ID: "test-id", CLOAK_GITHUB_CLIENT_SECRET: "test-secret" }, fake)!;
+  const st = await ghp.start("https://cloak.test/api/auth/sso/github/callback", "/oauth/authorize?x=1");
+  const u = new URL(st.url);
+  assert.equal(u.origin + u.pathname, "https://github.com/login/oauth/authorize");
+  assert.equal(u.searchParams.get("code_challenge_method"), "S256");
+  assert.ok(u.searchParams.get("scope")!.includes("user:email"));
+  await assert.rejects(ghp.finish({ state: u.searchParams.get("state"), code: "c" }, "another-browser"), /another browser/);
+  const st2 = await ghp.start("https://cloak.test/cb", "/");
+  const state2 = new URL(st2.url).searchParams.get("state");
+  const done = await ghp.finish({ state: state2, code: "c" }, st2.browser);
+  assert.deepEqual(done.identity, { iss: "https://github.com", sub: "42", username: "ana-dev", email: "ana@example.com", provider: "github" });
+  await assert.rejects(ghp.finish({ state: state2, code: "c" }, st2.browser), /expired or was already used/);
+
+  // a person's allowance outlives their keys
+  const store = new GatewayStore(undefined, "test-secret-0123456789");
+  const conn = store.addConnection({ id: "u1", role: "user" }, { name: "x", kind: "openai", baseUrl: "https://api.example.com/v1", defaultModel: "m", apiKey: "sk-test" });
+  const k1 = store.createKey({ id: "u1", role: "user" }, { name: "a", connectionId: conn.id }).key;
+  const ik1 = store.verifyKeyById(k1.id)!;
+  store.meter(ik1, "mcp");
+  store.meter(ik1, "chat", 3);
+  store.revokeKey({ id: "u1", role: "user" }, k1.id);
+  const ik2 = store.verifyKeyById(store.createKey({ id: "u1", role: "user" }, { name: "b", connectionId: conn.id }).key.id)!;
+  store.meter(ik2, "mcp");
+  assert.deepEqual([store.ownerUsage("u1").chat + store.ownerUsage("u1").mcp, store.ownerUsage("u1").values], [3, 3]);
+  assert.equal(store.ownerLeft("u1", 3), 0);
+  assert.equal(store.ownerLeft("u1", 0), Infinity);
+
+  // fair share: two at a time per person, others wait their turn, another person is not held up
+  const gate = new OwnerGate(2, 1, 200);
+  const r1 = await gate.enter("p");
+  const r2 = await gate.enter("p");
+  let third = false;
+  const w = gate.enter("p").then((rel) => ((third = true), rel));
+  await assert.rejects(gate.enter("p"), /waiting/);
+  const other = await gate.enter("q");
+  assert.equal(third, false);
+  r1();
+  r1(); // twice is harmless
+  const r3 = await w;
+  assert.equal(third, true);
+  await assert.rejects(gate.enter("p"), /waited|waiting/);
+  r2();
+  r3();
+  other();
+  assert.deepEqual(gate.load("p"), { running: 0, waiting: 0 });
+
+  // through the app: a fake provider, open sign-up with an allowance, then turned off
+  process.env.CLOAK_SSO_MONTHLY_LIMIT = "2";
+  process.env.CLOAK_SSO_ADMIN_EMAILS = "owner@demo.test";
+  let who = { iss: "https://idp.test", sub: "s-1", username: "meera", email: "meera@demo.test", provider: "fake" };
+  const fakeP = {
+    id: "fake",
+    label: "Sign in with Fake",
+    callbackPath: "/api/auth/sso/fake/callback",
+    start: async (_r: string, returnTo: string) => ({ url: `https://idp.test/auth?ret=${encodeURIComponent(returnTo)}`, browser: "b-123" }),
+    finish: async (_q: Record<string, unknown>, browser: string | undefined) => {
+      if (browser !== "b-123") throw new Error("This sign-in was started in another browser.");
+      return { identity: who, returnTo: "/" };
+    }
+  };
+  let server: http.Server | undefined;
+  try {
+    const { app } = createApp({ salt: "sso-79", usersPath: null, gatewayPath: null, guardrailsPath: null, mcpHttp: false, oidc: null, ssoProviders: [fakeP] });
+    server = await new Promise<http.Server>((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const cookieOf = (res: Response, name: string) => (res.headers.getSetCookie().find((c) => c.startsWith(`${name}=`)) ?? "").split(";")[0];
+    const signIn = async () => {
+      const s = await fetch(`${base}/api/auth/sso/fake/start?return=/`, { redirect: "manual" });
+      assert.equal(s.status, 302);
+      assert.match(s.headers.getSetCookie().join(), /Path=\/api\/auth;/);
+      const d = await fetch(`${base}/api/auth/sso/fake/callback?code=x`, { headers: { cookie: cookieOf(s, "cloak_oidc") } });
+      return { status: d.status, session: cookieOf(d, "cloak_sid"), text: await d.text() };
+    };
+    const me0 = await (await fetch(`${base}/api/auth/me`)).json();
+    assert.deepEqual(me0.providers, [{ id: "fake", label: "Sign in with Fake", start: "/api/auth/sso/fake/start" }]);
+    const m = await signIn();
+    assert.equal(m.status, 200);
+    const usage = await (await fetch(`${base}/api/me/usage`, { headers: { cookie: m.session } })).json();
+    assert.deepEqual([usage.calls, usage.limit, usage.left], [0, 2, 2]);
+    who = { iss: "https://idp.test", sub: "s-boss", username: "owner", email: "owner@demo.test", provider: "fake" };
+    const boss = await signIn();
+    const list = (await (await fetch(`${base}/api/users`, { headers: { cookie: boss.session } })).json()).users as Array<Record<string, any>>;
+    const meera = list.find((x) => x.username === "meera")!;
+    assert.deepEqual([meera.monthlyLimit, meera.sso.provider, meera.usage.calls], [2, "fake", 0]);
+    const put = (u: string, b: unknown) => fetch(base + u, { method: "PUT", headers: { "content-type": "application/json", cookie: boss.session }, body: JSON.stringify(b) });
+    assert.equal((await put(`/api/users/${meera.id}/limit`, { monthlyLimit: 50 })).status, 200);
+    assert.equal((await put(`/api/users/${meera.id}/limit`, { monthlyLimit: -1 })).status, 400);
+    assert.equal((await put(`/api/users/${meera.id}/disabled`, { disabled: true })).status, 200);
+    assert.equal((await fetch(`${base}/api/me/usage`, { headers: { cookie: m.session } })).status, 401, "turned off: signed out");
+    who = { iss: "https://idp.test", sub: "s-1", username: "meera", email: "meera@demo.test", provider: "fake" };
+    const again = await signIn();
+    assert.equal(again.status, 400);
+    assert.match(again.text, /turned off/);
+    assert.equal((await put(`/api/users/${meera.id}/disabled`, { disabled: false })).status, 200);
+    assert.equal((await signIn()).status, 200);
+  } finally {
+    server?.close();
+    delete process.env.CLOAK_SSO_MONTHLY_LIMIT;
+    delete process.env.CLOAK_SSO_ADMIN_EMAILS;
+  }
+});
+
+test("80. Launch basics: security headers, public /healthz, legal pages filled from the environment", async () => {
+  const { app } = createApp({ auth: "on", salt: "legal-salt" });
+  const server = app.listen(0);
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const home = await fetch(`${base}/`);
+    const csp = home.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /script-src 'self'(;|$)/, "no inline scripts");
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(home.headers.get("x-frame-options"), "DENY");
+
+    // liveness without signing in, and without details
+    const hz = await fetch(`${base}/healthz`);
+    assert.equal(hz.status, 200);
+    const body = await hz.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(Object.keys(body).sort(), ["ok", "uptimeS"]);
+
+    // the connector sign-in page uses a script file, not an inline script
+    const js = await fetch(`${base}/oauth-login.js`);
+    assert.equal(js.status, 200);
+    assert.match(await js.text(), /\/api\/auth\/login/);
+
+    for (const p of ["privacy", "terms", "dpa"]) {
+      const r = await fetch(`${base}/${p}`);
+      assert.equal(r.status, 200, p);
+      const html = await r.text();
+      assert.doesNotMatch(html, /\{\{[A-Z_]+\}\}/, `${p}: every placeholder filled`);
+      assert.match(html, /class="draft"/, `${p}: draft notice while the operator is unset`);
+      const raw = await fetch(`${base}/legal/${p}.html`, { redirect: "manual" });
+      assert.equal(raw.status, 301);
+    }
+  } finally {
+    server.close();
+  }
+
+  const info = legalInfoFromEnv({ CLOAK_LEGAL_OPERATOR: "Acme <Labs>", CLOAK_LEGAL_CONTACT: "dpo@acme.test", CLOAK_REVIEW_TTL_DAYS: "7" });
+  const html = renderLegal("{{DRAFT}}<p>{{OPERATOR}} {{CONTACT}} {{REVIEW_DAYS}} {{UNKNOWN}}</p>", info);
+  assert.equal(html, "<p>Acme &lt;Labs&gt; dpo@acme.test 7 {{UNKNOWN}}</p>", "escaped, no draft notice once set");
+});
+
+test("81. Directory readiness: loopback redirects match on any port (RFC 8252), other redirects exactly; tools carry titles and safety hints", async () => {
+  const { redirectMatches } = await import("../src/oauth.js");
+  assert.equal(redirectMatches("http://localhost/callback", "http://localhost:3118/callback"), true);
+  assert.equal(redirectMatches("http://127.0.0.1:5000/callback", "http://127.0.0.1:61234/callback"), true);
+  assert.equal(redirectMatches("http://localhost/callback", "http://127.0.0.1:3118/callback"), false, "host must match");
+  assert.equal(redirectMatches("http://localhost/callback", "http://localhost:3118/other"), false, "path must match");
+  assert.equal(redirectMatches("https://claude.ai/api/mcp/auth_callback", "https://claude.ai/api/mcp/auth_callback"), true);
+  assert.equal(redirectMatches("https://claude.ai/api/mcp/auth_callback", "https://claude.ai:8443/api/mcp/auth_callback"), false, "https is exact");
+  assert.equal(redirectMatches("http://localhost/cb", "http://localhost.evil.com/cb"), false);
+
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/mcp.ts", import.meta.url), "utf8");
+  const tools = [...src.matchAll(/name: "([a-z_]+)",\s*\n\s*title: "([^"]+)"/g)];
+  assert.ok(tools.length >= 8);
+  for (const t of tools) {
+    const rest = src.slice(t.index!, t.index! + 2500);
+    const ann = rest.match(/annotations: \{([^}]*)\}/);
+    assert.ok(ann, `${t[1]} has annotations`);
+    assert.match(ann![1], /readOnlyHint: (true|false)/, `${t[1]} readOnlyHint`);
+    if (/readOnlyHint: false/.test(ann![1])) assert.match(ann![1], /destructiveHint: (true|false)/, `${t[1]} destructiveHint`);
+  }
+  assert.match(src.slice(src.indexOf('name: "reveal_to_file"'), src.indexOf('name: "reveal_to_file"') + 2500), /destructiveHint: true/, "overwriting a file is destructive");
+});
+
+test("82. Chat endpoints refuse a missing-shape or unknown provider instead of calling OpenAI without a key", async () => {
+  const { providerConfigError, callLlmProvider } = await import("../src/providers.js");
+  assert.equal(providerConfigError(undefined), null, "absent: the route's mock default applies");
+  assert.equal(providerConfigError({ provider: "mock" }), null);
+  assert.equal(providerConfigError({ provider: "lmstudio", model: "x" }), null);
+  assert.match(providerConfigError("mock") ?? "", /must be an object/);
+  assert.match(providerConfigError({}) ?? "", /must be one of/);
+  assert.match(providerConfigError({ provider: "gemini" }) ?? "", /must be one of/);
+  await assert.rejects(callLlmProvider({ provider: "nope" } as never, "s", "u"), /must be one of/, "no outbound call");
+
+  const { app } = createApp({ auth: "off", salt: "provider-salt" });
+  const server = app.listen(0);
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  const post = (variant: string, body: unknown) =>
+    fetch(`${base}/api/${variant}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    for (const v of ["v1", "v2", "v3"]) {
+      for (const provider of ["mock", { provider: "openia" }, {}]) {
+        const r = await post(v, { query: "Summarize urgent issues", rawText: SAMPLE_CUSTOMERS_CSV, provider });
+        assert.equal(r.status, 400, `${v} ${JSON.stringify(provider)}`);
+        assert.match((await r.json()).error, /provider/);
+      }
+      const ok = await post(v, { query: "Summarize urgent issues", rawText: SAMPLE_CUSTOMERS_CSV, provider: { provider: "mock" } });
+      assert.equal(ok.status, 200, `${v} mock works`);
+    }
+    const noQuery = await post("v2", { query: 42 });
+    assert.equal(noQuery.status, 400, "non-string query");
+  } finally {
+    server.close();
+  }
+});
+
+test("83. Sign-ins survive a restart: sessions persist as hashes, logout and expiry stick", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SessionStore } = await import("../src/auth.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-sessions-"));
+  const file = path.join(dir, "sessions.json");
+
+  // Store level: reload, hashed at rest, revoke and revokeUser persist, damaged file is harmless
+  const a = new SessionStore(file);
+  const t1 = a.create("u1");
+  const t2 = a.create("u1");
+  const t3 = a.create("u2");
+  const raw = fs.readFileSync(file, "utf8");
+  for (const t of [t1, t2, t3]) assert.ok(!raw.includes(t), "cookie values never written to disk");
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const b = new SessionStore(file);
+  assert.equal(b.userId(t1), "u1", "survives a restart");
+  b.revoke(t1);
+  b.revokeUser("u2");
+  const c = new SessionStore(file);
+  assert.equal(c.userId(t1), undefined, "logout sticks after restart");
+  assert.equal(c.userId(t3), undefined, "revokeUser sticks after restart");
+  assert.equal(c.userId(t2), "u1");
+  const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const v of Object.values(stored.sessions) as { expires: number }[]) v.expires = Date.now() - 1;
+  fs.writeFileSync(file, JSON.stringify(stored));
+  assert.equal(new SessionStore(file).userId(t2), undefined, "expired sessions are dropped on load");
+  fs.writeFileSync(file, "{not json");
+  assert.equal(new SessionStore(file).userId(t2), undefined, "damaged file does not stop start-up");
+  assert.equal(new SessionStore(undefined).userId("x"), undefined, "memory-only still works");
+
+  // App level: two instances on the same data dir, like a deploy
+  const usersFile = path.join(dir, "users.json");
+  const opts = { salt: "restart-salt", usersPath: usersFile, guardrailsPath: path.join(dir, "guardrails.json"), gatewayPath: null };
+  const start = (o: typeof opts) => {
+    const { app } = createApp(o);
+    const server = app.listen(0);
+    const addr = server.address();
+    return { server, base: `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}` };
+  };
+  const one = start(opts);
+  let cookie = "";
+  try {
+    const r = await fetch(`${one.base}/api/auth/setup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin-pass-123" }) });
+    assert.equal(r.status, 200);
+    cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+  } finally {
+    one.server.close();
+  }
+  const two = start(opts);
+  try {
+    const me = await (await fetch(`${two.base}/api/auth/me`, { headers: { cookie } })).json();
+    assert.equal(me.user?.username, "admin", "still signed in after the restart");
+    await fetch(`${two.base}/api/auth/logout`, { method: "POST", headers: { cookie } });
+    const after = await (await fetch(`${two.base}/api/auth/me`, { headers: { cookie } })).json();
+    assert.ok(!after.user, "logout ends it");
+  } finally {
+    two.server.close();
+  }
+});
+
+test("84. Decode refuses malformed payloads with 400; the Playground picks a real local chat model", async () => {
+  const { pickPlaygroundModel } = await import("../src/providers.js");
+  const models = ["cloak-ft:e2b-q40", "nomic-embed-text:latest", "gemma4:e2b-it-qat", "llama3.2:3b"];
+  assert.equal(pickPlaygroundModel(models, { CLOAK_PLAYGROUND_MODEL: "llama3.2:3b" }), "llama3.2:3b", "configured model wins");
+  assert.equal(pickPlaygroundModel(models, { CLOAK_PLAYGROUND_MODEL: "not-pulled", CLOAK_DECISION_MODEL: "cloak-ft:e2b-q40" }), "gemma4:e2b-it-qat", "skips embeddings and the decision model");
+  assert.equal(pickPlaygroundModel(["nomic-embed-text"], {}), null, "no chat model, no switch");
+
+  const { app } = createApp({ auth: "off", salt: "decode-salt", usersPath: null, gatewayPath: null, guardrailsPath: null });
+  const server = app.listen(0);
+  const addr = server.address();
+  const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const post = (body: unknown) => fetch(`${base}/api/decode`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    for (const body of [
+      { payloads: [{}] },
+      { payloads: [{ payload: { rows: [] } }] },
+      { payloads: [{ payload: { columns: [{}], rows: [] } }] },
+      { payloads: [{ payload: { columns: [{ name: "A" }] } }] },
+      { payloads: "nope" },
+      { payload: { foo: 1 } },
+      { payload: [] },
+      { text: 42 },
+      { token: { a: 1 } }
+    ]) {
+      const r = await post(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.ok((await r.json()).error, "says what is wrong");
+    }
+    // the real round trip still works
+    const cloak = await fetch(`${base}/api/batch/start`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rawText: "Name,Email\nAarav Sharma,aarav.sharma@gmail.com", batchSize: 250 }) });
+    const { jobId } = await cloak.json();
+    let status = "";
+    for (let i = 0; i < 50 && !/complete|error|fail/i.test(status); i++) {
+      status = (await (await fetch(`${base}/api/batch/${jobId}`)).json()).status ?? "";
+      if (!/complete|error|fail/i.test(status)) await new Promise((r) => setTimeout(r, 100));
+    }
+    const payload = await (await fetch(`${base}/api/batch/${jobId}/download?format=payload`)).json();
+    assert.ok(!JSON.stringify(payload.rows).includes("Aarav"), "payload is cloaked");
+    const ok = await post({ payloads: [{ sheetName: "S", payload }] });
+    assert.equal(ok.status, 200);
+    assert.match(JSON.stringify(await ok.json()), /Aarav Sharma/, "decode restores");
+  } finally {
+    server.close();
+  }
+});
+
+test("85. Custom rules: invalid patterns refused even with whole-word on; redaction markers are not cloaked; word patterns can't backtrack", async () => {
+  const { compileCustomRule } = await import("../src/guardrails.js");
+  const { outsideGuardMarkers } = await import("../src/prompt-models.js");
+  const { parseUserRules } = await import("../src/user-rules.js");
+  const base = { id: "x", name: "x", enabled: true, kind: "regex" as const, scopes: ["query" as const], action: "block" as const, severity: "high" as const };
+
+  // 1. an unclosed "[" used to swallow the whole-word wrapper and compile into something else
+  for (const wholeWord of [true, false]) {
+    assert.throws(() => compileCustomRule({ ...base, pattern: "([unclosed", wholeWord }), /not a valid pattern/, `wholeWord=${wholeWord}`);
+  }
+  // alternation is grouped, so whole-word applies to every branch
+  const alt = compileCustomRule({ ...base, pattern: "foo|bar", wholeWord: true });
+  assert.ok(alt.test("a foo b"));
+  assert.ok(!compileCustomRule({ ...base, pattern: "foo|bar", wholeWord: true }).test("barx and xfoo"), "no partial words on either branch");
+
+  // 2. findings only inside a marker are dropped, others kept
+  const detect = outsideGuardMarkers(async () => [{ text: "t1-codenames", label: "PERSON" }, { text: "Aarav", label: "PERSON" }]);
+  assert.deepEqual((await detect("Ask about [REDACTED:t1-codenames] and Aarav")).map((s) => s.text), ["Aarav"]);
+  assert.deepEqual((await detect("t1-codenames outside [REDACTED:t1-codenames]")).map((s) => s.text), ["t1-codenames"], "kept when it also appears outside");
+  assert.equal((await detect("no markers here")).length, 2, "untouched without markers");
+
+  // end to end: a redact rule, a detector that would take the rule name for a person, a chat
+  const { app } = createApp({
+    auth: "off", salt: "marker-salt", usersPath: null, gatewayPath: null, guardrailsPath: null,
+    textDetector: async (t: string) => (t.includes("t1-codenames") ? [{ text: "t1-codenames", label: "PERSON" }] : [])
+  } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  try {
+    const current = await (await fetch(`${url}/api/guardrails`)).json();
+    const rules = [...current.rules, { name: "T1 codenames", kind: "keyword", keywords: ["Project Bluebird"], action: "redact", scopes: ["query"], severity: "medium", enabled: true }];
+    assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules }) })).status, 200);
+    const bad = [...current.rules, { name: "bad", kind: "regex", pattern: "([unclosed", action: "block", scopes: ["query"], severity: "high" }];
+    assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules: bad }) })).status, 400, "API refuses it too");
+    const r = await fetch(`${url}/api/v2/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "One sentence about Project Bluebird.", rawText: "Id,Notes\n1,Sync", provider: { provider: "mock" } }) });
+    assert.equal(r.status, 200);
+    const trace = (await r.json()).trace;
+    assert.match(trace.cloakedQuery, /\[REDACTED:t1-codenames\]/, "the marker reaches the model intact");
+    assert.doesNotMatch(trace.cloakedQuery, /Bluebird/, "and the phrase is still gone");
+  } finally {
+    server.close();
+  }
+
+  // the encoder never rewrites a marker, even for a value it would cloak everywhere else
+  const st = new CloakState({ salt: "marker-enc" });
+  const enc = await encodeText("Call Aarav Sharma about [REDACTED:Aarav Sharma] and [REMOVED: Aarav Sharma note]", st);
+  assert.doesNotMatch(enc.cloaked.split("[REDACTED")[0], /Aarav/, "cloaked outside the marker");
+  assert.match(enc.cloaked, /\[REDACTED:Aarav Sharma\] and \[REMOVED: Aarav Sharma note\]$/, "markers untouched");
+  const batch = await encodeTexts([{ text: "Mail Aarav Sharma [REDACTED:Aarav Sharma]" }, { text: "plain" }], st);
+  assert.match(batch[0].cloaked, /\[REDACTED:Aarav Sharma\]$/);
+  assert.doesNotMatch(batch[0].cloaked.replace("[REDACTED:Aarav Sharma]", ""), /Aarav/);
+  assert.equal(batch[1].cloaked, "plain");
+
+  // 3. hidden-word patterns get the same backtracking guard as the guardrail editor
+  assert.throws(() => parseUserRules("## Hide\n- /(a+)+b/", "x.md"), /nested quantifiers/);
+  assert.throws(() => parseUserRules(`## Block\n- /${"a".repeat(301)}/`, "x.md"), /longer than 300/);
+  assert.equal(parseUserRules("## Hide\n- /EMP-\\d{5}/ (id)", "x.md").hide.length, 1, "ordinary patterns still fine");
+});
+
+test("86. CLOAK_ALLOW_MOCK=0 turns the mock model off everywhere; guardrail markers never count as wire leaks", async () => {
+  const { mockAllowed, providerConfigError } = await import("../src/providers.js");
+  assert.equal(mockAllowed({}), true, "on by default (tests, local dev)");
+  for (const v of ["0", "false", "off", "No"]) assert.equal(mockAllowed({ CLOAK_ALLOW_MOCK: v }), false, v);
+
+  const post = (url: string, body: unknown) =>
+    fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  // leak check: a vault entry made from a rule name (the old bug) must not count when the marker is on the wire
+  {
+    const { app, state } = createApp({ auth: "off", salt: "leak-marker", usersPath: null, gatewayPath: null, guardrailsPath: null } as never);
+    state.vault.put("t1-codenames", "Pooja Das", "PersonName", "replace");
+    const server = app.listen(0);
+    const addr = server.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      const current = await (await fetch(`${url}/api/guardrails`)).json();
+      const rules = [...current.rules, { name: "T1 codenames", kind: "keyword", keywords: ["Project Bluebird"], action: "redact", scopes: ["query"], severity: "medium", enabled: true }];
+      assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules }) })).status, 200);
+      const r = await post(`${url}/api/v2/chat`, { query: "One sentence about Project Bluebird.", rawText: "Id,Notes\n1,Sync", provider: { provider: "mock" } });
+      assert.equal(r.status, 200);
+      assert.match((await r.json()).trace.cloakedQuery, /\[REDACTED:t1-codenames\]/);
+      const m = await (await fetch(`${url}/api/metrics`)).json();
+      assert.equal(m.summary.realValuesOnWire, 0, "the marker is not a leak");
+    } finally {
+      server.close();
+    }
+  }
+
+  const before = process.env.CLOAK_ALLOW_MOCK;
+  process.env.CLOAK_ALLOW_MOCK = "0";
+  try {
+    assert.match(String(providerConfigError({ provider: "mock" })), /turned off/);
+    assert.equal(providerConfigError({ provider: "lmstudio" }), null);
+    const { app } = createApp({ auth: "off", salt: "no-mock", usersPath: null, gatewayPath: null, guardrailsPath: null } as never);
+    const server = app.listen(0);
+    const addr = server.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      assert.equal((await (await fetch(`${url}/api/health`)).json()).mockAllowed, false, "UI is told to hide it");
+      for (const v of ["v1", "v2", "v3"]) {
+        const asked = await post(`${url}/api/${v}/chat`, { query: "hi", rawText: "Id,Name\n1,Aarav Sharma", provider: { provider: "mock" } });
+        assert.equal(asked.status, 400, `${v} refuses the mock model`);
+        const omitted = await post(`${url}/api/${v}/chat`, { query: "hi", rawText: "Id,Name\n1,Aarav Sharma" });
+        assert.equal(omitted.status, 400, `${v} no longer falls back to it`);
+        assert.match((await omitted.json()).error, /provider is required/);
+      }
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (before === undefined) delete process.env.CLOAK_ALLOW_MOCK;
+    else process.env.CLOAK_ALLOW_MOCK = before;
+  }
+});
+
+test("87. Form status words are never sent to the decision model as possible names", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  const c = candidateSpans("Name: Rohan Malhotra\nAccount status:\nActive since 2019\nKYC: Verified\nStatus: Pending\nPaid: Yes");
+  for (const w of ["Active", "Verified", "Pending", "Paid", "Yes"]) assert.ok(!c.includes(w), `${w} not a candidate: ${JSON.stringify(c)}`);
+  assert.ok(c.some((x) => x.includes("Rohan Malhotra")), "the real name still is");
+});
+
+test("88. Prose files stay whole; a sentence with an email is free text; model candidates stop at IDs and sentence ends", async () => {
+  const { ingestAnyInput } = await import("../src/formats.js");
+  const { candidateSpans } = await import("../src/decision.js");
+  const { isNameStopword, detectPersonNames } = await import("../src/names.js");
+
+  // 1. .md / .txt / .log: one row per line, nothing cut at commas, no JSON/XML sniffing
+  const md = "[Board notes](https://x.test)\n**Attendees:** Meera Iyer, Rohan Malhotra, Arjun Menon\n| A | B |\n<div>end, really</div>";
+  for (const name of ["notes.md", "notes.markdown", "notes.txt", "server.log"]) {
+    const [t] = await ingestAnyInput(md, name);
+    assert.deepEqual(t.headers, ["LineNo", "Notes"], name);
+    assert.equal(t.rows.length, 4, name);
+    assert.equal(t.rows[1].Notes, "**Attendees:** Meera Iyer, Rohan Malhotra, Arjun Menon", `${name}: whole line kept`);
+  }
+
+  // 2. a one-line note holding an email is free text: the names and email inside are swapped, the text stays
+  const st = new CloakState({ salt: "prose-email" });
+  const [note] = await ingestAnyInput("Call with Sneha Kulkarni on 2 Dec. Follow up with Imran Qureshi at imran.q@outlook.com about the refund.", "call.txt");
+  const out = await new CloakEngine(st).cloakTable(note);
+  const cell = String(out.cloakedRows[0].Notes);
+  assert.equal(out.columns.find((c) => c.name === "Notes")?.concept, "FreeText");
+  assert.match(cell, /^Call with .+ on 2 Dec\. Follow up with .+ about the refund\.$/, cell);
+  assert.doesNotMatch(cell, /Sneha|Kulkarni|imran\.q@outlook\.com/, cell);
+  // a column that is all emails is still an email column
+  const [emails] = await ingestAnyInput("Id,Contact\n1,sneha.k@yahoo.in\n2,imran.q@outlook.com\n", "c.csv");
+  assert.equal((await new CloakEngine(new CloakState({ salt: "e" })).cloakTable(emails)).columns.find((x) => x.name === "Contact")?.concept, "Email");
+
+  // 3. candidates: no half IDs, no runs across a full stop, no document acronyms
+  const c = candidateSpans("Aadhaar 4821 7765 3392 shared for verification. Sneha Kulkarni, PAN AHTPK9931M, KYC verified; reply to Dr. Meera Iyer.");
+  assert.ok(!c.some((x) => /AHTPK$|^PAN|KYC|Aadhaar|verification/.test(x)), JSON.stringify(c));
+  assert.ok(c.includes("Sneha Kulkarni"), JSON.stringify(c));
+  assert.ok(c.some((x) => x.includes("Meera Iyer")), JSON.stringify(c));
+  // acronyms only in capitals: Pan and Tan are surnames
+  assert.equal(isNameStopword("PAN"), true);
+  assert.equal(isNameStopword("Pan"), false);
+  assert.equal(isNameStopword("Tan"), false);
+  assert.ok(detectPersonNames("Meeting with Pan Wei and Tan Mei Ling tomorrow").length >= 1);
+});
+
+test("89. Playground text files: lines go through the local models too, spreadsheet columns don't", async () => {
+  const seen: string[] = [];
+  const { app } = createApp({
+    auth: "off", salt: "prose-model", usersPath: null, gatewayPath: null, guardrailsPath: null,
+    textDetector: async (t: string) => {
+      seen.push(t);
+      return t.includes("7 FC Road") ? [{ text: "7 FC Road", label: "ADDRESS" }] : [];
+    }
+  } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const cloak = (rawText: string, filename: string) =>
+    fetch(`${url}/api/cloak`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rawText, filename }) })
+      .then((r) => r.json())
+      .then((j) => JSON.stringify(j.results.map((x: { cloakedRows: unknown }) => x.cloakedRows)));
+  try {
+    const note = "Please update her address to 7 FC Road, Pune 411004 before Friday.";
+    const out = await cloak(note, "call.txt");
+    assert.doesNotMatch(out, /7 FC Road/, "the model's find is swapped");
+    assert.match(out, /before Friday/, "the rest of the sentence stays");
+    assert.ok(seen.some((t) => t.includes("7 FC Road")), "the line was read by the model");
+    seen.length = 0;
+    await cloak("Id,Note\n1,Visit 7 FC Road soon\n", "sheet.csv");
+    assert.ok(!seen.some((t) => t.includes("Visit 7 FC Road")), "spreadsheet cells keep their column rules");
+  } finally {
+    server.close();
+  }
+});
+
+test("90. Golden custom IDs: hidden words and guardrails cover uploaded data on every path (chat, download, Show me, MCP)", async () => {
+  const { createCloakMcpServer } = await import("../src/mcp.js");
+  const { hiddenWordsTableSeeder, parseUserRules } = await import("../src/user-rules.js");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const CSV = [
+    "EmpCode,BadgeNo,Employee,Project,ClientCode,AssetTag,Host,Ticket,Notes",
+    "NMB-E-004512,7731042,Kavita Rao,PRJ-ATLAS-07,CL-88213,AST/LAP/2291,db-prod-07.nimbus.internal,OPS-14231,Kavita (NMB-E-004512) owns PRJ-ATLAS-07 for Halcyon; laptop AST/LAP/2291 reimaged.",
+    "NMB-E-007731,7731077,Farhan Ali,PRJ-ORION-12,CL-90417,AST/SRV/0417,vpn-gw-02.nimbus.internal,OPS-14240,Escalate to nmb-e-004512 if vpn-gw-02.nimbus.internal fails. Client CL-90417 is on Project Bluefin.",
+    'NMB-E-010288,7731099,Deepa Nair,PRJ-ATLAS-07,CL-88213,AST/LAP/3310,db-prod-07.nimbus.internal,OPS-14302,"Moved PRJ-ATLAS-07/CL-88213 to db-prod-07.nimbus.internal. Keep: NMB-E-04512, PRJ-ATLAS, CL-882, Bluefin tuna."'
+  ].join("\n");
+  const MUST = ["NMB-E-004512", "NMB-E-007731", "NMB-E-010288", "nmb-e-004512", "7731042", "7731077", "7731099", "PRJ-ATLAS-07", "PRJ-ORION-12",
+    "db-prod-07.nimbus.internal", "vpn-gw-02.nimbus.internal", "Project Bluefin", "Halcyon", "CL-88213", "CL-90417", "AST/LAP/2291", "AST/SRV/0417", "AST/LAP/3310", "Kavita Rao", "Farhan Ali", "Deepa Nair"];
+  const KEEP = ["OPS-14231", "NMB-E-04512", "CL-882,", "Bluefin tuna"];
+  const leaked = (s: string) => MUST.filter((v) => s.includes(v));
+  const hide = ["/NMB-E-\\d{6}/ (id)", "/77\\d{5}/ (id)", "/PRJ-[A-Z]+-\\d{2}/ (id)", "/[a-z0-9-]+\\.nimbus\\.internal/ (id)", "Project Bluefin", "Halcyon (company)"];
+  const custom = [
+    { name: "Nimbus client codes", kind: "regex", pattern: "CL-\\d{5}", action: "redact", scopes: ["query", "data"], severity: "medium", enabled: true },
+    { name: "Nimbus asset tags", kind: "regex", pattern: "AST/[A-Z]{3}/\\d{4}", action: "redact", scopes: ["query", "data"], severity: "medium", enabled: true },
+    { name: "Board-only material", kind: "keyword", keywords: ["board-only"], action: "block", scopes: ["query", "data"], severity: "high", enabled: true, message: "Board-only material can't be sent to AI models." }
+  ];
+
+  const { app } = createApp({ auth: "off", salt: "golden", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const send = (method: string, p: string, body: unknown) => fetch(`${url}${p}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await send("PUT", "/api/rules", { hide, keep: [], block: [], guidance: "" })).status, 200);
+    const current = await (await fetch(`${url}/api/guardrails`)).json();
+    assert.equal((await send("PUT", "/api/guardrails", { rules: [...current.rules, ...custom] })).status, 200);
+
+    // chat: what goes to the model, every variant
+    for (const v of ["v1", "v2", "v3"]) {
+      const r = await send("POST", `/api/${v}/chat`, { query: "For each employee list project, client and host.", rawText: CSV, provider: { provider: "mock" } });
+      assert.equal(r.status, 200, v);
+      const wire = JSON.stringify((await r.json()).trace.outboundPayload);
+      assert.deepEqual(leaked(wire), [], `${v} wire`);
+    }
+    // cloaked download (every row and column)
+    const full = await (await send("POST", "/api/cloak", { rawText: CSV, filename: "nimbus.csv" })).json();
+    const rows = JSON.stringify(full.results.map((x: { cloakedRows: unknown }) => x.cloakedRows));
+    assert.deepEqual(leaked(rows), [], "download");
+    for (const k of KEEP) assert.ok(rows.includes(k), `look-alike kept: ${k}`);
+    assert.match(rows, /\[REDACTED:nimbus-client-codes\]/);
+    // block: in the question, and in a file
+    assert.equal((await send("POST", "/api/v2/chat", { query: "Draft the board-only summary.", rawText: CSV, provider: { provider: "mock" } })).status, 422);
+    assert.equal((await send("POST", "/api/cloak", { rawText: "Id,Note\n1,board-only figures\n", filename: "b.csv" })).status, 422);
+    // Show me: guardrails and hidden words together
+    const tried = await (await send("POST", "/api/rules/try", { text: "Ask NMB-E-004512 about CL-88213 and AST/LAP/2291." })).json();
+    assert.deepEqual(leaked(tried.aiSees), [], tried.aiSees);
+    assert.equal(tried.redacted, 2);
+    const triedBlock = await (await send("POST", "/api/rules/try", { text: "the board-only deck" })).json();
+    assert.equal(triedBlock.blocked, true);
+    assert.equal(triedBlock.rule, "Board-only material");
+  } finally {
+    server.close();
+  }
+
+  // MCP cloak_file on the same sheet
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "golden-"));
+  fs.writeFileSync(path.join(dir, "nimbus.csv"), CSV);
+  const rules = parseUserRules(`## Hide\n${hide.map((h) => `- ${h}`).join("\n")}\n`, "x.md");
+  const { DEFAULT_RULES } = await import("../src/guardrails.js");
+  const st = new CloakState({ salt: "golden-mcp" });
+  const mcp = createCloakMcpServer({ state: st, roots: [dir], rules: [...DEFAULT_RULES, ...(custom as never[])], tableSeeder: hiddenWordsTableSeeder(() => rules) });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "golden", version: "1" });
+  await Promise.all([mcp.connect(a), client.connect(b)]);
+  try {
+    const res = await client.callTool({ name: "cloak_file", arguments: { path: "nimbus.csv" } });
+    const text = (res.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    assert.deepEqual(leaked(text), [], "MCP");
+  } finally {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("91. Documents in images: the type is worked out from the OCR text, and each type is cloaked, sent as text only, or blocked as the admin chose", async () => {
+  const { classifyByRules, validateDocPolicy, decideDocument, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const { GuardrailStore } = await import("../src/guardrails.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const http = await import("node:http");
+
+  const TEXTS: Record<string, string> = {
+    AADHAAR: "Government of India\nRohan Malhotra\nDOB: 12/04/1990\n4821 7730 1192\nVID : 9182 7730 1192 4821\nMera Aadhaar, Meri Pehchaan",
+    PAN: "INCOME TAX DEPARTMENT\nPermanent Account Number Card\nBQKPM4821L\nRohan Malhotra",
+    PASSPORT: "REPUBLIC OF INDIA\nPASSPORT\nP<INDMALHOTRA<<ROHAN<<<<<<<<<<<<<<<<<<<<",
+    STATEMENT: "Statement of Account\nName: Rohan Malhotra\nA/c No: 50100234567891\nOpening Balance 12,400.00\nDate Narration Withdrawal Deposit",
+    KYC: "CUSTOMER KYC FORM - Branch 114\nName: Rohan Malhotra\nPAN: BQKPM4821L\nEmail: rohan.malhotra@gmail.com",
+    NOTE: "Lunch with Rohan Malhotra moved to Friday"
+  };
+  // rules: issuing authorities and layouts, not one field (a KYC form that asks for a PAN is a form)
+  assert.equal(classifyByRules(TEXTS.AADHAAR).type, "aadhaar");
+  assert.equal(classifyByRules(TEXTS.PAN).type, "pan");
+  assert.equal(classifyByRules(TEXTS.PASSPORT).type, "passport");
+  assert.equal(classifyByRules(TEXTS.STATEMENT).type, "bank_statement");
+  assert.equal(classifyByRules(TEXTS.KYC).type, "form");
+  assert.equal(classifyByRules("").type, "photo");
+  assert.ok(classifyByRules(TEXTS.NOTE).confidence < DEFAULT_DOC_POLICY.minConfidence, "plain text is not sure");
+  // defaults: identity cards blocked, statements cloaked; the policy checks its input
+  assert.equal(decideDocument(classifyByRules(TEXTS.AADHAAR), DEFAULT_DOC_POLICY).action, "block");
+  assert.equal(decideDocument(classifyByRules(TEXTS.STATEMENT), DEFAULT_DOC_POLICY).action, "cloak");
+  assert.ok(validateDocPolicy({ actions: { aadhaar: "allow" } }).errors.length > 0);
+  assert.ok(validateDocPolicy({ actions: { tarot: "block" } }).errors.length > 0);
+  assert.ok(validateDocPolicy({ minConfidence: 0.1 }).errors.length > 0);
+  // the policy is saved with the guardrails
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-"));
+  const file = path.join(dir, "guardrails.json");
+  new GuardrailStore(file).saveDocumentPolicy({ actions: { payslip: "text" }, unsure: "block" });
+  const again = new GuardrailStore(file).getDocumentPolicy();
+  assert.equal(again.actions.payslip, "text");
+  assert.equal(again.unsure, "block");
+  assert.equal(again.actions.aadhaar, "block");
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // end to end through the gateway, with a fake OCR (the image bytes name the document)
+  const ocr = {
+    read: async (img: Buffer) => ({
+      width: 400,
+      height: 200,
+      lines: (TEXTS[img.toString()] ?? "").split("\n").filter(Boolean).map((text, i) => ({ text, box: [10, 10 + i * 25, 390, 30 + i * 25] as [number, number, number, number] }))
+    }),
+    render: async () => Buffer.from("PAINTED")
+  };
+  let modelCalls = 0;
+  const documentModel = async () => (modelCalls++, { type: "medical", confidence: 0.9 });
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      received.push(body);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+  const { app } = createApp({ auth: "off", salt: "docs", gatewayPath: null, guardrailsPath: null, usersPath: null, rulesPath: null, ocr, documentModel });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const json = (method: string, url: string, body?: unknown, key?: string) =>
+    fetch(`${base}${url}`, { method, headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const withImage = (name: string) => ({
+    messages: [{ role: "user", content: [{ type: "text", text: "What does this show?" }, { type: "image_url", image_url: { url: `data:image/png;base64,${Buffer.from(name).toString("base64")}` } }] }]
+  });
+  try {
+    const con = await (await json("POST", "/api/gateway/connections", { kind: "custom", name: "Up", baseUrl: `http://127.0.0.1:${upPort}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+    const key: string = (await (await json("POST", "/api/gateway/keys", { name: "img", connectionId: con.connection.id, allowImages: true })).json()).secret;
+
+    // Aadhaar: refused, nothing sent
+    const before = received.length;
+    const blocked = await json("POST", "/v1/chat/completions", withImage("AADHAAR"), key);
+    const bj = await blocked.json();
+    assert.equal(blocked.status, 422, JSON.stringify(bj));
+    assert.equal(bj.error.code, "document_blocked");
+    assert.match(bj.error.message, /Aadhaar card images can't be sent/);
+    assert.equal(received.length, before);
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("PASSPORT"), key)).status, 422);
+
+    // statement: cloaked picture goes, real values never do
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
+    let sent = received.at(-1)!;
+    assert.ok(sent.includes(Buffer.from("PAINTED").toString("base64")), "the repainted image");
+    assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
+    assert.equal(modelCalls, 0, "clear documents never ask the model");
+
+    // admin switches statements to text only: the picture is replaced by its cloaked text
+    const put = await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "text" } } });
+    assert.equal(put.status, 200);
+    assert.equal((await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "maybe" } } })).status, 400);
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
+    sent = received.at(-1)!;
+    assert.ok(!sent.includes("image_url") && !sent.includes("PAINTED"), "no picture");
+    assert.match(sent, /Only its text was shared/);
+    assert.match(sent, /Statement of Account/);
+    assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
+
+    // a KYC form is cloaked and sent
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("KYC"), key)).status, 200);
+    // unclear text: the local model is asked; it says medical, but the note shows no sign of that, so
+    // the type stays unsure and the "unsure" action applies (cloak by default, block when the admin says)
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("NOTE"), key)).status, 200);
+    assert.equal(modelCalls, 1);
+    assert.equal((await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "text" }, unsure: "block" } })).status, 200);
+    const unclear = await json("POST", "/v1/chat/completions", withImage("NOTE"), key);
+    assert.equal(unclear.status, 422);
+    assert.match((await unclear.json()).error.message, /couldn't be confirmed/);
+
+    // the try box: text or an image, nothing sent
+    const tried = await (await json("POST", "/api/guardrails/documents/test", { text: TEXTS.PAN })).json();
+    assert.equal(tried.document.type, "pan");
+    assert.equal(tried.action, "block");
+    const triedImg = await (await json("POST", "/api/guardrails/documents/test", { image: Buffer.from("STATEMENT").toString("base64") })).json();
+    assert.equal(triedImg.document.type, "bank_statement");
+    assert.equal(triedImg.action, "text");
+    assert.equal(triedImg.readFromImage, true);
+    const g = await (await json("GET", "/api/guardrails")).json();
+    assert.equal(g.documents.policy.actions.bank_statement, "text");
+    assert.equal(g.documents.ocr, true);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
+
+test("92. Scanned lines with two fields: the name before the next field's label is still a candidate", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  assert.ok(candidateSpans("Employee: Kabir Sethi    Emp ID: NMB-E-004512").includes("Kabir Sethi"));
+  assert.ok(candidateSpans("Customer Name: Kabir Sethi  Branch Code: 114").includes("Kabir Sethi"));
+  assert.deepEqual(candidateSpans("Patient: Kabir Sethi   Age 35"), ["Kabir Sethi"]);
+  // labels alone stay out
+  assert.deepEqual(candidateSpans("Date Of Birth: 14/08/1991"), []);
+  assert.deepEqual(candidateSpans("Account Type: Savings"), []);
+  // a local model naming a type the text shows no sign of counts half: a plain note isn't "100% a form"
+  const { classifyDocument } = await import("../src/documents.js");
+  const note = await classifyDocument("Team lunch moved to Friday 1pm.\nKabir will book the table.", { model: async () => ({ type: "form", confidence: 1 }) });
+  assert.ok(note.confidence < 0.6, `unsure: ${JSON.stringify(note)}`);
+  const other = await classifyDocument("Team lunch moved to Friday 1pm.", { model: async () => ({ type: "other", confidence: 0.9 }) });
+  assert.equal(other.confidence, 0.9);
+});
+
+
+test("93. Documents worldwide: identity, tax, bank, payroll, health and invoice documents from many countries and languages; prose that only mentions one is not sure", async () => {
+  const { classifyByRules, DOC_TYPES, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const CASES: [string, string, string][] = [
+ // [expected, name, text]   all values invented
+ ["passport", "UK passport MRZ", "UNITED KINGDOM OF GREAT BRITAIN\nPASSPORT\nType P  Code GBR\nP<GBRHARRIS<<OLIVIA<JANE<<<<<<<<<<<<<<<<<<<<\n5480126723GBR8905124F3108229<<<<<<<<<<<<<<04"],
+ ["passport", "German Reisepass", "BUNDESREPUBLIK DEUTSCHLAND\nREISEPASS / PASSPORT\nName: MÜLLER\nStaatsangehörigkeit: DEUTSCH\nGeburtsort: BERLIN"],
+ ["passport", "Chinese passport", "中华人民共和国\n护照 PASSPORT\n姓名 WANG LI\nP<CHNWANG<<LI<<<<<<<<<<<<<<<<<<<<<<<<<<<<<"],
+ ["passport", "Indian passport", "REPUBLIC OF INDIA\nPASSPORT\nPlace of Birth MUMBAI\nP<INDMALHOTRA<<ROHAN<<<<<<<<<<<<<<<<<<<<<<"],
+ ["national_id", "Spanish DNI", "ESPAÑA\nDOCUMENTO NACIONAL DE IDENTIDAD\nDNI 48291736K\nNOMBRE LUCÍA\nVÁLIDO HASTA 12 03 2031"],
+ ["national_id", "French CNI", "RÉPUBLIQUE FRANÇAISE\nCARTE NATIONALE D'IDENTITÉ\nNom: DUBOIS\nSexe: F\nIDFRADUBOIS<<<<<<<<<<<<<<<<<<<<"],
+ ["national_id", "French CNI as the OCR read it", "RÉPUBLIQUE FRANCAISE\nCARTE NATIONALED'IDENTITÉ\nNom: DUBOIS\nSexe:F Nationalité: Francaise\nDate d'expiration: 11.03.2031"],
+ ["national_id", "French CNI without accents", "REPUBLIQUE FRANCAISE\nCARTE NATIONALE D IDENTITE\nNom: DUBOIS\nDate d'expiration: 11.03.2031"],
+ ["driving_licence", "Words run together", "PERMISDECONDUIRE\n1. DUBOIS\n2. CLAIRE"],
+ ["national_id", "German Personalausweis", "BUNDESREPUBLIK DEUTSCHLAND\nPERSONALAUSWEIS\nIDENTITY CARD\nName: SCHMIDT\nGültig bis 01.04.2032"],
+ ["national_id", "EU ID TD1 MRZ", "IDNLDSPECI20214999999990<<<<<<\n6503101F3108020NLD<<<<<<<<<<<6\nDE<BRUIJN<<WILLEKE<LISELOTTE<<"],
+ ["national_id", "Singapore NRIC", "REPUBLIC OF SINGAPORE\nIDENTITY CARD NO. S8217465D\nName TAN WEI MING\nRace CHINESE\nDate of birth 12-05-1982"],
+ ["national_id", "Malaysia MyKad", "KAD PENGENALAN MALAYSIA\nMyKad\n820512-14-5521\nNURUL AISYAH BINTI AHMAD"],
+ ["national_id", "Emirates ID", "UNITED ARAB EMIRATES\nResident Identity Card\nEmirates ID 784-1985-4721936-2\nName: Omar Khalid"],
+ ["national_id", "Pakistan CNIC", "ISLAMIC REPUBLIC OF PAKISTAN\nNational Identity Card\nCNIC 35202-4417992-1\nName Ayesha Siddiqui"],
+ ["national_id", "China resident ID", "居民身份证\n姓名 王丽\n公民身份号码 110105198907124526"],
+ ["national_id", "Indonesia KTP", "PROVINSI DKI JAKARTA\nKARTU TANDA PENDUDUK\nNIK 3171234567890001\nNama: SITI RAHAYU"],
+ ["aadhaar", "Aadhaar", "Government of India\nKabir Sethi\nDOB: 14/08/1991\n6302 4417 9925\nVID : 9137 2264 8810 4475"],
+ ["pan", "PAN", "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nPermanent Account Number Card\nKTRPS7719Q"],
+ ["driving_licence", "US driver license", "CALIFORNIA\nDRIVER LICENSE\nDL I8823561\nCLASS C\nEXP 08/14/2029\nRESTRICTIONS: NONE"],
+ ["driving_licence", "UK DVLA", "DRIVING LICENCE\nUK\n1. HARRIS\n2. OLIVIA JANE\n4a. 12.03.2019\n4b. 11.03.2029\n4c. DVLA"],
+ ["driving_licence", "French permis", "RÉPUBLIQUE FRANÇAISE\nPERMIS DE CONDUIRE\n1. DUBOIS\n2. CLAIRE"],
+ ["driving_licence", "Brazil CNH", "REPÚBLICA FEDERATIVA DO BRASIL\nCARTEIRA NACIONAL DE HABILITAÇÃO\nNOME JOÃO SILVA"],
+ ["residence_permit", "US green card", "UNITED STATES OF AMERICA\nPERMANENT RESIDENT\nUSCIS# 012-345-678\nResident Since 03/11/2015"],
+ ["residence_permit", "UK BRP", "RESIDENCE PERMIT\nBiometric Residence Permit\nRemarks: WORK"],
+ ["residence_permit", "Schengen visa MRZ", "VISA\nType of visa C  Number of entries MULT\nVCFRAKOWALSKI<<ANNA<<<<<<<<<<<<<<<<<<<<<<<<"],
+ ["social_security", "US SSN card", "SOCIAL SECURITY\n123-45-6789\nTHIS NUMBER HAS BEEN ESTABLISHED FOR\nJOHN A SAMPLE"],
+ ["social_security", "UK NI letter", "Your National Insurance number\nQQ 12 34 56 C\nKeep this number safe"],
+ ["social_security", "Italian codice fiscale", "TESSERA SANITARIA\nCodice Fiscale RSSMRA85T10A562S\nROSSI MARIO"],
+ ["health_insurance", "US health insurance card", "Blue Health Plan\nMember ID XHP123456789\nGroup No 004512\nRxBIN 610014  RxPCN 9999\nPCP Copay $25"],
+ ["health_insurance", "EHIC", "EUROPEAN HEALTH INSURANCE CARD\n3. Name SCHMIDT\n6. Personal identification number 1234567890"],
+ ["cheque", "US check", "PAY TO THE ORDER OF Jane Smith  $ 250.00\nTwo hundred fifty and 00/100 DOLLARS\nMEMO: rent\n⑆021000021⑆ 123456789⑈ 0101"],
+ ["cheque", "Indian cheque", "PAY Rohan Malhotra OR BEARER\nRUPEES Five thousand only\nA/C PAYEE\nValid for 3 months"],
+ ["medical", "French ordonnance", "Dr Martin\nORDONNANCE\nPatient: Claire Dubois\nAmoxicilline 500 mg 3 fois par jour"],
+ ["medical", "Discharge summary", "DISCHARGE SUMMARY\nAdmission date 02/11/2026\nDiagnosis: Community acquired pneumonia\nPatient: John Sample"],
+ ["tax_form", "US W-2", "Form W-2 Wage and Tax Statement 2025\nEmployer identification number (EIN) 12-3456789\n1 Wages, tips 85,000.00  2 Federal income tax withheld 9,800.00"],
+ ["tax_form", "UK P60", "P60 End of Year Certificate\nTax year to 5 April 2026\nHMRC\nNational Insurance number QQ123456C"],
+ ["tax_form", "Indian Form 16", "FORM NO. 16\nCertificate under section 203 of the Income-tax Act\nAssessment Year 2026-27\nTAN of the deductor"],
+ ["bank_statement", "German Kontoauszug", "Kontoauszug Nr. 11/2026\nIBAN DE89 3704 0044 0532 0130 00\nBuchungstag Wert Verwendungszweck Soll Haben\nAlter Kontostand 2.140,00"],
+ ["bank_statement", "US statement", "Account Summary\nBeginning Balance $4,210.11\nDeposits and other credits\nWithdrawals and other debits\nEnding Balance $3,980.42\nRouting number 021000021"],
+ ["bank_statement", "Indian statement", "Statement of Account\nIFSC: HDFC0004412\nOpening Balance 18,250.00\nDate Narration Withdrawal Deposit"],
+ ["payslip", "US pay stub", "EARNINGS STATEMENT\nPay period 11/01/2026 - 11/15/2026\nGross Pay 3,200.00\nFederal Withholding 410.00  FICA 198.40  Medicare Tax 46.40\nNet Pay 2,545.20  YTD 61,240.00"],
+ ["payslip", "French bulletin de paie", "BULLETIN DE PAIE\nSalaire brut 3 100,00\nCotisations salariales 680,00\nNet à payer 2 420,00"],
+ ["payslip", "German Lohnabrechnung", "Gehaltsabrechnung November 2026\nBrutto 4.500,00\nLohnsteuer 610,00  Sozialversicherung 920,00\nNetto 2.970,00"],
+ ["invoice", "UK VAT invoice", "INVOICE No. 2026-118\nBill to: Northwind Ltd\nVAT Reg No GB123456789\nSubtotal 1,000.00  VAT 200.00  Total due 1,200.00"],
+ ["invoice", "German Rechnung", "RECHNUNG Nr. 4471\nRechnungsempfänger: Muster GmbH\nUSt-IdNr. DE123456789\nGesamtbetrag 1.190,00 EUR"],
+ ["form", "KYC form", "CUSTOMER KYC FORM - Branch 114\nName: Rohan Malhotra\nPAN: BQKPM4821L\nEmail: rohan.malhotra@gmail.com"],
+ ["form", "German Antrag", "Antrag auf Kindergeld\nName: Schmidt\nVorname: Anna\nUnterschrift ________"],
+ ["other", "Chat screenshot", "Ok see you at 6\nCan you bring the charger?\nSure 👍"],
+ ["other", "Meeting note", "Team lunch moved to Friday 1pm.\nKabir will book the table at Olive."],
+ ["other", "Code screenshot", "function add(a, b) {\n  return a + b;\n}\nconsole.log(add(2, 3));"]
+];
+  const wrong: string[] = [];
+  for (const [exp, name, text] of CASES) {
+    const c = classifyByRules(text);
+    const sure = c.confidence >= DEFAULT_DOC_POLICY.minConfidence;
+    const ok = exp === "other" ? c.type === "other" || !sure : c.type === exp && sure;
+    if (!ok) wrong.push(`${name}: ${c.type} ${c.confidence} [${c.signals.join(", ")}]`);
+  }
+  assert.deepEqual(wrong, []);
+  // everyday text that names a document is never sure enough to take that document's action
+  const prose = [
+ "Reminder: renew your passport before the Tokyo trip next month.",
+ "Visa applications for the conference close on Friday. Ask HR if you need a letter.",
+ "Q3 revenue 4.2M, up 12%. Churn down to 3.1%. Next steps: hire two AEs.",
+ "Social Security reform was debated in the Senate today, with senators split on the payroll cap.",
+ "Can you send me the invoice for last month when you get a chance?",
+ "Meeting notes\n- Patient portal launch moved to Jan\n- Dr. Rao to review the UX",
+ "Error: connection refused at db-prod-07:5432\nRetrying in 5s",
+ "Sprint 42 board\nTODO: fix login form validation\nDONE: dark mode",
+];
+  const prose2 = ["Please bring your driving licence and the residence permit to the appointment on Monday.", "The Election Commission announced the dates for the state polls this morning.", "I filed my tax return yesterday and the refund should arrive in two weeks."];
+  for (const t of [...prose, ...prose2]) assert.ok(classifyByRules(t).confidence < DEFAULT_DOC_POLICY.minConfidence, t);
+  // every type has a label, a hint and a default; identity documents are blocked by default
+  for (const t of DOC_TYPES) assert.ok(t.label && t.hint && DEFAULT_DOC_POLICY.actions[t.id], t.id);
+  for (const id of ["passport", "national_id", "driving_licence", "residence_permit", "social_security", "health_insurance"]) assert.equal(DEFAULT_DOC_POLICY.actions[id], "block", id);
+  assert.equal(DEFAULT_DOC_POLICY.actions.tax_form, "text");
+});
+
+test("94. Names with a middle initial are found whole by the rules and offered whole to the model", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  const { detectPersonNames } = await import("../src/names.js");
+  for (const [text, name] of [["Name: John A Sample", "John A Sample"], ["Please call Priya K. Nair today", "Priya K. Nair"], ["Patient: Rahul S Mehta", "Rahul S Mehta"]]) {
+    assert.deepEqual(detectPersonNames(text).map((h) => h.match), [name], text);
+    assert.ok(candidateSpans(text).includes(name), text);
+    const st = new CloakState({ salt: "initials" });
+    const out = (await encodeText(text, st)).cloaked;
+    for (const w of name.split(" ").filter((w) => w.length > 2)) assert.ok(!out.includes(w), `${w} left in ${out}`);
+  }
+  // a capital letter between ordinary words is not an initial of a name
+  assert.deepEqual(detectPersonNames("Plan A Draft is ready"), []);
+  assert.ok(!candidateSpans("Plan A Draft is ready").some((c) => / A /.test(c)));
 });

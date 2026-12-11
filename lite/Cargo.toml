@@ -1,0 +1,36 @@
+[package]
+name = "cloak-lite"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "Cloak Lite: a single local binary that swaps personal data for stand-ins before it reaches an AI service, and puts it back in the reply."
+
+[lib]
+name = "cloak_lite"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cloak-lite"
+path = "src/main.rs"
+
+[dependencies]
+aho-corasick = "1"
+regex = "1"
+serde_json = "1"
+hmac = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

@@ -69,7 +69,7 @@ function renderVisualProof(data) {
 
   if (kpiPayloadHmac) {
     kpiPayloadHmac.textContent = s.integrityOk ? "VERIFIED" : "FAILED";
-    kpiPayloadHmac.style.color = s.integrityOk ? "#7ee787" : "#ffa198";
+    kpiPayloadHmac.style.color = s.integrityOk ? "var(--good-ink)" : "var(--bad-ink)";
   }
   if (kpiPayloadSub) {
     kpiPayloadSub.textContent = `HMAC: ${(s.integrity || "").slice(0, 16)}... (epoch ${(s.vaultEpoch || "").slice(0, 8)})`;
@@ -77,14 +77,14 @@ function renderVisualProof(data) {
   if (kpiSourceMatch) {
     const matched = s.sourceIntegrityMatch === true;
     kpiSourceMatch.textContent = matched ? "100% CRYPTO MATCH" : s.sourceIntegrityMatch === false ? "MISMATCH" : "N/A";
-    kpiSourceMatch.style.color = matched ? "#7ee787" : "#f2cc60";
+    kpiSourceMatch.style.color = matched ? "var(--good-ink)" : "var(--warn-ink)";
   }
   if (kpiSourceSub) {
     kpiSourceSub.textContent = `Before=${(s.sourceDigestBefore || "").slice(0, 10)}.. After=${(s.sourceDigestAfter || "").slice(0, 10)}..`;
   }
   if (kpiFidelity) {
     kpiFidelity.textContent = `${s.exactMatchCells} exact | ${s.oneWayCells} 1-way | ${s.mismatchedCells} diff`;
-    kpiFidelity.style.color = s.mismatchedCells === 0 ? "#7ee787" : "#f2cc60";
+    kpiFidelity.style.color = s.mismatchedCells === 0 ? "var(--good-ink)" : "var(--warn-ink)";
   }
   if (kpiSpeedSub) {
     kpiSpeedSub.textContent = `${s.rowCount} rows | encode ${s.encodeMs}ms | decode ${s.decodeMs}ms`;
@@ -154,7 +154,7 @@ function renderVisualProof(data) {
     diffBody.innerHTML =
       rowsHtml.length > 0
         ? rowsHtml.join("")
-        : `<tr><td colspan="6" style="color:#8b949e;">No changed cells in preview rows (uncheck "Show cloaked/changed cells only" to inspect all cells).</td></tr>`;
+        : `<tr><td colspan="6" style="color:var(--muted);">No changed cells in preview rows (uncheck "Show cloaked/changed cells only" to inspect all cells).</td></tr>`;
   }
 }
 
@@ -200,16 +200,29 @@ function setActiveTab(v) {
     b.classList.toggle("active", b.dataset.variant === v);
   });
   document.getElementById("activeVariantLabel").textContent = v.toUpperCase();
-  if (window.location.pathname !== `/${v}`) {
-    window.history.replaceState({}, "", `/${v}`);
+  // keep the dashboard at / until a variant is picked; /v1, /v2 and /v3 links still work
+  if (/^\/v[123]\/?$/.test(window.location.pathname) && window.location.pathname !== `/${v}`) {
+    window.history.replaceState({}, "", `/${v}${window.location.hash}`);
   }
 }
 
 document.querySelectorAll(".tab").forEach((btn) => {
-  btn.addEventListener("click", () => setActiveTab(btn.dataset.variant));
+  btn.addEventListener("click", () => {
+    if (!/^\/v[123]\/?$/.test(window.location.pathname)) window.history.replaceState({}, "", `/${btn.dataset.variant}${window.location.hash}`);
+    setActiveTab(btn.dataset.variant);
+  });
 });
 
+// Until the user picks a provider, the Playground starts on the local models when they are reachable
+let providerChosenByUser = false;
+let providerAutoSwitching = false;
+let playgroundModel = null;
+let mockRemovedWhileSelected = false;
+providerSelect.addEventListener("input", () => {
+  if (!providerAutoSwitching) providerChosenByUser = true;
+});
 providerSelect.addEventListener("change", () => {
+  if (!providerAutoSwitching) providerChosenByUser = true;
   const p = providerSelect.value;
   if (p === "mock") {
     modelInput.value = "cloak-echo-sim-v1";
@@ -217,7 +230,7 @@ providerSelect.addEventListener("change", () => {
   } else if (p === "lmstudio") {
     const chatModels = detectedLmModels.filter((m) => !/embed/i.test(m));
     const embedModels = detectedLmModels.filter((m) => /embed/i.test(m));
-    modelInput.value = chatModels[0] || "local-model";
+    modelInput.value = (playgroundModel && chatModels.includes(playgroundModel) ? playgroundModel : chatModels[0]) || "local-model";
     if (!embedModelInput.value && embedModels[0]) {
       embedModelInput.value = embedModels[0];
     }
@@ -237,6 +250,17 @@ async function refreshHealth() {
     const data = await res.json();
     document.getElementById("vaultBadge").textContent = `Vault: ${data.vaultSize} keys (epoch ${data.vaultEpoch.slice(0, 6)})`;
     const lmBadge = document.getElementById("lmBadge");
+    // Servers with the mock model turned off never offer it, so every answer comes from a real model
+    const mockOption = providerSelect.querySelector('option[value="mock"]');
+    if (data.mockAllowed === false && mockOption) {
+      const wasMock = providerSelect.value === "mock";
+      mockOption.remove(); // the browser moves the selection without firing "change"
+      if (wasMock) {
+        mockRemovedWhileSelected = true;
+        providerSelect.value = "lmstudio";
+        if (modelInput.value === "cloak-echo-sim-v1") modelInput.value = "";
+      }
+    }
     if (data.lmStudio?.reachable) {
       detectedLmModels = Array.isArray(data.lmStudio.models) ? data.lmStudio.models : [];
       const lmList = document.getElementById("lmModelsList");
@@ -257,11 +281,19 @@ async function refreshHealth() {
           lmEmbedList.appendChild(opt);
         }
       }
-      lmBadge.textContent = `LM Studio: online (${detectedLmModels.length} models)`;
+      lmBadge.textContent = `Local models: online (${detectedLmModels.length})`;
       lmBadge.className = "badge ok";
+      playgroundModel = data.lmStudio.playgroundModel || null;
+      if (!providerChosenByUser && (providerSelect.value === "mock" || mockRemovedWhileSelected) && playgroundModel) {
+        mockRemovedWhileSelected = false;
+        providerAutoSwitching = true;
+        providerSelect.value = "lmstudio";
+        providerSelect.dispatchEvent(new Event("change"));
+        providerAutoSwitching = false;
+      }
     } else {
       detectedLmModels = [];
-      lmBadge.textContent = "LM Studio: offline (local fallback active)";
+      lmBadge.textContent = data.mockAllowed === false ? "Local models: offline" : "Local models: offline (using the mock model)";
       lmBadge.className = "badge muted";
     }
     const lsBadge = document.getElementById("lsBadge");
@@ -1221,7 +1253,7 @@ function renderFidelityChart(sheet) {
       if (w > 0.5) g.appendChild(svgEl("path", { d: barPath(x0, by, w, barH, k === lastIdx, "right"), fill: f.color }));
     });
     if (c.mismatchedCells > 0) {
-      g.appendChild(svgEl("text", { x: x(acc) + 5, y: by + 9.5, "font-size": 10.5, fill: "#ffa198" }, `✕ ${c.mismatchedCells}`));
+      g.appendChild(svgEl("text", { x: x(acc) + 5, y: by + 9.5, "font-size": 10.5, fill: "var(--bad-ink)" }, `✕ ${c.mismatchedCells}`));
     }
     const hit = svgEl("rect", { x: 0, y: yTop, width: W, height: rowH, class: "hit" });
     hit.addEventListener("mousemove", (e) =>
@@ -1596,6 +1628,7 @@ async function loadGuardrails() {
     if (target) target.hidden = !guardState.canEdit;
     renderGuardRules();
     loadGuardModelStatus();
+    if (data.documents) loadDocuments(data.documents);
   } catch {
     // designer is optional; the pipeline keeps its last saved rules
   }
@@ -1825,14 +1858,17 @@ async function tryWords() {
     return;
   }
   if (data.blocked) {
-    out.innerHTML = `<div class="blocked">Not sent. This message contains “${escapeHtml(data.word)}”, which is on your stop list.</div>`;
+    out.innerHTML = data.rule
+      ? `<div class="blocked">Not sent. Blocked by guardrail “${escapeHtml(data.rule)}”${data.message ? `: ${escapeHtml(data.message)}` : "."}</div>`
+      : `<div class="blocked">Not sent. This message contains “${escapeHtml(data.word)}”, which is on your stop list.</div>`;
     return;
   }
   const hidden = data.hidden
     ? `${data.hidden} thing${data.hidden === 1 ? " was" : "s were"} swapped for stand-ins. The real words come back in the answer.`
     : "Nothing was hidden in this message.";
+  const removed = data.redacted ? ` ${data.redacted} thing${data.redacted === 1 ? " was" : "s were"} removed by guardrails and won't come back.` : "";
   const unsaved = words.canEdit && wordsSnapshot() !== words.savedText ? " This uses the boxes as typed: press Save to keep them." : "";
-  out.innerHTML = `<div>The AI will receive:</div><div class="sees">${escapeHtml(data.aiSees)}</div><div class="note">${hidden}${unsaved}</div>`;
+  out.innerHTML = `<div>The AI will receive:</div><div class="sees">${escapeHtml(data.aiSees)}</div><div class="note">${hidden}${removed}${unsaved}</div>`;
 }
 
 wordsEl("wordsTryBtn")?.addEventListener("click", tryWords);
@@ -1853,6 +1889,11 @@ function renderAccount(user) {
   document.getElementById("clearVaultBtn").hidden = !isAdmin;
   const card = document.getElementById("accountCard");
   if (card) card.hidden = !user || user.id === "local";
+  for (const id of ["navAccount", "navAccountGroup"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = !user || user.id === "local";
+  }
+  document.dispatchEvent(new CustomEvent("cloak:user", { detail: user }));
   const admin = document.getElementById("usersAdmin");
   if (admin) admin.hidden = !isAdmin;
   if (isAdmin) loadUsers();
@@ -1870,18 +1911,54 @@ async function loadUsers() {
     badge.textContent = data.persisted ? "Users: saved to disk" : "Users: memory only";
     badge.className = `badge ${data.persisted ? "ok" : "muted"}`;
   }
-  host.innerHTML = `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>User</th><th>Role</th><th>Created</th><th></th></tr></thead><tbody>${data.users
+  const PROVIDER = { google: "Google", github: "GitHub", oidc: "SSO" };
+  const usageCell = (u) => {
+    const calls = u.usage?.calls ?? 0;
+    if (!u.monthlyLimit) return `${calls.toLocaleString()}<div class="cell-sub">no limit</div>`;
+    const pct = Math.min(100, Math.round((calls / u.monthlyLimit) * 100));
+    return `${calls.toLocaleString()} / ${u.monthlyLimit.toLocaleString()}<div class="cell-sub${pct >= 100 ? " text-bad" : ""}">${pct}% used</div>`;
+  };
+  host.innerHTML = `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>User</th><th>Role</th><th class="num">Calls this month</th><th>Created</th><th></th></tr></thead><tbody>${data.users
     .map((u) => {
       const self = u.id === AUTH.user?.id;
-      return `<tr><td>${escapeHtml(u.username)}${self ? " (you)" : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+      const via = u.sso ? PROVIDER[u.sso.provider] || "SSO" : "";
+      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+        `<button class="btn small" data-limit="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-current="${u.monthlyLimit || 0}">Limit</button> ` +
         `<button class="btn small" data-resetvault="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset vault</button> ` +
-        (self ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> <button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
+        (self
+          ? ""
+          : `<button class="btn small" data-toggleoff="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-off="${u.disabled ? "1" : ""}">${u.disabled ? "Turn on" : "Turn off"}</button> ` +
+            (u.sso ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> `) +
+            `<button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
       }</td></tr>`;
     })
-    .join("")}</tbody></table></div>`;
+    .join("")}</tbody></table></div>${data.signup ? `<div class="cell-sub" style="margin-top:8px;">New sign-ups: ${escapeHtml(data.signup)}${data.defaultMonthlyLimit ? `, ${data.defaultMonthlyLimit.toLocaleString()} calls a month each` : ", no monthly limit"}.</div>` : ""}`;
 }
 
 document.getElementById("userList")?.addEventListener("click", async (e) => {
+  const limitBtn = e.target.closest("[data-limit]");
+  const offBtn = e.target.closest("[data-toggleoff]");
+  if (limitBtn || offBtn) {
+    const st = document.getElementById("userStatus");
+    try {
+      let r;
+      if (limitBtn) {
+        const v = window.prompt(`Monthly call limit for ${limitBtn.dataset.name} (chat + MCP, across all their keys). 0 = no limit.`, limitBtn.dataset.current || "0");
+        if (v === null) return;
+        r = await fetch(`/api/users/${encodeURIComponent(limitBtn.dataset.limit)}/limit`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ monthlyLimit: Number(v.trim()) }) });
+      } else {
+        const turnOff = !offBtn.dataset.off;
+        if (turnOff && !window.confirm(`Turn off ${offBtn.dataset.name}? They are signed out, can't sign in, and their keys stop working until you turn them on again.`)) return;
+        r = await fetch(`/api/users/${encodeURIComponent(offBtn.dataset.toggleoff)}/disabled`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ disabled: turnOff }) });
+      }
+      const j = await r.json().catch(() => ({}));
+      if (st) st.textContent = r.ok ? "Saved." : j.error || "Failed.";
+    } catch (err) {
+      if (st) st.textContent = err.message;
+    }
+    loadUsers();
+    return;
+  }
   const del = e.target.closest("[data-deluser]");
   const reset = e.target.closest("[data-reset]");
   const resetVault = e.target.closest("[data-resetvault]");
@@ -1970,7 +2047,32 @@ function gwStatus(text, kind) {
   el.className = `guard-status ${kind || ""}`;
 }
 
+async function loadMyUsage() {
+  const card = document.getElementById("myUsageCard");
+  if (!card) return;
+  const res = await fetch("/api/me/usage").catch(() => null);
+  if (!res?.ok) return void (card.hidden = true);
+  const u = await res.json();
+  card.hidden = false;
+  document.getElementById("myUsageReset").textContent = `Resets ${u.resets}`;
+  const tile = (l, v, sub) => `<div class="stat"><div class="stat-label">${escapeHtml(l)}</div><div class="stat-value">${escapeHtml(v)}</div><div class="stat-sub">${escapeHtml(sub)}</div></div>`;
+  document.getElementById("myUsageKpis").innerHTML = [
+    tile("Calls", u.calls.toLocaleString(), `${u.chat} chat · ${u.mcp} MCP`),
+    tile("Left", u.limit ? u.left.toLocaleString() : "No limit", u.limit ? `of ${u.limit.toLocaleString()} this month` : "for this account"),
+    tile("Values hidden", u.valuesHidden.toLocaleString(), "personal values swapped for stand-ins")
+  ].join("");
+  const wrap = document.getElementById("myUsageBarWrap");
+  wrap.hidden = !u.limit;
+  if (u.limit) {
+    const pct = Math.min(100, (u.calls / u.limit) * 100);
+    const bar = document.getElementById("myUsageBar");
+    bar.style.width = `${pct}%`;
+    bar.className = `usage-bar-fill${pct >= 100 ? " bad" : pct >= 80 ? " warn" : ""}`;
+  }
+}
+
 async function loadGateway() {
+  loadMyUsage();
   const res = await fetch("/api/gateway");
   if (!res.ok) return;
   const data = await res.json();
@@ -2135,6 +2237,19 @@ async function initAuth() {
   try {
     const res = await fetch("/api/auth/me");
     const data = await res.json();
+    const providers = data.providers || (data.sso ? [{ id: "oidc", label: data.sso.label, start: "/api/auth/oidc/start" }] : []);
+    if (providers.length) {
+      // an invite link (?invite=...) is passed on to the provider sign-in, for invite-only sign-up
+      const invite = new URLSearchParams(location.search).get("invite");
+      document.getElementById("authSsoButtons").innerHTML = providers
+        .map((p) => {
+          const q = new URLSearchParams({ return: location.pathname + location.hash });
+          if (invite) q.set("invite", invite);
+          return `<a class="btn${providers.length === 1 ? " primary" : ""}" href="${escapeHtml(p.start)}?${q}">${escapeHtml(p.label)}</a>`;
+        })
+        .join("");
+      document.getElementById("authSsoWrap").hidden = false;
+    }
     if (data.needsSetup) return showAuth("setup");
     if (!data.user) return showAuth("login");
     AUTH.user = data.user;
@@ -2287,6 +2402,31 @@ function renderTrafficByConn(summary) {
     `</tbody></table>`;
 }
 
+const CONTENT_NAMES = { prose: "Writing", data: "Data (JSON, CSV, forms)", log: "Logs, stack traces", code: "Code", blob: "Encoded / minified", image: "Images" };
+
+function renderTrafficByContent(summary) {
+  const host = document.getElementById("trafficByContent");
+  if (!host) return;
+  const rows = summary.byContent || [];
+  if (!rows.length) {
+    host.innerHTML = `<div class="viz-empty">No calls yet.</div>`;
+    return;
+  }
+  const amount = (r) =>
+    r.kind === "image"
+      ? `${r.amount} image${r.amount === 1 ? "" : "s"}${r.cached ? ` (${r.cached} read before)` : ""}`
+      : r.kind.startsWith("file:")
+        ? `${r.amount} file${r.amount === 1 ? "" : "s"}`
+        : `${r.amount >= 10000 ? `${Math.round(r.amount / 1000)}k` : r.amount.toLocaleString()} chars`;
+  const name = (k) => CONTENT_NAMES[k] || (k.startsWith("file:") ? `.${k.slice(5)} file` : k);
+  host.innerHTML =
+    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Cloak's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
+    rows
+      .map((r) => `<tr><td>${escapeHtml(name(r.kind))}</td><td class="num">${r.calls}</td><td class="num">${escapeHtml(amount(r))}</td><td class="num">${fmtMs(r.cloakMedianMs)}</td><td class="num">${fmtMs(r.modelsMedianMs)}</td><td class="num">${fmtMs(r.imagesMedianMs)}</td></tr>`)
+      .join("") +
+    `</tbody></table>`;
+}
+
 function renderTrafficCalls(calls) {
   const host = document.getElementById("trafficCalls");
   if (!host) return;
@@ -2356,6 +2496,7 @@ async function loadTraffic() {
     renderTrafficKpis(data);
     renderTrafficChart(data.calls);
     renderTrafficByConn(data.summary);
+    renderTrafficByContent(data.summary);
     renderTrafficCalls(data.calls);
     renderTrafficTracing(data.tracing);
   } catch {
@@ -2381,3 +2522,130 @@ document.getElementById("trafficClearBtn")?.addEventListener("click", async () =
   loadTraffic();
 });
 startTraffic();
+
+// ---------- Documents in images ----------
+const DOC_ACTION_LABELS = { cloak: "Cloak and send", text: "Text only (no picture)", block: "Block" };
+const docState = { types: [], saved: null, draft: null, canEdit: false };
+const docEl = (id) => document.getElementById(id);
+const docOptions = (value, disabled) =>
+  `<select ${disabled ? "disabled" : ""}>${Object.entries(DOC_ACTION_LABELS).map(([v, l]) => `<option value="${v}"${v === value ? " selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>`;
+
+function loadDocuments(d) {
+  docState.types = d.types || [];
+  docState.saved = structuredClone(d.policy);
+  docState.draft = structuredClone(d.policy);
+  docState.canEdit = guardState.canEdit;
+  const badge = docEl("docBadge");
+  if (badge) {
+    badge.textContent = !d.ocr ? "OCR: not set up" : d.model ? "OCR and local model: on" : "OCR: on (rules only)";
+    badge.className = `badge ${d.ocr ? "ok" : "muted"}`;
+    badge.title = d.ocr ? (d.model ? "Unclear documents are asked to the local model" : "Set CLOAK_DOCUMENT_MODEL to ask a local model about unclear documents") : "Set OCR_URL to read images";
+  }
+  renderDocuments();
+}
+
+function renderDocuments() {
+  const body = docEl("docRows");
+  if (!body || !docState.draft) return;
+  const off = !docState.canEdit;
+  docEl("docLockedNote").hidden = docState.canEdit;
+  body.innerHTML = docState.types
+    .map((t) => `<tr data-doc="${escapeHtml(t.id)}"><td><div class="doc-type">${escapeHtml(t.label)}</div><div class="doc-hint">${escapeHtml(t.hint)}</div></td><td>${docOptions(docState.draft.actions[t.id] || "cloak", off)}</td><td class="doc-why">${escapeHtml(t.why)}</td></tr>`)
+    .join("");
+  body.querySelectorAll("tr").forEach((tr) =>
+    tr.querySelector("select").addEventListener("change", (e) => {
+      docState.draft.actions[tr.dataset.doc] = e.target.value;
+      docDirty();
+    })
+  );
+  const unsure = docEl("docUnsure");
+  unsure.innerHTML = Object.entries(DOC_ACTION_LABELS).map(([v, l]) => `<option value="${v}"${v === docState.draft.unsure ? " selected" : ""}>${escapeHtml(l)}</option>`).join("");
+  unsure.disabled = off;
+  docEl("docMin").value = docState.draft.minConfidence;
+  docEl("docMin").disabled = off;
+  docEl("docMessage").value = docState.draft.message || "";
+  docEl("docMessage").disabled = off;
+  docEl("docSaveBtn").hidden = off;
+  docEl("docDiscardBtn").hidden = off;
+  docDirty();
+}
+
+function docDirty() {
+  const dirty = JSON.stringify(docState.draft) !== JSON.stringify(docState.saved);
+  const st = docEl("docStatus");
+  if (st && docState.canEdit) {
+    st.textContent = dirty ? "Unsaved changes." : "";
+    st.className = "guard-status";
+  }
+  return dirty;
+}
+
+docEl("docUnsure")?.addEventListener("change", (e) => {
+  docState.draft.unsure = e.target.value;
+  docDirty();
+});
+docEl("docMin")?.addEventListener("input", (e) => {
+  docState.draft.minConfidence = Number(e.target.value);
+  docDirty();
+});
+docEl("docMessage")?.addEventListener("input", (e) => {
+  docState.draft.message = e.target.value;
+  docDirty();
+});
+docEl("docDiscardBtn")?.addEventListener("click", () => {
+  docState.draft = structuredClone(docState.saved);
+  renderDocuments();
+});
+docEl("docSaveBtn")?.addEventListener("click", async () => {
+  const st = docEl("docStatus");
+  const res = await fetch("/api/guardrails/documents", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ policy: docState.draft }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    st.textContent = (data.errors || [data.error || "Couldn't save."]).join(" ");
+    st.className = "guard-status error";
+    return;
+  }
+  docState.saved = structuredClone(data.policy);
+  docState.draft = structuredClone(data.policy);
+  renderDocuments();
+  st.textContent = "Saved. Images are checked this way from now on.";
+  st.className = "guard-status ok";
+});
+
+const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+
+docEl("docTestBtn")?.addEventListener("click", async () => {
+  const out = docEl("docTestResult");
+  const file = docEl("docTestFile").files?.[0];
+  const text = docEl("docTestInput").value;
+  out.textContent = file ? "Reading the image…" : "Checking…";
+  try {
+    const body = file ? { image: await readFileAsDataUrl(file) } : { text };
+    const res = await fetch("/api/guardrails/documents/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.innerHTML = `<div class="blocked">${escapeHtml(data.error || "Couldn't check that document.")}</div>`;
+      return;
+    }
+    const d = data.document;
+    const pct = Math.round(d.confidence * 100);
+    const how = d.by === "model" ? "the local model" : d.by === "rules" ? "clear signs in the text" : "nothing";
+    const what = data.unsure ? `Not sure (best guess: ${escapeHtml(d.label)}, ${pct}%)` : `${escapeHtml(d.label)} (${pct}% sure, from ${how})`;
+    const result =
+      data.action === "block"
+        ? `<div class="blocked">Blocked: ${escapeHtml(data.message || "")}</div>`
+        : data.action === "text"
+          ? "<div>Only its text goes to the AI, with personal details replaced. The picture stays here.</div>"
+          : "<div>Personal details in the image are replaced, then it goes to the AI.</div>";
+    const signs = d.signals?.length ? `<div class="doc-signals">Signs: ${d.signals.map(escapeHtml).join(", ")}</div>` : "";
+    out.innerHTML = `<div><strong>${what}</strong></div>${result}${signs}`;
+  } catch (e) {
+    out.innerHTML = `<div class="blocked">${escapeHtml(e.message || String(e))}</div>`;
+  }
+});

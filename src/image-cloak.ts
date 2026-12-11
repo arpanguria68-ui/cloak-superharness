@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+/**
+ * Images through the gateway: read the text in an image (OCR sidecar, deploy/ocr), find personal
+ * values with the same rules, vault and text model as typed text, and paint each one's stand-in over
+ * it. The model reads "Name: Ritvik Garg" where the image said the real name, and the reply is
+ * decoded like any other, so stand-ins in images and in text stay one person.
+ *
+ * Only text is handled: faces, signatures and photos on an ID card are not detected. A key still has
+ * to allow images; with OCR set up those images are cloaked instead of passed through unchanged.
+ */
+import crypto from "node:crypto";
+import type { CloakState } from "./cache.js";
+import { encodeText } from "./encoder.js";
+import type { TextModelSeeder } from "./text-model.js";
+import type { DocDecision, DocumentGate } from "./documents.js";
+
+/** The document policy refused this image (an ID card, a cheque, ...): the request is not sent */
+export class DocumentBlockedError extends Error {
+  constructor(public decision: DocDecision) {
+    super(decision.message ?? "This image can't be sent to AI models.");
+  }
+}
+
+export interface OcrLine {
+  text: string;
+  /** x0, y0, x1, y1 in image pixels */
+  box: [number, number, number, number];
+  score?: number;
+  /** another reading the OCR gave for the same place (it read the line twice, differently) */
+  alt?: string;
+}
+
+export interface ImageEdit {
+  box: [number, number, number, number];
+  /** stand-in to paint; null blacks the box out */
+  text: string | null;
+}
+
+export interface OcrRead {
+  width: number;
+  height: number;
+  lines: OcrLine[];
+  engine?: string;
+  /** read before: this answer came from the cache, the OCR did not run */
+  cached?: boolean;
+}
+
+export interface OcrClient {
+  read(image: Buffer): Promise<OcrRead>;
+  render(image: Buffer, edits: ImageEdit[]): Promise<Buffer>;
+  /** the given boxes cut out of the image, as base64 PNGs (for the review queue) */
+  crop?(image: Buffer, boxes: OcrLine["box"][]): Promise<string[]>;
+}
+
+/** The OCR sidecar at OCR_URL (e.g. http://ocr:8090), or undefined when not set up */
+export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined {
+  const base = env.OCR_URL?.trim().replace(/\/+$/, "");
+  if (!base) return undefined;
+  const timeout = Number(env.OCR_TIMEOUT_MS) > 0 ? Number(env.OCR_TIMEOUT_MS) : 60_000;
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!r.ok) throw new Error(`OCR ${path}: ${String(j.error ?? r.status)}`);
+    return j;
+  };
+  return {
+    async read(image) {
+      const j = await post("/ocr", { image: image.toString("base64") });
+      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined };
+    },
+    async crop(image, boxes) {
+      const j = await post("/crop", { image: image.toString("base64"), boxes });
+      return Array.isArray(j.crops) ? j.crops.map(String) : [];
+    },
+    async render(image, edits) {
+      const j = await post("/render", { image: image.toString("base64"), edits });
+      return Buffer.from(String(j.image ?? ""), "base64");
+    }
+  };
+}
+
+/**
+ * The OCR's reading of an image, remembered by the image's hash: a chat sends every earlier image
+ * again with each new message, and reading one takes about a second on a small server (one at a
+ * time). Kept in memory only (the lines hold the image's real text, like the vault), at most `max`
+ * images for `ttlMs`. A failed read is not remembered. The painted result is remembered too (same
+ * image, same stand-ins: same picture), up to `renderBytes` of PNGs.
+ */
+export function cachedOcr(client: OcrClient, opts: { max?: number; ttlMs?: number; renderBytes?: number } = {}): OcrClient {
+  const max = opts.max ?? 64;
+  const ttl = opts.ttlMs ?? 30 * 60_000;
+  const renderCap = opts.renderBytes ?? 64 * 1024 * 1024;
+  const seen = new Map<string, { at: number; read: Promise<OcrRead> }>();
+  const painted = new Map<string, { at: number; png: Buffer }>();
+  let paintedBytes = 0;
+  const hash = (b: Buffer | string) => crypto.createHash("sha256").update(b).digest("base64url");
+  const copy = (r: OcrRead): OcrRead => ({ ...r, lines: r.lines.map((l) => ({ ...l, box: [...l.box] as OcrLine["box"] })) });
+  return {
+    ...client,
+    async render(image, edits) {
+      const k = `${hash(image)}.${hash(JSON.stringify(edits))}`;
+      const hit = painted.get(k);
+      if (hit && Date.now() - hit.at < ttl) return hit.png;
+      const png = await client.render(image, edits);
+      if (hit) {
+        painted.delete(k);
+        paintedBytes -= hit.png.length;
+      }
+      if (png.length <= renderCap / 4) {
+        painted.set(k, { at: Date.now(), png });
+        paintedBytes += png.length;
+        for (const [old, v] of painted) {
+          if (paintedBytes <= renderCap) break;
+          painted.delete(old);
+          paintedBytes -= v.png.length;
+        }
+      }
+      return png;
+    },
+    async read(image) {
+      const k = hash(image);
+      const hit = seen.get(k);
+      if (hit && Date.now() - hit.at < ttl) {
+        seen.delete(k); // most recently used last
+        seen.set(k, hit);
+        return { ...copy(await hit.read), cached: true };
+      }
+      const read = client.read(image);
+      seen.set(k, { at: Date.now(), read });
+      if (seen.size > max) seen.delete(seen.keys().next().value!);
+      try {
+        return copy(await read);
+      } catch (e) {
+        if (seen.get(k)?.read === read) seen.delete(k);
+        throw e;
+      }
+    }
+  };
+}
+
+/**
+ * The changed part of a line: common prefix and suffix kept, the middle replaced. Several values on
+ * one line ("Bank: HDFC0001234 A/c 50100234567812") make one edit spanning them, painted as the
+ * cloaked middle ("FAKE A/c FAKE"): more is covered, never less.
+ */
+export function changedSpan(real: string, cloaked: string): { start: number; end: number; text: string } | null {
+  if (real === cloaked) return null;
+  let p = 0;
+  while (p < real.length && p < cloaked.length && real[p] === cloaked[p]) p++;
+  let s = 0;
+  while (s < real.length - p && s < cloaked.length - p && real[real.length - 1 - s] === cloaked[cloaked.length - 1 - s]) s++;
+  // start and end on word edges: a stand-in sharing a first letter with the real value
+  // ("Ananya" -> "Aarav") would otherwise leave that letter of the real value showing
+  while (p > 0 && /[\p{L}\p{N}@._%+-]/u.test(real[p - 1])) p--;
+  while (s > 0 && /[\p{L}\p{N}@._%+-]/u.test(real[real.length - s])) s--;
+  return { start: p, end: real.length - s, text: cloaked.slice(p, cloaked.length - s) };
+}
+
+/** Rough width of a character in a proportional font, relative to an average one */
+function charWeight(c: string): number {
+  if (/[ilj.,:;'!|\s()[\]]/.test(c)) return 0.45;
+  if (/[ftrI1"-]/.test(c)) return 0.65;
+  if (/[mwMW@]/.test(c)) return 1.45;
+  if (/[\p{Lu}%&]/u.test(c)) return 1.2;
+  return 1;
+}
+
+/**
+ * Box of characters start..end of a line, placed by their estimated share of its width (narrow and
+ * wide letters weighted: "Bill to: " is mostly narrow, and evenly spaced estimates started the paint a
+ * few letters into the name after it), padded so the edges are covered.
+ */
+export function subBox(line: OcrLine, start: number, end: number, pad = 1.3): [number, number, number, number] {
+  const [x0, y0, x1, y1] = line.box;
+  const w = [...line.text].map(charWeight);
+  const total = w.reduce((a, b) => a + b, 0) || 1;
+  const unit = (x1 - x0) / total;
+  const at = (i: number) => x0 + w.slice(0, Math.max(0, i)).reduce((a, b) => a + b, 0) * unit;
+  const n = w.length;
+  const a = start <= 0 ? x0 - 2 : at(start) - pad * unit;
+  const b = end >= n ? x1 + 2 : at(end) + pad * unit;
+  const ph = (y1 - y0) * 0.12;
+  return [Math.max(x0 - 2, a), y0 - ph, Math.min(x1 + 2, b), y1 + ph];
+}
+
+export interface ImageResult {
+  image: Buffer;
+  /** values painted over */
+  replaced: number;
+  /** the image's text as the model will read it (stand-ins), for the trace */
+  text: string;
+  /** the OCR reading came from the cache */
+  cached?: boolean;
+  /** what kind of document it is and what the policy said (when a document check is set up) */
+  document?: DocDecision;
+  /** the policy says only the cloaked text may go: send `text` in place of the image */
+  textOnly?: boolean;
+}
+
+/**
+ * Join pieces of one line the OCR split into separate boxes ("70098 1" and "16623": a phone number
+ * read as two pieces was recognised in neither). Boxes join when they share a row and the gap between
+ * them is under two characters wide; table columns, further apart, stay separate.
+ */
+export function mergeRows(lines: OcrLine[]): OcrLine[] {
+  const sorted = [...lines].sort((a, b) => a.box[1] + a.box[3] - (b.box[1] + b.box[3]) || a.box[0] - b.box[0]);
+  const out: OcrLine[] = [];
+  for (const l of sorted) {
+    const prev = out.find((p) => {
+      const h = Math.min(p.box[3] - p.box[1], l.box[3] - l.box[1]);
+      const shared = Math.min(p.box[3], l.box[3]) - Math.max(p.box[1], l.box[1]);
+      const cw = (p.box[2] - p.box[0]) / Math.max(1, p.text.length);
+      return h > 0 && shared >= 0.5 * h && l.box[0] >= p.box[0] && l.box[0] - p.box[2] < 2 * cw;
+    });
+    if (prev) {
+      prev.text = `${prev.text} ${l.text}`;
+      prev.box = [Math.min(prev.box[0], l.box[0]), Math.min(prev.box[1], l.box[1]), Math.max(prev.box[2], l.box[2]), Math.max(prev.box[3], l.box[3])];
+    } else out.push({ ...l, box: [...l.box] as OcrLine["box"] });
+  }
+  return out;
+}
+
+/** A line that is only a long number (7+ digits) and not an amount: a phone, account or ID number
+ *  whose label the OCR lost or misread. Nothing says what it is, so it is blacked out. */
+export function bareNumber(text: string): boolean {
+  const t = text.trim();
+  return /^[\s\d+\-()/:.#]*$/.test(t) && (t.match(/\d/g) ?? []).length >= 7 && !/\d,\d{3}|\.\d{2}$/.test(t);
+}
+
+/**
+ * Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. With a
+ * document check, the image's type decides first: a blocked type throws DocumentBlockedError, a
+ * text-only type comes back with textOnly (the picture is not repainted, its text is cloaked).
+ */
+export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder, opts: { documents?: DocumentGate } = {}): Promise<ImageResult> {
+  const read = await ocr.read(image);
+  const cached = read.cached === true;
+  const lines = mergeRows(read.lines);
+  const document = opts.documents ? await opts.documents(lines.map((l) => l.text).join("\n")) : undefined;
+  if (document?.action === "block") throw new DocumentBlockedError(document);
+  const textOnly = document?.action === "text";
+  if (!lines.length) return { image, replaced: 0, text: "", cached, document, textOnly };
+  // the text model sees the whole image's text at once (names without a cue, kinds from context)
+  if (textModel) await textModel([{ text: lines.map((l) => l.text).join("\n"), typed: true }], state);
+  const edits: ImageEdit[] = [];
+  const out: string[] = [];
+  for (const line of lines) {
+    const enc = await encodeText(line.text, state);
+    out.push(enc.cloaked);
+    const span = changedSpan(line.text, enc.cloaked);
+    if (span) edits.push({ box: subBox(line, span.start, span.end), text: span.text.trim() || null });
+    else if (bareNumber(line.text)) edits.push({ box: subBox(line, 0, line.text.length), text: null });
+  }
+  if (textOnly) return { image, replaced: edits.length, text: out.join("\n"), cached, document, textOnly };
+  if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached, document };
+  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n"), cached, document };
+}
+
+/** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */
+export function parseImageDataUrl(url: string): { mime: string; data: Buffer } | null {
+  const m = /^data:(image\/[\w.+-]+);base64,(.*)$/s.exec(url);
+  return m ? { mime: m[1], data: Buffer.from(m[2], "base64") } : null;
+}

@@ -2,7 +2,7 @@
 import { escapeRegExp } from "@openmasq/redact";
 import { CloakState } from "./cache.js";
 import { detectRegexHits } from "./regex.js";
-import type { GuardReport } from "./guardrails.js";
+import { GUARD_MARKER_RX, type GuardReport } from "./guardrails.js";
 import { SheetTable, WireTrace } from "./types.js";
 
 /**
@@ -69,6 +69,9 @@ export function computeRunMetrics(id: number, trace: WireTrace, tables: SheetTab
   for (const fake of [...fakesOnWire].sort((a, b) => b.length - a.length)) {
     masked = masked.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(fake)}(?![A-Za-z0-9])`, "g"), " ⁣ ");
   }
+  // Guardrail markers ([REDACTED:rule-name]) hold an admin-written rule name, never user data. A vault
+  // entry made from one (before markers were shielded) must not count as a leak
+  masked = masked.replace(GUARD_MARKER_RX, " ⁣ ");
   // 2. Any real vault value still present in what's left is a leak
   const leakedReals = new Set<string>();
   const leakConcepts = new Set<string>();

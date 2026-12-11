@@ -18,14 +18,23 @@ export interface User {
   id: string;
   username: string;
   role: Role;
+  /** "" for an account that signs in only through the identity provider */
   passwordHash: string;
   createdAt: string;
+  /** set for an account made by OIDC sign-in: the provider's issuer and subject identify it */
+  oidc?: { iss: string; sub: string; email?: string; adminFromProvider?: boolean; provider?: string };
+  /** calls a calendar month across all this person's keys (chat + MCP); 0 or unset = no limit */
+  monthlyLimit?: number;
+  /** turned off by an admin: no sign-in, keys refused */
+  disabled?: boolean;
 }
 
 export interface SessionUser {
   id: string;
   username: string;
   role: Role;
+  /** "sso" when signed in through the identity provider */
+  via?: "sso";
 }
 
 export type PublicUser = Omit<User, "passwordHash">;
@@ -70,7 +79,7 @@ export class UserStore {
     if (filePath && fs.existsSync(filePath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { users?: User[] };
-        this.users = (parsed.users ?? []).filter((u) => u && u.id && u.username && u.passwordHash && (u.role === "admin" || u.role === "user"));
+        this.users = (parsed.users ?? []).filter((u) => u && u.id && u.username && (u.passwordHash || u.oidc?.sub) && (u.role === "admin" || u.role === "user"));
       } catch (err) {
         // Refuse to start with an unreadable user file rather than silently allowing a new first-run admin
         throw new Error(`Could not read users file ${filePath}: ${(err as Error).message}`);
@@ -86,8 +95,29 @@ export class UserStore {
     return this.users.length;
   }
 
-  list(): PublicUser[] {
-    return this.users.map(({ passwordHash: _h, ...u }) => u);
+  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string; provider?: string } }> {
+    return this.users.map(({ passwordHash: _h, oidc, ...u }) => (oidc ? { ...u, sso: { email: oidc.email, provider: oidc.provider } } : u));
+  }
+
+  /** an admin sets a person's monthly call limit (0 = none) */
+  setMonthlyLimit(id: string, limit: unknown): User {
+    const u = this.get(id);
+    if (!u) throw new Error("No such user.");
+    const n = Number(limit);
+    if (!Number.isInteger(n) || n < 0 || n > 100_000_000) throw new Error("The monthly limit must be a whole number (0 = no limit).");
+    u.monthlyLimit = n || undefined;
+    this.persist();
+    return u;
+  }
+
+  /** an admin turns a person's access off or on (not their own) */
+  setDisabled(id: string, disabled: boolean): User {
+    const u = this.get(id);
+    if (!u) throw new Error("No such user.");
+    if (disabled && u.role === "admin" && this.users.filter((x) => x.role === "admin" && !x.disabled).length <= 1) throw new Error("Keep at least one admin who can sign in.");
+    u.disabled = disabled || undefined;
+    this.persist();
+    return u;
   }
 
   get(id: string): User | undefined {
@@ -102,8 +132,42 @@ export class UserStore {
   /** Returns the user for a correct username/password, otherwise undefined (constant-ish time). */
   authenticate(username: string, password: string): User | undefined {
     const user = this.findByName(username);
-    const ok = verifyPassword(password, user?.passwordHash ?? DUMMY_HASH);
+    const ok = verifyPassword(password, user?.passwordHash || DUMMY_HASH);
     return ok && user ? user : undefined;
+  }
+
+  findByOidc(iss: string, sub: string): User | undefined {
+    return this.users.find((u) => u.oidc?.iss === iss && u.oidc.sub === sub);
+  }
+
+  /**
+   * The account for someone signed in through the identity provider: found by issuer + subject (never
+   * by username or email, so a provider account can't take over a local one), or created with role
+   * "user" and a free username. adminFromProvider grants admin; when the provider stops granting it,
+   * an admin role that came from the provider is taken back (one an admin gave by hand stays).
+   */
+  upsertOidc(input: { iss: string; sub: string; username: string; email?: string; admin: boolean; provider?: string; monthlyLimit?: number }): User {
+    let user = this.findByOidc(input.iss, input.sub);
+    if (!user) {
+      if (this.users.length >= 500) throw new Error("At most 500 users.");
+      let name = input.username;
+      for (let i = 2; this.findByName(name); i++) name = `${input.username.slice(0, 28)}-${i}`;
+      user = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username: name, role: "user", passwordHash: "", createdAt: new Date().toISOString(), oidc: { iss: input.iss, sub: input.sub }, ...(input.monthlyLimit ? { monthlyLimit: input.monthlyLimit } : {}) };
+      this.users.push(user);
+    }
+    if (user.disabled) throw new Error("This account is turned off. Ask the service's owner.");
+    const o = user.oidc!;
+    o.email = input.email;
+    if (input.provider) o.provider = input.provider;
+    if (input.admin) {
+      if (user.role !== "admin") o.adminFromProvider = true;
+      user.role = "admin";
+    } else if (o.adminFromProvider && user.role === "admin" && this.users.filter((u) => u.role === "admin").length > 1) {
+      user.role = "user";
+      o.adminFromProvider = false;
+    }
+    this.persist();
+    return user;
   }
 
   create(input: { username?: unknown; password?: unknown; role?: unknown }): PublicUser {
@@ -146,39 +210,80 @@ export class UserStore {
 export const SESSION_COOKIE = "cloak_sid";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Browser sign-in sessions. With a file path they survive restarts and deploys: the file holds only a
+ * SHA-256 of each cookie value (never the value itself), so a copy of it cannot be replayed as a cookie.
+ */
 export class SessionStore {
   private sessions = new Map<string, { userId: string; expires: number }>();
 
+  constructor(private filePath?: string) {
+    if (!filePath || !fs.existsSync(filePath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { sessions?: Record<string, { userId: string; expires: number }> };
+      const now = Date.now();
+      for (const [h, v] of Object.entries(parsed.sessions ?? {})) {
+        if (typeof v?.userId === "string" && typeof v.expires === "number" && v.expires > now) this.sessions.set(h, v);
+      }
+    } catch {
+      // A damaged file only signs people out; never block start-up on it
+    }
+  }
+
+  private static key(token: string): string {
+    return crypto.createHash("sha256").update(token).digest("base64url");
+  }
+
   create(userId: string): string {
     const token = crypto.randomBytes(32).toString("base64url");
-    this.sessions.set(token, { userId, expires: Date.now() + SESSION_TTL_MS });
+    this.sessions.set(SessionStore.key(token), { userId, expires: Date.now() + SESSION_TTL_MS });
     if (this.sessions.size > 5000) this.sweep();
+    this.persist();
     return token;
   }
 
   userId(token: string | undefined): string | undefined {
     if (!token) return undefined;
-    const s = this.sessions.get(token);
+    const k = SessionStore.key(token);
+    const s = this.sessions.get(k);
     if (!s) return undefined;
     if (s.expires < Date.now()) {
-      this.sessions.delete(token);
+      this.sessions.delete(k);
+      this.persist();
       return undefined;
     }
     return s.userId;
   }
 
   revoke(token: string | undefined): void {
-    if (token) this.sessions.delete(token);
+    if (token && this.sessions.delete(SessionStore.key(token))) this.persist();
   }
 
   /** Log a user out everywhere, optionally keeping one session (the one changing its own password). */
   revokeUser(userId: string, keep?: string): void {
-    for (const [t, s] of this.sessions) if (s.userId === userId && t !== keep) this.sessions.delete(t);
+    const keepKey = keep ? SessionStore.key(keep) : undefined;
+    let changed = false;
+    for (const [k, s] of this.sessions) {
+      if (s.userId === userId && k !== keepKey) {
+        this.sessions.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
   }
 
   private sweep() {
     const now = Date.now();
-    for (const [t, s] of this.sessions) if (s.expires < now) this.sessions.delete(t);
+    for (const [k, s] of this.sessions) if (s.expires < now) this.sessions.delete(k);
+  }
+
+  private persist() {
+    if (!this.filePath) return;
+    this.sweep();
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: Object.fromEntries(this.sessions) }), { mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
   }
 }
 

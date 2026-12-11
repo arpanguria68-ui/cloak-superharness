@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · {{SERVICE}}</title>
+<link rel="stylesheet" href="/legal/legal.css">
+</head>
+<body>
+<main>
+{{DRAFT}}
+<p class="nav"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/dpa">Data processing</a></p>
+<h1>Privacy policy</h1>
+<p class="meta">{{SERVICE}}, operated by {{OPERATOR}} · Last updated {{UPDATED}}</p>
+
+<p>{{SERVICE}} sits between your apps and the AI models you use. It replaces personal data in what you send
+(names, emails, phone numbers, account and ID numbers, credentials) with consistent stand-ins before the
+request reaches a model, and puts the real values back in the reply. This page says what we keep, why,
+for how long, and who else is involved.</p>
+
+<h2>What we process</h2>
+<ul>
+<li><strong>Your account:</strong> username, and when you sign in with Google or GitHub, your email
+address and that provider's account ID. With a password, a salted hash of it.</li>
+<li><strong>What you send through the service:</strong> chat messages, files and images sent to the
+gateway or MCP tools. We read them to find personal data and replace it.</li>
+<li><strong>Your vault:</strong> the map from each real value to its stand-in, so replies can be
+restored and the same value always gets the same stand-in. It is encrypted at rest (AES-256-GCM).</li>
+<li><strong>Usage:</strong> calls per month (kept for 6 months) for allowances and billing, and the
+latest 500 calls across the service (time, model, status, timings, number of values replaced, and the
+newest message and reply <em>as the model saw them, with stand-ins</em>). These call records are kept in
+memory only and are gone when the service restarts.</li>
+<li><strong>Quality review (when switched on):</strong> words the detector was unsure about, values you
+report as missed, and image lines the text reader may have misread, with a short excerpt or image crop
+around them. They are encrypted, visible to administrators only, used to improve detection, and deleted
+after {{REVIEW_DAYS}} days.</li>
+</ul>
+
+<h2>What reaches the AI model</h2>
+<p>The model provider receives your request with the personal data it finds replaced by stand-ins.
+Credentials are removed. No detector is perfect: a value it does not recognise is sent as written. Do not
+rely on the service as your only safeguard for data you are not allowed to share.</p>
+
+<h2>Who else is involved</h2>
+<ul>
+<li><strong>Hosting:</strong> {{HOSTING}}, where the service and your encrypted vault run.</li>
+<li><strong>AI model providers</strong> chosen by your administrator. They receive cloaked requests,
+under their own terms.</li>
+<li><strong>Google and GitHub</strong>, only if you sign in with them. They tell us your email and
+account ID.</li>
+</ul>
+<p>We do not sell personal data, use it for advertising, or train models on your content.</p>
+
+<h2>Cookies</h2>
+<p>Only what sign-in needs: a session cookie, and short-lived cookies that protect the Google, GitHub or
+invite sign-in steps. No analytics or tracking cookies.</p>
+
+<h2>How long we keep it</h2>
+<ul>
+<li>Vault: until you reset it (Reset vault) or your account is deleted.</li>
+<li>Monthly usage counts: 6 months.</li>
+<li>Quality review items: {{REVIEW_DAYS}} days.</li>
+<li>Encrypted backups: {{BACKUP_DAYS}} days.</li>
+</ul>
+
+<h2>Your choices and rights</h2>
+<p>You can reset your vault at any time. To see, correct, export or delete your data, or to object to its
+use, write to <a href="mailto:{{CONTACT}}">{{CONTACT}}</a>. We answer within 30 days. You may also complain
+to your data protection authority (in India, the Data Protection Board; in the EU or UK, your national
+regulator).</p>
+
+<h2>Security</h2>
+<p>Traffic is encrypted in transit (TLS). Vaults and review items are encrypted at rest. Stand-ins are
+derived with a keyed hash, so they reveal nothing about the real value without the key. Only the web ports
+of the server are reachable from the internet.</p>
+
+<h2>Changes</h2>
+<p>We will post changes here and update the date above. For a material change we will tell account
+holders by email before it applies.</p>
+</main>
+</body>
+</html>

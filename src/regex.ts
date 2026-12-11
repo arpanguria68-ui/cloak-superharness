@@ -190,6 +190,9 @@ function contextAnywhere(ctx: RegExp): RegExp {
 /** Catalogue identifiers: a failed checksum means "not this identifier", never a low-confidence hit */
 const IDENTIFIER_SPECS = new Set(PATTERNS.slice(PATTERNS.length - IDENTIFIER_PATTERNS.length));
 
+/** localhost, 127.x or [::1], bare or as a URL */
+export const LOOPBACK = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/?#]|$)/i;
+
 export function detectRegexHits(text: string): RegexHit[] {
   if (!text || typeof text !== "string") return [];
   const rawHits: RegexHit[] = [];
@@ -209,6 +212,8 @@ export function detectRegexHits(text: string): RegexHit[] {
         const at = groupIdx ? groupIdx[0] : m.index;
         if (!spec.context.test(text.slice(Math.max(0, at - CONTEXT_WINDOW), at))) continue;
       }
+      // a loopback address (localhost, 127.x) is the same on every machine: nothing to hide
+      if ((spec.concept === "Url" || spec.concept === "IpAddress") && LOOPBACK.test(matched)) continue;
       const valid = spec.validator ? spec.validator(matched) : true;
       if (!valid && IDENTIFIER_SPECS.has(spec)) continue;
       const confidence = valid ? spec.baseConfidence : (spec.downgradeConfidence ?? 0.4);
@@ -253,7 +258,9 @@ export function detectPrimaryConceptForValue(val: string): RegexHit | null {
   const full = hits.find((h) => h.match === trimmed);
   if (full) return full;
   // A keyword-gated hit inside a longer cell ("DOB 03/15/1934 seen on ...") marks free text, not the column type
-  const partial = hits.filter((h) => !h.contextual);
+  // and so does a value that is only a small part of a sentence ("Call with ... at imran@x.com."): typing
+  // the column by it would swap the whole paragraph for one fake email
+  const partial = hits.filter((h) => !h.contextual && h.match.length >= trimmed.length * 0.5);
   if (partial.length === 0) return null;
   hits.length = 0;
   hits.push(...partial);

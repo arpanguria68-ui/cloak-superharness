@@ -191,10 +191,35 @@ Inside the chat:
 
 Use `--prompt` (repeatable) and `--transcript out.md` to run it without typing, for example in tests.
 
-**The decision model works like SemIf / OpenJev.** It is asked one question per word, with a fixed
-list of options: a person's name, an organisation tied to a person, an address or town, an ID, a
-contact detail, or not personal data. It answers with a probability for each option, so one pass
-gives both "is it personal" and "what kind".
+**The decision model works like SemIf / OpenJev.** Each word gets a yes/no question first: is it
+a person's name or nickname, or a personal detail about someone? Only for a yes comes a second
+question: which kind (an address or home area, a person's name, an organisation tied to a person,
+an ID, or a contact detail). The kind picks the shape of the stand-in.
+
+- **Why two questions:** one question with all six options made `qwen2.5:3b` call every ordinary
+  word personal (19 of 19 in `eval/decision/cases.json`: Mumbai, Kubernetes, Jira). Small models
+  rarely pick the last option and lean towards "B". With yes/no, and "yes" as option B, it flags 5
+  of 19 and misses none at the default cut-off of 0.3. A personal word costs two calls.
+- **Which model:** `gemma4:e2b-it-qat` (Google's 4-bit build of Gemma 4 E2B), measured against
+  `qwen2.5:3b` and five other small models on the four sets in `eval/decision` (184 personal words,
+  134 ordinary ones), with the hints below, at the cut-off of 0.3:
+
+  | Model | Personal words missed | Ordinary words flagged | One question, 4 ARM cores |
+  |---|---|---|---|
+  | `gemma4:e2b-it-qat` | 1 | 20 | about 1.0 s |
+  | `qwen2.5:3b` | 2 | 40 | about 1.2 s |
+
+  The question's wording matters as much as the model. Asked "a specific private individual?",
+  Gemma 4 answered no to plain first names (22 of 93 missed); asked "a person's name or a personal
+  detail?", it missed none. Gemma 3 4B, Nemotron 3 Nano 4B, Nemotron 3.5 Bolt and Qwen 3.5 4B were
+  slower on this CPU (5 to 14 s a word) or missed more. Rerun with `eval/decision/bench-prompts.mjs`
+  (wordings) and `bench-qwen.mjs` (both questions) after changing the model or the questions.
+- **Hints before the model:** the words just before a candidate settle three cases with no model
+  call: a home area ("lives in X", "moved to X", "flat in X"), an organisation of theirs ("works at
+  X", "banks with X", "her doctor at X") and a reference code (capitals then 4+ digits). The model
+  reads "works at HDFC" as the bank. On the larger generated set (`make-cases.mjs`) this took missed
+  personal words from 14 of 93 to 2 (dev) and from 4 of 54 to 0 (held out). Ordinary words still
+  flagged: about a third, mostly famous people and job titles; add the ones you use to Keep.
 
 - **Which words it is asked about:** capitalised runs, words with letters beyond ASCII ("bjørn",
   "ångström-lindqvist"), the words after cues such as "ask", "for", "neighbour" or "mrs.", and
@@ -235,7 +260,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | Variable | Default | What it does |
 |---|---|---|
 | `CLOAK_DECISION_METHOD` | `auto` | `logprobs`, `json` or `auto`, as `--decision-method` above |
-| `CLOAK_DECISION_THRESHOLD` | `0.5` | Cloak a word when P(personal) is at least this |
+| `CLOAK_DECISION_THRESHOLD` | `0.3` | Cloak a word when P(personal) is at least this |
 | `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
 | `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
 | `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits); questions already with the model finish and their answers are used next time |
@@ -592,20 +617,73 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 **Known limits before real customer data**
 - **Single VM.** Login sessions and MCP sessions live in memory, so a restart signs users out and clients reconnect. Stores are JSON files, fine for a pilot with tens of users, but there is no high availability or horizontal scaling.
-- **Backups are manual.** Copy `deploy/oracle/data/vault` and `.env` regularly; vaults cannot be opened without `CLOAK_VAULT_PASSPHRASE`.
+- **Backups:** `deploy/oracle/backup.sh` makes a daily archive encrypted to your own GnuPG key; `scripts/pull-backup.sh` copies it off the server and tests the restore. Setup in [deploy/oracle/README-backups.md](deploy/oracle/README-backups.md).
 - **Pin `OLLAMA_IMAGE`** to a specific version for reproducible deploys. `latest` is the default.
 - **CPU models are slow.** Replies take seconds and a 3B model is weak at judging columns in short files; unsure columns are flagged for the user. Use a provider key or a GPU for real workloads.
 - **Admin sign-in is password-only.** There is no SSO or two-factor authentication.
-- **No external monitoring or alerting.** The container healthcheck and `/api/health` are the hooks to wire into one.
+- **Monitoring:** `.github/workflows/uptime.yml` checks `/healthz` (public, no details), the home page, the MCP sign-in metadata and the certificate every 15 minutes; a failed run emails you. Set the `CLOAK_URL` repository variable.
+- **Legal pages:** `/privacy`, `/terms` and `/dpa` are drafts filled from `CLOAK_LEGAL_*`; they show a Draft notice until the operator and contact are set. Have them reviewed by a lawyer.
 - **Tested on x86.** The ARM64 image was only built and started under emulation, so run `scripts/post-deploy-check.mjs` on the real A1 VM after the first deploy.
 - **A forgotten admin password** is recovered with `CLOAK_ADMIN_RESET=true` for one restart (see `.env.example`).
 
 **What to expect from the free VM**
 - On 4 ARM cores, a 3B model answers at roughly 8–12 tokens per second and the 1.5B guard and classifier at about twice that. That's fine for testing; use a provider key on the Gateway card for production speed.
-- The decision model asks one question per word the rules didn't catch. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (for example to 0.95) in `.env` and run `docker compose up -d`. Speed and accuracy of `qwen2.5:3b` on the A1 VM are not measured yet. After a reboot, the first prompt also waits for the model to load.
+- The decision model asks about each word the rules didn't catch: yes/no, then the kind for a yes. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (default 0.3; for example 0.6) in `.env` and run `docker compose up -d`. Measured on the A1 VM with `qwen2.5:3b`: about 1 s per ordinary word and 2.3 s per personal word (`eval/decision/`). After a reboot, the first prompt also waits for the model to load.
 - Only `CLOAK_DOMAIN` is accepted as a host name. The app, Ollama and the vault are never exposed directly.
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
 - Updating: `git pull && docker compose up -d --build`.
+
+## Sign in with an identity provider (OIDC)
+
+Cloak's own accounts (username and password) always work. You can also let people sign in through an
+OpenID Connect provider. The free, open-source choice is **Keycloak** (a CNCF project). Auth0, Okta,
+Entra ID, Google, Authentik and Zitadel work the same way. When it is set up, the sign-in screen and the
+remote MCP connector's sign-in page (`/oauth/authorize`, used by Claude, ChatGPT and other MCP clients)
+both show **Sign in with SSO**. Connector tokens and Cloak keys then belong to that person, with their
+own vault, traffic and quotas.
+
+- **The first sign-in creates a Cloak account** with the role `user` and a free username taken from the
+  provider. The account is linked by the provider's issuer and subject, never by username or email, so a
+  provider account can't take over a local one.
+- **Admins** are people whose **verified** email is in `CLOAK_OIDC_ADMIN_EMAILS`, or who are in a group
+  in `CLOAK_OIDC_ADMIN_GROUPS`. Groups are read from the claim `CLOAK_OIDC_GROUPS_CLAIM` (default
+  `groups`; a dot path such as `realm_access.roles`, or Auth0's full URL claim name, also works). If
+  the provider stops granting admin, the admin role it gave is taken back. An admin role given by hand stays.
+- **Who may sign in at all:** `CLOAK_OIDC_ALLOWED_DOMAINS` (verified email domains) and
+  `CLOAK_OIDC_ALLOWED_GROUPS` are optional limits. Use them with public providers such as Google.
+- **Security:** authorization code flow with PKCE, `state` tied to the browser by a short-lived cookie,
+  a `nonce`, and the ID token's signature checked against the provider's keys, along with its issuer,
+  audience and expiry. `alg: none` and HMAC tokens are refused.
+
+```
+CLOAK_OIDC_ISSUER=https://cloak.example.com/kc/realms/cloak
+CLOAK_OIDC_CLIENT_ID=cloak-web
+CLOAK_OIDC_CLIENT_SECRET=...               # from .env only, never in code
+CLOAK_OIDC_ADMIN_EMAILS=you@example.com
+CLOAK_OIDC_ADMIN_GROUPS=cloak-admins
+CLOAK_PUBLIC_URL=https://cloak.example.com  # callback: <CLOAK_PUBLIC_URL>/api/auth/oidc/callback
+```
+
+**Keycloak on the Oracle VM:** add `keycloak` to `COMPOSE_PROFILES` in `deploy/oracle/.env`. `setup.sh`
+fills in the Keycloak and client secrets. Set `CLOAK_OIDC_ISSUER=https://<domain>/kc/realms/cloak` and
+`CLOAK_OIDC_CLIENT_ID=cloak-web`, then run `docker compose up -d`. Caddy serves Keycloak at
+`https://<domain>/kc`, and it imports the `cloak` realm (client, `cloak-admins` group, groups claim) on first
+start. Add people in the console at `/kc/admin` (bootstrap admin `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`;
+change that password there) and put admins in `cloak-admins`. Keycloak needs about 1.5 GB of memory.
+
+**Another provider:** register a web application with the redirect URI
+`https://<domain>/api/auth/oidc/callback` and scopes `openid profile email`, then set its issuer, client
+ID and secret. For Auth0, the issuer is `https://<tenant>.auth0.com` and roles come from an Action that adds a
+namespaced claim (set `CLOAK_OIDC_GROUPS_CLAIM` to that claim name).
+
+## Many users at once: the decision model on vLLM
+
+On a GPU, [vLLM](deploy/vllm/README.md) serves the decision model with continuous batching, so many
+users' questions are answered together instead of waiting in line. Cloak's requests (one-letter answers
+read from `logprobs`) work against vLLM as they are. The Oracle demo VM has no GPU and keeps Ollama or
+llama.cpp. On a buyer's NVIDIA machine, use the `vllm` profile in `deploy/oracle` (Cloak and vLLM on one
+box) or `deploy/vllm` (vLLM on its own GPU host, reached over a private network with an API key). Set
+`DECISION_CONCURRENCY` to 16-64 with vLLM.
 
 ## Licence
 

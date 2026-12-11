@@ -6,6 +6,7 @@ import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
 import { callContext, markFirstToken } from "./gateway-traffic.js";
+import { addText, emptyMix } from "./content-profile.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
 import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
@@ -13,6 +14,8 @@ import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
+import { cloakImage, DocumentBlockedError, type OcrClient } from "./image-cloak.js";
+import { textOnlyNote, type DocumentGate } from "./documents.js";
 
 /**
  * Anthropic Messages API (/v1/messages) through Cloak, so Claude Code (ANTHROPIC_BASE_URL), the
@@ -34,6 +37,8 @@ export interface MessagesError extends Error {
 
 export interface AnthropicCtx {
   authenticate: (req: Request) => { key: InternalKey; conn: Connection };
+  /** fair share of the checks per person (owner-gate.ts) */
+  ownerGate?: import("./owner-gate.js").OwnerGate;
   report: (key: InternalKey, req: Request, info: { keyId: string; owner: string; replaced: number; blocked?: string; ms: number; stream: boolean }) => void;
   upstream: (conn: Connection) => { base: string; headers: Record<string, string> };
   vaultFor: (owner: string) => CloakState;
@@ -41,6 +46,10 @@ export interface AnthropicCtx {
   classify: InjectionClassifier;
   /** optional custom model for personal data in typed text */
   textModel?: TextModelSeeder;
+  /** OCR sidecar: base64 images a key allows are cloaked instead of passed through */
+  ocr?: OcrClient;
+  /** what kind of document each image is, and the policy for it (documents.ts) */
+  documents?: DocumentGate;
   /** the gateway's system prompt for forwarded requests (system-note.ts) */
   systemNote?: string;
   /** gateway error class (status, message, type, code) */
@@ -104,6 +113,7 @@ const isMedia = (b: Block) => b.type === "image" || (b.type === "document" && b.
 function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: AnthropicCtx["makeError"]) {
   const slots: Slot[] = [];
   const toolInputs: Block[] = [];
+  const images: Block[] = [];
   const sys = body.system;
   if (typeof sys === "string") slots.push({ scope: "trusted", get: () => body.system as string, set: (v) => (body.system = v) });
   else if (Array.isArray(sys)) for (const b of sys as Block[]) if (b?.type === "text") slots.push({ scope: "trusted", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
@@ -127,7 +137,10 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
         const src = b.source;
         slots.push({ scope: "data", get: () => src.data ?? "", set: (v) => (src.data = v) });
       } else if (b.type === "document" && b.source?.type === "content" && Array.isArray(b.source.content)) walkContent(b.source.content, "data");
-      else if (isMedia(b)) media(b);
+      else if (isMedia(b)) {
+        media(b);
+        if (b.type === "image" && b.source?.type === "base64" && typeof b.source.data === "string") images.push(b);
+      }
       // thinking / redacted_thinking / server tool blocks: passed through untouched
     }
   };
@@ -138,7 +151,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (typeof m.content === "string") slots.push({ scope, typed: typed && !isHarnessNote(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     else if (Array.isArray(m.content)) walkContent(m.content, scope, typed);
   });
-  return { slots, toolInputs };
+  return { slots, toolInputs, images };
 }
 
 async function mapStrings(v: unknown, fn: (s: string) => Promise<string> | string): Promise<unknown> {
@@ -293,11 +306,35 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
 
   /** Guard, cloak, and say how many values were replaced */
   const prepare = async (req: Request, key: InternalKey, state: CloakState) => {
+    let leave: () => void = () => {};
+    if (ctx.ownerGate) {
+      try {
+        leave = await ctx.ownerGate.enter(key.owner);
+      } catch (e) {
+        throw makeError(429, (e as Error).message, "rate_limit_error");
+      }
+    }
+    try {
+      return await prepareInner(req, key, state);
+    } finally {
+      leave();
+    }
+  };
+  const prepareInner = async (req: Request, key: InternalKey, state: CloakState) => {
     const body = req.body as Record<string, unknown>;
     if (!Array.isArray(body.messages) || body.messages.length === 0) throw makeError(400, "messages: must be a non-empty list.");
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
     const rules = ctx.rulesFor(key.owner);
-    const { slots, toolInputs } = collectAnthropic(body, key, makeError);
+    const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
+    const mix = emptyMix();
+    for (const sl of slots) addText(mix, sl.get());
+    mix.images = images.length;
+    const stages: { modelsMs?: number; imagesMs?: number } = {};
+    const rec0 = callContext(req);
+    if (rec0) {
+      rec0.content = mix;
+      rec0.stages = stages;
+    }
     const querySlots = slots.filter((s) => s.scope === "query");
     const dataSlots = slots.filter((s) => s.scope === "data");
     const queryText = querySlots.map((s) => s.get()).join("\n");
@@ -316,10 +353,13 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     });
     let replaced = 0;
     if (ctx.textModel) {
+      const t0 = Date.now();
       try {
         replaced += (await ctx.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
       } catch (e) {
         throw makeError(503, (e as Error).message, "api_error", "text_model_unavailable");
+      } finally {
+        stages.modelsMs = Date.now() - t0;
       }
     }
     for (const s of slots) {
@@ -335,6 +375,35 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         replaced += enc.matchCount;
         return enc.cloaked;
       });
+    }
+    if (ctx.ocr && images.length) {
+      const t0 = Date.now();
+      for (const b of images) {
+        const src = b.source!;
+        let r;
+        try {
+          r = await cloakImage(Buffer.from(String(src.data), "base64"), state, ctx.ocr, ctx.textModel, { documents: ctx.documents });
+        } catch (e) {
+          if (e instanceof DocumentBlockedError) {
+            (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
+            throw makeError(422, e.message, "invalid_request_error", "document_blocked");
+          }
+          throw makeError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "api_error", "ocr_unavailable");
+        }
+        if (r.cached) mix.imagesCached++;
+        replaced += r.replaced;
+        if (r.document) (mix.documents ??= []).push({ type: r.document.document.type, action: r.document.action, confidence: r.document.document.confidence });
+        if (r.textOnly && r.document) {
+          const text = textOnlyNote(r.document.document, r.text);
+          delete b.source;
+          b.type = "text";
+          b.text = text;
+        } else if (r.replaced) {
+          src.data = r.image.toString("base64");
+          src.media_type = "image/png";
+        }
+      }
+      stages.imagesMs = Date.now() - t0;
     }
     // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
     return { blocked: undefined, rules, replaced, sentText: slots.map((s) => s.get()).join("\n") };

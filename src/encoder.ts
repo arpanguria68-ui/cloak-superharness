@@ -6,7 +6,7 @@ import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
-import { detectRegexHits } from "./regex.js";
+import { detectRegexHits, LOOPBACK } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
 
 // v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
@@ -18,6 +18,9 @@ export interface EncodeValueOpts {
   fakeCompany?: string;
   stateCode?: string;
   handlingOverride?: HandlingMode;
+  /** words of other real names in the same text, not yet in the vault: a person's stand-in never
+   *  reuses one ("Neha Bose, Karan Mehra" made Karan "Neha Mukherjee") */
+  avoidNameWords?: Iterable<string>;
 }
 
 function hasUsableSubstringOverlap(real: string, fake: string): boolean {
@@ -45,6 +48,12 @@ function hasUsableSubstringOverlap(real: string, fake: string): boolean {
  * (gmail.com, example.com) only the part before "@" counts: the fake may share or keep the domain.
  */
 function leaksReal(real: string, fake: string, concept: string): boolean {
+  // a stand-in name never keeps a word of the real one, however short ("Meera Iyer" -> "Saanvi Iyer"
+  // kept the surname: the 5-letter overlap check below misses names of 4 letters or fewer)
+  if (concept === "PersonName") {
+    const words = new Set(nameWords(fake));
+    if (nameWords(real).some((w) => w.length >= 2 && words.has(w))) return true;
+  }
   if (concept === "Email") {
     const at = real.lastIndexOf("@");
     const fat = fake.lastIndexOf("@");
@@ -53,6 +62,99 @@ function leaksReal(real: string, fake: string, concept: string): boolean {
     }
   }
   return hasUsableSubstringOverlap(real, fake);
+}
+
+/** Lower-case words of a person name ("Meera  R. Iyer" -> ["meera", "r", "iyer"]) */
+const nameWords = (name: string): string[] => name.toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, "")).filter(Boolean);
+
+/** The real name's words mapped to its stand-in's: first to first, last to last, middles by position */
+function nameWordMap(real: string, fake: string): Map<string, string> | null {
+  const r = nameWords(real);
+  const f = nameWords(fake);
+  if (r.length < 2 || f.length < 2) return null;
+  const map = new Map<string, string>();
+  // a middle word maps only to a middle word of the stand-in (else "I'm Tanvi Shah" -> "Shreya Gill"
+  // mapped both "tanvi" and "shah" to "gill": "gill.gill@")
+  r.forEach((w, i) => {
+    const to = i === 0 ? f[0] : i === r.length - 1 ? f[f.length - 1] : i < f.length - 1 ? f[i] : undefined;
+    if (to && !map.has(w)) map.set(w, to);
+  });
+  return map;
+}
+
+/** The part of an address before "@", split into words and the separators between them */
+function emailLocalParts(email: string): { words: string[]; seps: string[] } | null {
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return null;
+  const pieces = email.slice(0, at).split(/([._-]+)/);
+  const words = pieces.filter((_, i) => i % 2 === 0);
+  if (!words.length || words.some((w) => !/^\p{L}+$/u.test(w))) return null;
+  return { words, seps: pieces.filter((_, i) => i % 2 === 1) };
+}
+
+/** Each word of an address built from a name, in the stand-in's words; null unless every word is one of
+ *  the name's words or initials, and at least one is a whole word ("m.iyer", "meera_iyer", "meera") */
+function mapLocalWords(words: string[], map: Map<string, string>): string[] | null {
+  const out: string[] = [];
+  for (const w of words.map((x) => x.toLowerCase())) {
+    const whole = map.get(w);
+    if (whole) out.push(whole);
+    else if (w.length === 1) {
+      const key = [...map.keys()].find((k) => k[0] === w);
+      if (!key) return null;
+      out.push(map.get(key)![0]);
+    } else return null;
+  }
+  return words.some((w) => w.length > 1 && map.has(w.toLowerCase())) ? out : null;
+}
+
+/**
+ * The part before "@" for an address built from a name that is already cloaked: "meera.iyer@…" when
+ * "Meera Iyer" became "Pallavi Dubey" gives "pallavi.dubey". Without it the model saw "Pallavi Dubey
+ * (harsh.mukherjee@example.org)", two people, and said the address didn't match the name.
+ */
+function emailLocalFromKnownName(email: string, state: CloakState): string | null {
+  const parts = emailLocalParts(email);
+  if (!parts) return null;
+  // the closest name wins: one with as many words as the address, then the shortest ("Tanvi Shah"
+  // before "I'm Tanvi Shah" for tanvi.shah@)
+  let best: { local: string; score: number } | null = null;
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
+    const map = nameWordMap(rec.real, rec.fake);
+    const out = map && mapLocalWords(parts.words, map);
+    if (!out) continue;
+    const n = nameWords(rec.real).length;
+    const score = (n === parts.words.length ? 0 : 100) + n;
+    if (!best || score < best.score) best = { local: out.map((w, i) => w + (parts.seps[i] ?? "")).join(""), score };
+  }
+  return best?.local ?? null;
+}
+
+/** The other way round: a name whose address was cloaked first takes its stand-in from that address's
+ *  stand-in ("meera.iyer@…" -> "pallavi.dubey@…" makes "Meera Iyer" "Pallavi Dubey") */
+function nameFromKnownEmail(name: string, state: CloakState): string | null {
+  const real = nameWords(name);
+  if (real.length < 2) return null;
+  for (const rec of state.vault.allRecords()) {
+    if (rec.concept !== "Email" || rec.handling !== "replace") continue;
+    const r = emailLocalParts(rec.real);
+    const f = emailLocalParts(rec.fake);
+    // only an address made of the whole name, word for word ("meera.iyer", not "m.iyer")
+    if (!r || !f || r.words.length !== real.length || f.words.length !== real.length) continue;
+    if (!r.words.every((w, i) => w.toLowerCase() === real[i])) continue;
+    return f.words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(" ");
+  }
+  return null;
+}
+
+/** True when a stand-in name holds a word of another real name in the same text. Only the same text:
+ *  a table of thousands of customers holds nearly every common first name, and avoiding them all
+ *  would leave no stand-in names to pick from. */
+function reusesRealNameWord(fake: string, avoidWords?: Iterable<string>): boolean {
+  if (!avoidWords) return false;
+  const avoid = new Set([...avoidWords].map((w) => w.toLowerCase().replace(/[^\p{L}]/gu, "")));
+  return nameWords(fake).some((w) => w.length >= 3 && avoid.has(w));
 }
 
 export function encodeValue(
@@ -96,8 +198,15 @@ export function encodeValue(
     realValue: real
   };
 
+  // An address built from a cloaked name (or a name whose address was cloaked first) follows that
+  // stand-in, so the model sees one person; it still passes every guard below
+  const fromName = concept === "Email" ? emailLocalFromKnownName(real, state) : null;
+  const fromEmail = concept === "PersonName" ? nameFromKnownEmail(real, state) : null;
+
   for (let attempt = 0; attempt < 10; attempt++) {
-    const candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
+    let candidate = generateFakeForConcept(concept, baseSeed, ctx, attempt);
+    if (fromName && candidate.includes("@")) candidate = `${fromName}${attempt ? attempt + 1 : ""}${candidate.slice(candidate.lastIndexOf("@"))}`;
+    if (fromEmail && attempt === 0) candidate = fromEmail;
     if (!candidate || candidate === "[SUPPRESSED]") continue;
     // 1. No-leak guard
     if (leaksReal(real, candidate, concept)) continue;
@@ -107,6 +216,8 @@ export function encodeValue(
     // 3. A fake must never be someone's real value: a patient's stand-in that is also a real
     //    customer's name would put that customer next to the patient's data
     if (state.vault.isKnownReal(candidate)) continue;
+    // 4. nor reuse a word of another real person's name in the same text
+    if (concept === "PersonName" && reusesRealNameWord(candidate, opts?.avoidNameWords)) continue;
 
     state.vault.put(real, candidate, concept, handling);
     return candidate;
@@ -156,6 +267,9 @@ function knownAsOther(value: string, state: CloakState): boolean {
   return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.handling === "replace" && r.real.trim().toLowerCase() === v);
 }
 
+// An email address in free text (a UPI id like name@okbank has no dot after the "@" and is not one)
+const EMAIL_SPAN = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
+
 function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
@@ -164,13 +278,20 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
   // 1. Single-pass non-overlapping replacement against original text so shorter vault entries
   //    never double-cloak inside an already-substituted synthetic token.
   const claimed: Array<{ start: number; end: number; fake: string }> = [];
-  const overlapsClaimed = (s: number, e: number) => claimed.some((c) => s < c.end && e > c.start);
+  // Email addresses are held back whole first: a name or a remembered value inside one ("priya" in
+  // priya@corp.in) must not replace a piece of it ("Kiara Saxena@corp.in"). They are cloaked whole
+  // after the names (1a2), so an address built from a name follows that name's stand-in.
+  const emails = [...working.matchAll(EMAIL_SPAN)].map((m) => ({ start: m.index!, end: m.index! + m[0].length, value: m[0] }));
+  const overlapsClaimed = (s: number, e: number) =>
+    claimed.some((c) => s < c.end && e > c.start) || emails.some((c) => s < c.end && e > c.start);
 
   // 1a. Whole person names claim their span FIRST. If vault replay ran first, a first-name-only
   //     vault entry ("Rahul") would split "Rahul Mehta" and leave the real surname uncloaked.
   //     Offline rules (honorifics, surnames, known first names, person cues). Names in prose belong
   //     to other people, so they're seeded by value (an existing PersonName entry is reused).
-  for (const detected of detectPersonNames(working)) {
+  const detectedNames = detectPersonNames(working);
+  const textNameWords = detectedNames.flatMap((d) => nameWords(d.match));
+  for (const detected of detectedNames) {
     // Prefer a known PersonName inside the run ("Escalate Aarav Sharma" -> "Aarav Sharma") so the
     // fake matches the one the structured column already produced
     let hit = detected;
@@ -191,9 +312,17 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
     // Already known as something else (a company from the rules file or a model: "Blue Harbour"):
     // leave it to the replay below, so it keeps its own fake instead of gaining a person's name
     if (!state.vault.getByReal("PersonName", hit.match) && knownAsOther(hit.match, state)) continue;
-    const fake = encodeValue(hit.match, "PersonName", state);
+    const fake = encodeValue(hit.match, "PersonName", state, { avoidNameWords: textNameWords });
     if (!fake || fake === hit.match) continue;
     claimed.push({ start: hit.start, end: hit.end, fake });
+    matches++;
+  }
+
+  // 1a2. The held-back email addresses, each cloaked whole
+  for (const em of emails.splice(0)) {
+    const fake = encodeValue(em.value, "Email", state, { identitySeed: opts?.identitySeed });
+    if (!fake || fake === em.value) continue;
+    claimed.push({ start: em.start, end: em.end, fake });
     matches++;
   }
 
@@ -347,7 +476,8 @@ async function runOpenMasqRaw(
     for (const m of res.matches) {
       // openmasq may "detect" a span holding OUR sentinel ("password=__CLK_RX_0__", a connection
       // string around one). That span is already handled: undo openmasq's rewrite, never vault it.
-      if (SENTINEL_RX.test(m.value) || (m.category && skipCategories?.has(m.category))) {
+      // a loopback address is not personal data either (see LOOPBACK)
+      if (SENTINEL_RX.test(m.value) || LOOPBACK.test(m.value.trim()) || (m.category && skipCategories?.has(m.category))) {
         if (m.placeholder) out = out.split(m.placeholder).join(m.value);
         continue;
       }
@@ -371,7 +501,41 @@ async function runOpenMasqRaw(
  * Pseudonymize free text using @openmasq/redact (rules-only safe path when no NER model is loaded)
  * pre-seeded with our CloakState vault pairs so structured fakes & free-text fakes stay consistent.
  */
+// Guardrail markers ([REDACTED:rule-name], [REMOVED: reason]) are hidden from every detector while text is
+// cloaked: a vault entry or a name detector must never rewrite them (the model would read
+// "[REDACTED:Pooja Das]" as being about a person). Private-use characters hold no letters or digits.
+const MARKER_RX = /\[(?:REDACTED|REMOVED)\b[^\]\n]{0,160}\]/g;
+const MARK_OPEN = "\uE010";
+const MARK_CLOSE = "\uE011";
+const MARK_DIGITS = "\uE000\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009";
+const markIndex = (n: number) => [...String(n)].map((d) => MARK_DIGITS[Number(d)]).join("");
+
+function shieldMarkers(text: string): { text: string; markers: string[] } {
+  if (!text || text.search(MARKER_RX) === -1) return { text, markers: [] };
+  const markers: string[] = [];
+  const shielded = text.replace(MARKER_RX, (m) => `${MARK_OPEN}${markIndex(markers.push(m) - 1)}${MARK_CLOSE}`);
+  return { text: shielded, markers };
+}
+
+function unshieldMarkers(text: string, markers: string[]): string {
+  if (!markers.length) return text;
+  return text.replace(new RegExp(`${MARK_OPEN}([${MARK_DIGITS}]+)${MARK_CLOSE}`, "g"), (whole, digits: string) => {
+    const i = Number([...digits].map((c) => MARK_DIGITS.indexOf(c)).join(""));
+    return markers[i] ?? whole;
+  });
+}
+
 export async function encodeText(
+  text: string,
+  state: CloakState,
+  opts?: { identitySeed?: string }
+): Promise<{ cloaked: string; matchCount: number }> {
+  const shield = shieldMarkers(text);
+  const out = await encodeTextUnshielded(shield.text, state, opts);
+  return { cloaked: unshieldMarkers(out.cloaked, shield.markers), matchCount: out.matchCount };
+}
+
+async function encodeTextUnshielded(
   text: string,
   state: CloakState,
   opts?: { identitySeed?: string }
@@ -400,6 +564,15 @@ const MAX_BATCH_CHARS = 200_000;
  * openmasq pass (≈2ms fixed cost per call) runs once per ~200KB of text instead of once per cell.
  */
 export async function encodeTexts(
+  items: Array<{ text: string; identitySeed?: string }>,
+  state: CloakState
+): Promise<Array<{ cloaked: string; matchCount: number }>> {
+  const shields = items.map((it) => shieldMarkers(it.text));
+  const out = await encodeTextsUnshielded(items.map((it, i) => ({ ...it, text: shields[i].text })), state);
+  return out.map((r, i) => ({ cloaked: unshieldMarkers(r.cloaked, shields[i].markers), matchCount: r.matchCount }));
+}
+
+async function encodeTextsUnshielded(
   items: Array<{ text: string; identitySeed?: string }>,
   state: CloakState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
