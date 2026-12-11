@@ -4781,3 +4781,53 @@ test("84. Decode refuses malformed payloads with 400; the Playground picks a rea
     server.close();
   }
 });
+
+test("85. Custom rules: invalid patterns refused even with whole-word on; redaction markers are not cloaked; word patterns can't backtrack", async () => {
+  const { compileCustomRule } = await import("../src/guardrails.js");
+  const { outsideGuardMarkers } = await import("../src/prompt-models.js");
+  const { parseUserRules } = await import("../src/user-rules.js");
+  const base = { id: "x", name: "x", enabled: true, kind: "regex" as const, scopes: ["query" as const], action: "block" as const, severity: "high" as const };
+
+  // 1. an unclosed "[" used to swallow the whole-word wrapper and compile into something else
+  for (const wholeWord of [true, false]) {
+    assert.throws(() => compileCustomRule({ ...base, pattern: "([unclosed", wholeWord }), /not a valid pattern/, `wholeWord=${wholeWord}`);
+  }
+  // alternation is grouped, so whole-word applies to every branch
+  const alt = compileCustomRule({ ...base, pattern: "foo|bar", wholeWord: true });
+  assert.ok(alt.test("a foo b"));
+  assert.ok(!compileCustomRule({ ...base, pattern: "foo|bar", wholeWord: true }).test("barx and xfoo"), "no partial words on either branch");
+
+  // 2. findings only inside a marker are dropped, others kept
+  const detect = outsideGuardMarkers(async () => [{ text: "t1-codenames", label: "PERSON" }, { text: "Aarav", label: "PERSON" }]);
+  assert.deepEqual((await detect("Ask about [REDACTED:t1-codenames] and Aarav")).map((s) => s.text), ["Aarav"]);
+  assert.deepEqual((await detect("t1-codenames outside [REDACTED:t1-codenames]")).map((s) => s.text), ["t1-codenames"], "kept when it also appears outside");
+  assert.equal((await detect("no markers here")).length, 2, "untouched without markers");
+
+  // end to end: a redact rule, a detector that would take the rule name for a person, a chat
+  const { app } = createApp({
+    auth: "off", salt: "marker-salt", usersPath: null, gatewayPath: null, guardrailsPath: null,
+    textDetector: async (t: string) => (t.includes("t1-codenames") ? [{ text: "t1-codenames", label: "PERSON" }] : [])
+  } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  try {
+    const current = await (await fetch(`${url}/api/guardrails`)).json();
+    const rules = [...current.rules, { name: "T1 codenames", kind: "keyword", keywords: ["Project Bluebird"], action: "redact", scopes: ["query"], severity: "medium", enabled: true }];
+    assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules }) })).status, 200);
+    const bad = [...current.rules, { name: "bad", kind: "regex", pattern: "([unclosed", action: "block", scopes: ["query"], severity: "high" }];
+    assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules: bad }) })).status, 400, "API refuses it too");
+    const r = await fetch(`${url}/api/v2/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ query: "One sentence about Project Bluebird.", rawText: "Id,Notes\n1,Sync", provider: { provider: "mock" } }) });
+    assert.equal(r.status, 200);
+    const trace = (await r.json()).trace;
+    assert.match(trace.cloakedQuery, /\[REDACTED:t1-codenames\]/, "the marker reaches the model intact");
+    assert.doesNotMatch(trace.cloakedQuery, /Bluebird/, "and the phrase is still gone");
+  } finally {
+    server.close();
+  }
+
+  // 3. hidden-word patterns get the same backtracking guard as the guardrail editor
+  assert.throws(() => parseUserRules("## Hide\n- /(a+)+b/", "x.md"), /nested quantifiers/);
+  assert.throws(() => parseUserRules(`## Block\n- /${"a".repeat(301)}/`, "x.md"), /longer than 300/);
+  assert.equal(parseUserRules("## Hide\n- /EMP-\\d{5}/ (id)", "x.md").hide.length, 1, "ordinary patterns still fine");
+});

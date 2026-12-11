@@ -20,7 +20,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import type { GuardRule } from "./guardrails.js";
+import { looksCatastrophic, type GuardRule } from "./guardrails.js";
 import type { TextDetector, TextSpan } from "./text-model.js";
 
 export interface HideRule {
@@ -54,6 +54,10 @@ const MAX_GUIDANCE = 2000;
 function asPattern(raw: string, where: string): RegExp | undefined {
   const m = raw.match(/^\/(.+)\/([imsu]*)$/);
   if (!m) return undefined;
+  if (m[1].length > 300) throw new Error(`${where}: "${raw.slice(0, 40)}…" is longer than 300 characters`);
+  // Same guard as the guardrail editor: these run on every request, so a pattern that backtracks
+  // catastrophically could stall the server on a crafted message
+  if (looksCatastrophic(m[1])) throw new Error(`${where}: "${raw}" has nested quantifiers (catastrophic backtracking risk)`);
   try {
     return new RegExp(m[1], m[2].includes("i") ? m[2] : m[2] + "i");
   } catch (e) {

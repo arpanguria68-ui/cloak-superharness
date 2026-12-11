@@ -11,6 +11,7 @@
  * Both only ADD to the rules: what they find is seeded in the vault, so the normal encoder replaces it
  * with consistent fakes everywhere it appears. With both set up, their findings are combined.
  */
+import { GUARD_MARKER_RX } from "./guardrails.js";
 import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
 import { contentRoutingFromEnv, modelView, textKind } from "./content-profile.js";
 import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
@@ -120,6 +121,20 @@ export function routed(detect: TextDetector): TextDetector {
   };
 }
 
+/**
+ * Findings that occur only inside a guardrail marker are dropped. Otherwise a rule's name in
+ * "[REDACTED:t1-codenames]" can be taken for a person and swapped, and the model reads
+ * "[REDACTED:Pooja Das]" as being about someone.
+ */
+export function outsideGuardMarkers(detect: TextDetector): TextDetector {
+  return async (text, info) => {
+    const spans = await detect(text, info);
+    if (text.search(GUARD_MARKER_RX) === -1) return spans;
+    const rest = text.replace(GUARD_MARKER_RX, (m) => " ".repeat(m.length)).toLowerCase();
+    return spans.filter((s) => s.text.trim() !== "" && rest.includes(s.text.trim().toLowerCase()));
+  };
+}
+
 /** A model's findings minus the words on the Keep list */
 function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextDetector {
   return async (text, info) => (await detect(text, info)).filter((s) => !isKept(s.text));
@@ -176,5 +191,5 @@ export function promptSeederFromEnv(
   }
 
   if (!parts.length) return undefined;
-  return textModelSeeder(combineDetectors(parts), { required: parts.some((p) => p.required) });
+  return textModelSeeder(outsideGuardMarkers(combineDetectors(parts)), { required: parts.some((p) => p.required) });
 }

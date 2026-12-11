@@ -236,7 +236,7 @@ function detectHighEntropy(text: string): Span[] {
 const compiled = new Map<string, RegExp | null>();
 
 /** Reject patterns likely to backtrack catastrophically: a quantified group that is itself quantified. */
-function looksCatastrophic(pattern: string): boolean {
+export function looksCatastrophic(pattern: string): boolean {
   return /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]/.test(pattern) || /(\.\*){2,}/.test(pattern);
 }
 
@@ -254,6 +254,14 @@ export function compileCustomRule(rule: GuardRule): RegExp {
     if (!source) throw new Error("regex rule needs a pattern");
     if (source.length > 300) throw new Error("pattern longer than 300 characters");
     if (looksCatastrophic(source)) throw new Error("pattern has nested quantifiers (catastrophic backtracking risk)");
+    // Check the pattern on its own: once wrapped for whole-word matching, a stray "[" or "(" can swallow
+    // the wrapper and turn an invalid pattern into a valid one that matches something else
+    try {
+      new RegExp(source, "u");
+    } catch (err) {
+      throw new Error(`not a valid pattern (${(err as Error).message.replace(/^Invalid regular expression: /, "")})`);
+    }
+    source = `(?:${source})`;
   }
   if (rule.wholeWord !== false) source = `(?<![\\p{L}\\p{N}_])${source}(?![\\p{L}\\p{N}_])`;
   const rx = new RegExp(source, `gu${rule.caseSensitive ? "" : "i"}`);
@@ -486,6 +494,9 @@ export function mergeReports(a: GuardReport, b: GuardReport): GuardReport {
 // ---------------------------------------------------------------- local-model pass (async)
 
 const MODEL_REMOVED = "[REMOVED: possible prompt injection]";
+
+/** The markers guardrails leave in place of what they remove: [REDACTED:rule-name], [REMOVED: reason] */
+export const GUARD_MARKER_RX = /\[(?:REDACTED|REMOVED)\b[^\]\n]{0,160}\]/g;
 
 export interface ModelTextCheck {
   finding?: GuardFinding;
