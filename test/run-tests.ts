@@ -4615,3 +4615,27 @@ test("80. Launch basics: security headers, public /healthz, legal pages filled f
   const html = renderLegal("{{DRAFT}}<p>{{OPERATOR}} {{CONTACT}} {{REVIEW_DAYS}} {{UNKNOWN}}</p>", info);
   assert.equal(html, "<p>Acme &lt;Labs&gt; dpo@acme.test 7 {{UNKNOWN}}</p>", "escaped, no draft notice once set");
 });
+
+test("81. Directory readiness: loopback redirects match on any port (RFC 8252), other redirects exactly; tools carry titles and safety hints", async () => {
+  const { redirectMatches } = await import("../src/oauth.js");
+  assert.equal(redirectMatches("http://localhost/callback", "http://localhost:3118/callback"), true);
+  assert.equal(redirectMatches("http://127.0.0.1:5000/callback", "http://127.0.0.1:61234/callback"), true);
+  assert.equal(redirectMatches("http://localhost/callback", "http://127.0.0.1:3118/callback"), false, "host must match");
+  assert.equal(redirectMatches("http://localhost/callback", "http://localhost:3118/other"), false, "path must match");
+  assert.equal(redirectMatches("https://claude.ai/api/mcp/auth_callback", "https://claude.ai/api/mcp/auth_callback"), true);
+  assert.equal(redirectMatches("https://claude.ai/api/mcp/auth_callback", "https://claude.ai:8443/api/mcp/auth_callback"), false, "https is exact");
+  assert.equal(redirectMatches("http://localhost/cb", "http://localhost.evil.com/cb"), false);
+
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/mcp.ts", import.meta.url), "utf8");
+  const tools = [...src.matchAll(/name: "([a-z_]+)",\s*\n\s*title: "([^"]+)"/g)];
+  assert.ok(tools.length >= 8);
+  for (const t of tools) {
+    const rest = src.slice(t.index!, t.index! + 2500);
+    const ann = rest.match(/annotations: \{([^}]*)\}/);
+    assert.ok(ann, `${t[1]} has annotations`);
+    assert.match(ann![1], /readOnlyHint: (true|false)/, `${t[1]} readOnlyHint`);
+    if (/readOnlyHint: false/.test(ann![1])) assert.match(ann![1], /destructiveHint: (true|false)/, `${t[1]} destructiveHint`);
+  }
+  assert.match(src.slice(src.indexOf('name: "reveal_to_file"'), src.indexOf('name: "reveal_to_file"') + 2500), /destructiveHint: true/, "overwriting a file is destructive");
+});

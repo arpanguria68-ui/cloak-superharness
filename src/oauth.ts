@@ -77,6 +77,22 @@ export function validRedirectUri(u: unknown): boolean {
   return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !["javascript:", "data:", "file:", "vbscript:", "blob:", "about:"].includes(url.protocol);
 }
 
+/**
+ * A registered redirect matches exactly, or, for loopback http (native apps such as Claude Code),
+ * with any port: RFC 8252 section 7.3 says the server must allow any port at request time.
+ */
+export function redirectMatches(registered: string, requested: string): boolean {
+  if (registered === requested) return true;
+  try {
+    const a = new URL(registered);
+    const b = new URL(requested);
+    const loop = (u: URL) => u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+    return loop(a) && loop(b) && a.hostname === b.hostname && a.pathname === b.pathname && a.search === b.search;
+  } catch {
+    return false;
+  }
+}
+
 export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Request) => string } {
   let clients: Record<string, Client> = {};
   let refreshes: Refresh[] = [];
@@ -173,7 +189,7 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
     const client = clients[String(q.client_id ?? "")];
     if (!client) return { ok: false as const, error: "Unknown client. Add the connector again so it can register." };
     const redirectUri = String(q.redirect_uri ?? "");
-    if (!client.redirect_uris.includes(redirectUri)) return { ok: false as const, error: "This redirect address isn't registered for the client." };
+    if (!client.redirect_uris.some((r) => redirectMatches(r, redirectUri))) return { ok: false as const, error: "This redirect address isn't registered for the client." };
     if (q.response_type !== "code") return { ok: false as const, error: "Only the authorization code flow is supported." };
     if (q.code_challenge_method !== "S256" || typeof q.code_challenge !== "string" || q.code_challenge.length < 43) return { ok: false as const, error: "PKCE (S256) is required." };
     return { ok: true as const, client, redirectUri, challenge: q.code_challenge as string, state: typeof q.state === "string" ? q.state : undefined, resource: typeof q.resource === "string" ? q.resource : undefined };

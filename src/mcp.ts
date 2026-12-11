@@ -149,7 +149,8 @@ const LOCAL_TOOLS: Tool[] = [
       },
       required: ["content", "path"]
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    // destructive: with overwrite it replaces an existing file
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
   },
   {
     name: "cloak_status",
