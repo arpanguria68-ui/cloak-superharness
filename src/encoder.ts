@@ -501,7 +501,41 @@ async function runOpenMasqRaw(
  * Pseudonymize free text using @openmasq/redact (rules-only safe path when no NER model is loaded)
  * pre-seeded with our CloakState vault pairs so structured fakes & free-text fakes stay consistent.
  */
+// Guardrail markers ([REDACTED:rule-name], [REMOVED: reason]) are hidden from every detector while text is
+// cloaked: a vault entry or a name detector must never rewrite them (the model would read
+// "[REDACTED:Pooja Das]" as being about a person). Private-use characters hold no letters or digits.
+const MARKER_RX = /\[(?:REDACTED|REMOVED)\b[^\]\n]{0,160}\]/g;
+const MARK_OPEN = "\uE010";
+const MARK_CLOSE = "\uE011";
+const MARK_DIGITS = "\uE000\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009";
+const markIndex = (n: number) => [...String(n)].map((d) => MARK_DIGITS[Number(d)]).join("");
+
+function shieldMarkers(text: string): { text: string; markers: string[] } {
+  if (!text || text.search(MARKER_RX) === -1) return { text, markers: [] };
+  const markers: string[] = [];
+  const shielded = text.replace(MARKER_RX, (m) => `${MARK_OPEN}${markIndex(markers.push(m) - 1)}${MARK_CLOSE}`);
+  return { text: shielded, markers };
+}
+
+function unshieldMarkers(text: string, markers: string[]): string {
+  if (!markers.length) return text;
+  return text.replace(new RegExp(`${MARK_OPEN}([${MARK_DIGITS}]+)${MARK_CLOSE}`, "g"), (whole, digits: string) => {
+    const i = Number([...digits].map((c) => MARK_DIGITS.indexOf(c)).join(""));
+    return markers[i] ?? whole;
+  });
+}
+
 export async function encodeText(
+  text: string,
+  state: CloakState,
+  opts?: { identitySeed?: string }
+): Promise<{ cloaked: string; matchCount: number }> {
+  const shield = shieldMarkers(text);
+  const out = await encodeTextUnshielded(shield.text, state, opts);
+  return { cloaked: unshieldMarkers(out.cloaked, shield.markers), matchCount: out.matchCount };
+}
+
+async function encodeTextUnshielded(
   text: string,
   state: CloakState,
   opts?: { identitySeed?: string }
@@ -530,6 +564,15 @@ const MAX_BATCH_CHARS = 200_000;
  * openmasq pass (≈2ms fixed cost per call) runs once per ~200KB of text instead of once per cell.
  */
 export async function encodeTexts(
+  items: Array<{ text: string; identitySeed?: string }>,
+  state: CloakState
+): Promise<Array<{ cloaked: string; matchCount: number }>> {
+  const shields = items.map((it) => shieldMarkers(it.text));
+  const out = await encodeTextsUnshielded(items.map((it, i) => ({ ...it, text: shields[i].text })), state);
+  return out.map((r, i) => ({ cloaked: unshieldMarkers(r.cloaked, shields[i].markers), matchCount: r.matchCount }));
+}
+
+async function encodeTextsUnshielded(
   items: Array<{ text: string; identitySeed?: string }>,
   state: CloakState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {

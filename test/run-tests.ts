@@ -4826,6 +4826,16 @@ test("85. Custom rules: invalid patterns refused even with whole-word on; redact
     server.close();
   }
 
+  // the encoder never rewrites a marker, even for a value it would cloak everywhere else
+  const st = new CloakState({ salt: "marker-enc" });
+  const enc = await encodeText("Call Aarav Sharma about [REDACTED:Aarav Sharma] and [REMOVED: Aarav Sharma note]", st);
+  assert.doesNotMatch(enc.cloaked.split("[REDACTED")[0], /Aarav/, "cloaked outside the marker");
+  assert.match(enc.cloaked, /\[REDACTED:Aarav Sharma\] and \[REMOVED: Aarav Sharma note\]$/, "markers untouched");
+  const batch = await encodeTexts([{ text: "Mail Aarav Sharma [REDACTED:Aarav Sharma]" }, { text: "plain" }], st);
+  assert.match(batch[0].cloaked, /\[REDACTED:Aarav Sharma\]$/);
+  assert.doesNotMatch(batch[0].cloaked.replace("[REDACTED:Aarav Sharma]", ""), /Aarav/);
+  assert.equal(batch[1].cloaked, "plain");
+
   // 3. hidden-word patterns get the same backtracking guard as the guardrail editor
   assert.throws(() => parseUserRules("## Hide\n- /(a+)+b/", "x.md"), /nested quantifiers/);
   assert.throws(() => parseUserRules(`## Block\n- /${"a".repeat(301)}/`, "x.md"), /longer than 300/);
