@@ -36,7 +36,7 @@ import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
-import { checkLmStudioHealth, providerConfigError } from "./providers.js";
+import { checkLmStudioHealth, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
 import { runVariant2 } from "./variants/variant2.js";
@@ -828,7 +828,7 @@ export function createApp(opts?: {
       vaultEpoch: state.vault.epoch,
       promptCacheSize: state.promptCache.size(),
       answerCacheSize: state.answerCache.size(),
-      lmStudio: lm,
+      lmStudio: { ...lm, playgroundModel: lm.reachable ? pickPlaygroundModel(lm.models) : null },
       langsmith: getLangSmithEnvStatus(),
       langfuse: getLangfuseEnvStatus()
     });
@@ -1081,7 +1081,28 @@ export function createApp(opts?: {
         allowHybridFuzzy?: boolean;
         exportFormat?: "json" | "csv" | "xlsx";
       };
+      // A payload file is { columns: [{ name }...], rows: [...] }; anything else is the caller's mistake, not a crash
+      const payloadShapeError = (p: unknown, where: string): string | null => {
+        const o = p as { columns?: unknown; rows?: unknown } | null;
+        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Cloak payload object (the "Encoded Payload (.json)" download).`;
+        if (!Array.isArray(o.columns) || !o.columns.every((c) => c && typeof (c as { name?: unknown }).name === "string")) {
+          return `${where}.columns must be a list of { name } entries.`;
+        }
+        if (!Array.isArray(o.rows)) return `${where}.rows must be a list.`;
+        return null;
+      };
+      if (payloads !== undefined && !Array.isArray(payloads)) {
+        res.status(400).json({ ok: false, error: "payloads must be a list of { sheetName, payload } entries." });
+        return;
+      }
       if (payloads && payloads.length > 0) {
+        for (const [i, entry] of payloads.entries()) {
+          const err = payloadShapeError((entry as { payload?: unknown } | null)?.payload, `payloads[${i}].payload`);
+          if (err) {
+            res.status(400).json({ ok: false, error: err });
+            return;
+          }
+        }
         const decodedSheets = payloads.map((entry, idx) => ({
           sheetName: entry.sheetName || `Sheet${idx + 1}`,
           decoded: decodePayload(entry.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }),
@@ -1116,6 +1137,11 @@ export function createApp(opts?: {
         return;
       }
       if (payload) {
+        const shapeErr = payloadShapeError(payload, "payload");
+        if (shapeErr) {
+          res.status(400).json({ ok: false, error: shapeErr });
+          return;
+        }
         const decoded = decodePayload(payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
         if (!decoded.ok) {
           res.status(400).json(decoded);
@@ -1137,6 +1163,10 @@ export function createApp(opts?: {
           return;
         }
         res.json(decoded);
+        return;
+      }
+      if ((text !== undefined && typeof text !== "string") || (token !== undefined && typeof token !== "string")) {
+        res.status(400).json({ ok: false, error: "text and token must be strings." });
         return;
       }
       if (text !== undefined) {

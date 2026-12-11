@@ -32,7 +32,7 @@
     <div class="sidebar-foot">
       <div class="status-list">
         <span id="vaultBadge" class="badge">Vault: 0 keys</span>
-        <span id="lmBadge" class="badge muted">LM Studio: checking...</span>
+        <span id="lmBadge" class="badge muted">Local models: checking…</span>
         <span id="lfBadge" class="badge muted">Langfuse: off</span>
         <span id="lsBadge" class="badge muted">LangSmith: off</span>
       </div>
@@ -451,8 +451,8 @@
               <div>
                 <label class="field-label">Provider</label>
                 <select id="providerSelect">
-                  <option value="mock">Mock LLM (Zero-Key Local Sim)</option>
-                  <option value="lmstudio">LM Studio (Localhost:1234)</option>
+                  <option value="mock">Mock model (no real model, for offline tests)</option>
+                  <option value="lmstudio">Local models (bundled Ollama / LM Studio)</option>
                   <option value="openai">OpenAI-Compatible API</option>
                   <option value="anthropic">Anthropic Messages API</option>
                 </select>

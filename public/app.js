@@ -213,7 +213,15 @@ document.querySelectorAll(".tab").forEach((btn) => {
   });
 });
 
+// Until the user picks a provider, the Playground starts on the local models when they are reachable
+let providerChosenByUser = false;
+let providerAutoSwitching = false;
+let playgroundModel = null;
+providerSelect.addEventListener("input", () => {
+  if (!providerAutoSwitching) providerChosenByUser = true;
+});
 providerSelect.addEventListener("change", () => {
+  if (!providerAutoSwitching) providerChosenByUser = true;
   const p = providerSelect.value;
   if (p === "mock") {
     modelInput.value = "cloak-echo-sim-v1";
@@ -221,7 +229,7 @@ providerSelect.addEventListener("change", () => {
   } else if (p === "lmstudio") {
     const chatModels = detectedLmModels.filter((m) => !/embed/i.test(m));
     const embedModels = detectedLmModels.filter((m) => /embed/i.test(m));
-    modelInput.value = chatModels[0] || "local-model";
+    modelInput.value = (playgroundModel && chatModels.includes(playgroundModel) ? playgroundModel : chatModels[0]) || "local-model";
     if (!embedModelInput.value && embedModels[0]) {
       embedModelInput.value = embedModels[0];
     }
@@ -261,11 +269,18 @@ async function refreshHealth() {
           lmEmbedList.appendChild(opt);
         }
       }
-      lmBadge.textContent = `LM Studio: online (${detectedLmModels.length} models)`;
+      lmBadge.textContent = `Local models: online (${detectedLmModels.length})`;
       lmBadge.className = "badge ok";
+      playgroundModel = data.lmStudio.playgroundModel || null;
+      if (!providerChosenByUser && providerSelect.value === "mock" && playgroundModel) {
+        providerAutoSwitching = true;
+        providerSelect.value = "lmstudio";
+        providerSelect.dispatchEvent(new Event("change"));
+        providerAutoSwitching = false;
+      }
     } else {
       detectedLmModels = [];
-      lmBadge.textContent = "LM Studio: offline (local fallback active)";
+      lmBadge.textContent = "Local models: offline (using the mock model)";
       lmBadge.className = "badge muted";
     }
     const lsBadge = document.getElementById("lsBadge");

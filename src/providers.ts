@@ -234,6 +234,18 @@ export async function callLmStudioEmbeddings(
 const EMBED_CACHE_MAX = 50_000;
 const embeddingCache = new Map<string, number[]>();
 
+/**
+ * The model the Playground should start on when local models are reachable: CLOAK_PLAYGROUND_MODEL when it
+ * is served, else the first chat model, skipping embedding models and the fine-tuned decision model (a
+ * classifier, not a chat model).
+ */
+export function pickPlaygroundModel(models: string[], env: NodeJS.ProcessEnv = process.env): string | null {
+  const wanted = env.CLOAK_PLAYGROUND_MODEL?.trim();
+  if (wanted && models.includes(wanted)) return wanted;
+  const skip = new Set([env.CLOAK_DECISION_MODEL, env.CLOAK_TEXT_MODEL].filter(Boolean) as string[]);
+  return models.find((m) => !/embed/i.test(m) && !skip.has(m)) ?? null;
+}
+
 export async function checkLmStudioHealth(baseUrl?: string): Promise<{ reachable: boolean; models: string[] }> {
   const base = (baseUrl || process.env.LMSTUDIO_BASE_URL || "http://localhost:1234/v1").replace(/\/+$/, "");
   try {

@@ -4735,3 +4735,49 @@ test("83. Sign-ins survive a restart: sessions persist as hashes, logout and exp
     two.server.close();
   }
 });
+
+test("84. Decode refuses malformed payloads with 400; the Playground picks a real local chat model", async () => {
+  const { pickPlaygroundModel } = await import("../src/providers.js");
+  const models = ["cloak-ft:e2b-q40", "nomic-embed-text:latest", "gemma4:e2b-it-qat", "llama3.2:3b"];
+  assert.equal(pickPlaygroundModel(models, { CLOAK_PLAYGROUND_MODEL: "llama3.2:3b" }), "llama3.2:3b", "configured model wins");
+  assert.equal(pickPlaygroundModel(models, { CLOAK_PLAYGROUND_MODEL: "not-pulled", CLOAK_DECISION_MODEL: "cloak-ft:e2b-q40" }), "gemma4:e2b-it-qat", "skips embeddings and the decision model");
+  assert.equal(pickPlaygroundModel(["nomic-embed-text"], {}), null, "no chat model, no switch");
+
+  const { app } = createApp({ auth: "off", salt: "decode-salt", usersPath: null, gatewayPath: null, guardrailsPath: null });
+  const server = app.listen(0);
+  const addr = server.address();
+  const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const post = (body: unknown) => fetch(`${base}/api/decode`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    for (const body of [
+      { payloads: [{}] },
+      { payloads: [{ payload: { rows: [] } }] },
+      { payloads: [{ payload: { columns: [{}], rows: [] } }] },
+      { payloads: [{ payload: { columns: [{ name: "A" }] } }] },
+      { payloads: "nope" },
+      { payload: { foo: 1 } },
+      { payload: [] },
+      { text: 42 },
+      { token: { a: 1 } }
+    ]) {
+      const r = await post(body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.ok((await r.json()).error, "says what is wrong");
+    }
+    // the real round trip still works
+    const cloak = await fetch(`${base}/api/batch/start`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rawText: "Name,Email\nAarav Sharma,aarav.sharma@gmail.com", batchSize: 250 }) });
+    const { jobId } = await cloak.json();
+    let status = "";
+    for (let i = 0; i < 50 && !/complete|error|fail/i.test(status); i++) {
+      status = (await (await fetch(`${base}/api/batch/${jobId}`)).json()).status ?? "";
+      if (!/complete|error|fail/i.test(status)) await new Promise((r) => setTimeout(r, 100));
+    }
+    const payload = await (await fetch(`${base}/api/batch/${jobId}/download?format=payload`)).json();
+    assert.ok(!JSON.stringify(payload.rows).includes("Aarav"), "payload is cloaked");
+    const ok = await post({ payloads: [{ sheetName: "S", payload }] });
+    assert.equal(ok.status, 200);
+    assert.match(JSON.stringify(await ok.json()), /Aarav Sharma/, "decode restores");
+  } finally {
+    server.close();
+  }
+});
