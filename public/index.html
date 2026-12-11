@@ -15,17 +15,21 @@
       <span class="brand-name">Privacy gateway</span>
     </div>
     <nav class="nav" aria-label="Sections">
-      <div class="nav-group">Monitor</div>
-        <a class="nav-item" href="#overview" data-view="overview"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3zM11 3h6v4h-6zM11 9h6v8h-6zM3 11h6v6H3z"/></svg><span>Overview</span></a>
-        <a class="nav-item" href="#traffic" data-view="traffic"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 14l4-5 4 3 4-6 4 4"/></svg><span>Traffic</span></a>
+      <div class="nav-group guest-only" hidden>Start here</div>
+        <a class="nav-item guest-only" href="#guide" data-view="guide" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h9l3 3v11H4zM7 8h6M7 11h6M7 14h4"/></svg><span>Guidebook</span></a>
+      <div class="nav-group not-guest">Monitor</div>
+        <a class="nav-item not-guest" href="#overview" data-view="overview"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3zM11 3h6v4h-6zM11 9h6v8h-6zM3 11h6v6H3z"/></svg><span>Overview</span></a>
+        <a class="nav-item not-guest" href="#traffic" data-view="traffic"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 14l4-5 4 3 4-6 4 4"/></svg><span>Traffic</span></a>
       <div class="nav-group">Configure</div>
-        <a class="nav-item" href="#gateway" data-view="gateway"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 11a3 3 0 1 1 2.8-4H18v3h-2v2h-3v-2h-2.2A3 3 0 0 1 8 11z"/></svg><span>Keys &amp; connections</span></a>
+        <a class="nav-item not-guest" href="#gateway" data-view="gateway"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 11a3 3 0 1 1 2.8-4H18v3h-2v2h-3v-2h-2.2A3 3 0 0 1 8 11z"/></svg><span>Keys &amp; connections</span></a>
         <a class="nav-item" href="#guardrails" data-view="guardrails"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V5z"/></svg><span>Guardrails</span></a>
         <a class="nav-item" href="#words" data-view="words"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h7"/></svg><span>Hidden words</span></a>
       <div class="nav-group">Tools</div>
         <a class="nav-item" href="#playground" data-view="playground"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 4l10 6-10 6z"/></svg><span>Playground</span></a>
         <a class="nav-item" href="#review" data-view="review" id="navReview" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v9H8l-4 3zM7 8h6M7 10.5h4"/></svg><span>Review queue</span></a>
-        <a class="nav-item" href="#evaluation" data-view="evaluation"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V9M8 17V4M13 17v-6M18 17V7"/></svg><span>Evaluation</span></a>
+        <a class="nav-item not-guest" href="#evaluation" data-view="evaluation"><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V9M8 17V4M13 17v-6M18 17V7"/></svg><span>Evaluation</span></a>
+      <div class="nav-group guest-only" hidden>You</div>
+        <a class="nav-item guest-only" href="#settings" data-view="settings" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3M4.3 4.3l2.1 2.1M13.6 13.6l2.1 2.1M4.3 15.7l2.1-2.1M13.6 6.4l2.1-2.1"/></svg><span>Settings</span></a>
       <div class="nav-group" id="navAccountGroup" hidden>Account</div>
         <a class="nav-item" href="#account" data-view="account" id="navAccount" hidden><svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 18c1-4 4-5.5 7-5.5s6 1.5 7 5.5"/></svg><span>Users &amp; account</span></a>
     </nav>
@@ -50,12 +54,79 @@
       <div class="top-actions">
         <button id="clearVaultBtn" class="btn danger" hidden>Clear Vault + Caches</button>
         <button class="icon-btn" id="themeBtn" aria-label="Switch colour theme" title="Theme: system"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a7 7 0 1 0 0 14V3z" class="fill"/><circle cx="10" cy="10" r="7"/></svg></button>
+        <span id="guestBudget" class="badge guest-budget" hidden title="Guest budget left"></span>
+        <button id="guestSignIn" class="btn primary" hidden>Sign in</button>
         <span id="userChip" class="badge muted" hidden></span>
         <button id="logoutBtn" class="btn" hidden>Sign out</button>
       </div>
     </header>
 
     <main class="views">
+      <section class="view" data-view="guide" data-title="Guidebook" data-sub="Try Cloak without an account: what each page does, and what it costs." hidden>
+        <div class="card guide-hero">
+          <h2>Cloak swaps personal data for stand-ins before a message reaches an AI model, then puts the real values back in the reply.</h2>
+          <p class="muted">You're a guest: everything you do here stays in a sandbox of your own, in this server's memory, and is deleted after a day without use. Use made-up data, not real people's.</p>
+          <div class="guide-budget"><span id="guideBudget" class="guide-budget-num">$15.00</span><span class="muted">left of your guest budget. Sign in when it runs out to keep going.</span></div>
+          <div class="guide-cta"><a class="btn primary" href="#playground">Open the Playground</a><a class="btn" href="#settings">Settings</a></div>
+        </div>
+        <div class="guide-grid">
+          <article class="card guide-step"><span class="guide-n">1</span><h3>Playground: a message</h3>
+            <p>Open <a href="#playground">Playground</a>, type a message with a made-up name, phone or address (for example <em>"Remind Priya Sharma, +91 98765 43210, about Friday"</em>), pick a model and press <strong>Run</strong>.</p>
+            <p class="muted">You'll see exactly what the AI received (stand-ins only) and the reply with the real values restored.</p></article>
+          <article class="card guide-step"><span class="guide-n">2</span><h3>Playground: your data</h3>
+            <p>Paste CSV or JSON, or upload a small spreadsheet, then ask a question about it. Each column is cloaked by its kind: names, emails, IDs, amounts.</p>
+            <p class="muted">Try the sample data first: it is all made up.</p></article>
+          <article class="card guide-step"><span class="guide-n">3</span><h3>Your own AI service</h3>
+            <p>Pick <strong>OpenAI-Compatible</strong> or <strong>Anthropic</strong> in the Playground and enter your service's https address, model and API key. Or use the server's local model, which needs no key.</p>
+            <p class="muted">Your key is sent with each request and never stored. Only public https services work for guests.</p></article>
+          <article class="card guide-step"><span class="guide-n">4</span><h3>Hidden words</h3>
+            <p>On <a href="#words">Hidden words</a>, list words to always hide (a project name, a client), always keep, or block. Try a message to see what the AI would get.</p></article>
+          <article class="card guide-step"><span class="guide-n">5</span><h3>Guardrails</h3>
+            <p>On <a href="#guardrails">Guardrails</a>, add rules that block or redact a request before it leaves: keywords, patterns, secrets. Test them on the bench.</p>
+            <p class="muted">You start with the default rules; change them freely, it's your sandbox.</p></article>
+          <article class="card guide-step"><span class="guide-n">6</span><h3>Documents in images</h3>
+            <p>In Guardrails, <strong>Documents in images</strong> shows what Cloak does with a scan: ID cards are blocked, tax forms go as text only, statements are cloaked. Paste a document's text or upload a sample image to try.</p></article>
+        </div>
+        <div class="card">
+          <h3>What things cost</h3>
+          <p class="muted">Each action takes a little of your guest budget. Nothing is charged to a card: the budget only limits how much you can try before signing in.</p>
+          <table class="data-table compact guide-prices"><tbody id="guidePrices"></tbody></table>
+        </div>
+      </section>
+
+      <section class="view" data-view="settings" data-title="Settings" data-sub="Your guest sandbox." hidden>
+        <div class="card">
+          <h3>Budget</h3>
+          <div class="settings-row"><div><div id="setBudgetLine" class="settings-big">$15.00 left</div><div class="muted" id="setBudgetSub">of $15.00</div></div>
+            <div class="meter"><div id="setBudgetBar" class="meter-fill"></div></div></div>
+        </div>
+        <div class="card">
+          <h3>Start over</h3>
+          <p class="muted">Clear the stand-ins Cloak made for you, and put the guardrails, hidden words and document settings back to the defaults. Your budget stays as it is.</p>
+          <div class="settings-actions">
+            <button id="setClearVault" class="btn">Clear my stand-ins</button>
+            <button id="setReset" class="btn danger">Reset my sandbox</button>
+          </div>
+          <p id="setStatus" class="muted" role="status"></p>
+        </div>
+        <div class="card">
+          <h3>Appearance</h3>
+          <div class="settings-actions" id="setTheme">
+            <button class="btn" data-theme-pick="system">System</button>
+            <button class="btn" data-theme-pick="light">Light</button>
+            <button class="btn" data-theme-pick="dark">Dark</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Your data</h3>
+          <ul class="settings-list">
+            <li>Your sandbox lives in this server's memory, linked to a cookie in this browser. It's deleted after a day without use, or when the server restarts.</li>
+            <li>API keys you type are sent with each request and never stored.</li>
+            <li>The AI service only ever receives stand-ins, never the values you typed.</li>
+          </ul>
+          <p><a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p>
+        </div>
+      </section>
       <section class="view" data-view="overview" data-title="Overview" data-sub="How the gateway is doing: requests, values cloaked, blocks, errors and speed.">
         <div class="ov-toolbar">
           <div class="seg" id="ovScope" role="group" aria-label="Whose traffic" hidden>
@@ -910,10 +981,12 @@
         <span class="auth-or">or</span>
         <div id="authSsoButtons" class="auth-sso-buttons"></div>
       </div>
+      <button id="authGuestBack" class="btn" type="button" hidden>Keep trying as a guest</button>
       <p class="auth-legal"><a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p>
     </form>
   </div>
 
+  <script src="/guest.js"></script>
   <script src="/app.js"></script>
   <script src="/connect.js"></script>
   <script src="/dashboard.js"></script>

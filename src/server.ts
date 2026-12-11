@@ -23,14 +23,14 @@ import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
 import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
 import { GatewayTraffic, overview, summarize, type GatewayCall } from "./gateway-traffic.js";
-import { GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
+import { DEFAULT_RULES, GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
 import { cachedOcr, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
-import { DOC_TYPES, classifyDocument, decideDocument, documentGate, documentModelFromEnv, type DocModel } from "./documents.js";
+import { DOC_TYPES, classifyDocument, decideDocument, documentGate, documentModelFromEnv, validateDocPolicy, type DocModel } from "./documents.js";
 import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -40,6 +40,7 @@ import { mountGateway } from "./gateway.js";
 import { checkLmStudioHealth, mockAllowed, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
+import { GUEST_COOKIE, GuestStore, guestEndpointError, guestModeFromEnv, guestPricesFromEnv, runWithGuestService, type GuestSession } from "./guest.js";
 import { runVariant2 } from "./variants/variant2.js";
 import { runVariant3 } from "./variants/variant3.js";
 
@@ -128,6 +129,8 @@ export function createApp(opts?: {
   ocr?: OcrClient;
   /** local model for unclear document types; null = none. Default from CLOAK_DOCUMENT_MODEL */
   documentModel?: DocModel | null;
+  /** guest mode for signed-out visitors (default: on unless CLOAK_GUEST=0) */
+  guest?: boolean;
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -339,15 +342,46 @@ export function createApp(opts?: {
     return !!u && !u.disabled;
   };
 
+  // Guest mode (src/guest.ts): signed-out visitors try Cloak in a sandbox of their own, up to a budget.
+  // Each guest has their own vault, guardrails, hidden words and document policy; the organisation's
+  // are never used for, or shown to, a guest.
+  const guests = !authOff && (opts?.guest ?? guestModeFromEnv(process.env)) ? new GuestStore(guestPricesFromEnv(process.env)) : undefined;
+  if (guests) console.log(`[cloak] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (CLOAK_GUEST=0 to turn off)`);
+  const guestOf = (res: Response): GuestSession | undefined => res.locals.guest as GuestSession | undefined;
+  const stateOf = (res: Response): CloakState => guestOf(res)?.state ?? state;
+  const noSeeder: TextModelSeeder = () => Promise.resolve({ added: 0, failed: 0 });
+  // a guest's own hidden words plus the local models (their text is kept out of the review queue)
+  const guestSeeder = (g: GuestSession): TextModelSeeder => (g.seeder ??= promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: g.words ?? null }) ?? noSeeder);
+  const wordsOf = (res: Response): UserRules | undefined => (guestOf(res) ? guestOf(res)!.words : userRules);
+  const guardRulesOf = (res: Response): GuardRule[] => {
+    const g = guestOf(res);
+    return g ? [...g.guardRules, ...blockGuardRules(g.words)] : rulesFor(userOf(res).id);
+  };
+  const docPolicyOf = (res: Response) => guestOf(res)?.docPolicy ?? guardStore.getDocumentPolicy();
+  const guestCookie = (id: string, secure: boolean) => `${GUEST_COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400${secure ? "; Secure" : ""}`;
+  /** routes a guest may use; everything else under /api still needs an account */
+  const GUEST_ROUTES: Array<[string, RegExp]> = [
+    ["GET", /^\/(health|sample|guardrails|guardrails\/model-status|rules|vault|guest)$/],
+    ["POST", /^\/(v[123]\/chat|ingest|decode|vault\/clear|guardrails\/test|guardrails\/documents\/test|guardrails\/reset|rules\/try|guest\/reset)$/],
+    ["PUT", /^\/(guardrails|guardrails\/documents|rules)$/]
+  ];
+  const guestRoute = (method: string, p: string) => GUEST_ROUTES.some(([m, rx]) => m === method && rx.test(p));
+  /** routes that cost something (blocked once the budget is used up) */
+  const guestPaid = (method: string, p: string) => method === "POST" && !/^\/(vault\/clear|guardrails\/reset|guest\/reset)$/.test(p);
+
   // Prose files (.txt, .md, .log) become one row per line. Their lines are free text like a chat message,
   // so the local models read them too (the rules alone miss things like a street written in a sentence);
   // spreadsheet columns keep their column rules. Bounded so a long log doesn't stall the request.
   const PROSE_MODEL_LINES = 200;
   const seedHiddenWords = hiddenWordsTableSeeder(() => userRules);
-  const seedProse = async (tables: SheetTable[]): Promise<SheetTable[]> => {
+  const seedProse = async (tables: SheetTable[], res?: Response): Promise<SheetTable[]> => {
+    const g = res ? guestOf(res) : undefined;
+    const st = g ? g.state : state;
+    const sd = g ? guestSeeder(g) : seeder;
     // Always-hide words and patterns apply to every cell, not only to the question
-    await seedHiddenWords(tables, state);
-    if (!seeder) return tables;
+    if (g) await hiddenWordsTableSeeder(() => g.words)(tables, st);
+    else await seedHiddenWords(tables, state);
+    if (!sd) return tables;
     const lines = tables
       .filter((t) => t.headers.length === 2 && t.headers[0] === "LineNo" && t.headers[1] === "Notes")
       .flatMap((t) => t.rows.map((r) => String(r.Notes ?? "")))
@@ -355,7 +389,7 @@ export function createApp(opts?: {
       .slice(0, PROSE_MODEL_LINES);
     if (lines.length === 0) return tables;
     try {
-      await seeder(lines, state);
+      await sd(lines, st);
     } catch (err) {
       console.warn(`[cloak] local models unavailable for a text file, rules only: ${(err as Error).message}`);
     }
@@ -368,14 +402,14 @@ export function createApp(opts?: {
     rawText?: string;
     secondaryRawText?: string;
     filename?: string;
-  }): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body));
+  }, res?: Response): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body), res);
 
   // Data guardrails for cloaked downloads and batch jobs: what leaves as a file goes to an AI just as
   // surely as a chat does. Redactions apply; a block refuses the file (422). Null when it answered.
   const guardDataOrRefuse = (res: Response, tables: SheetTable[]): SheetTable[] | null => {
-    const pre = guardRequest("", tables, rulesFor(userOf(res).id));
+    const pre = guardRequest("", tables, guardRulesOf(res));
     if (pre.report.blocked) {
-      const rule = rulesFor(userOf(res).id).find((r) => r.name === pre.report.blockedBy);
+      const rule = guardRulesOf(res).find((r) => r.name === pre.report.blockedBy);
       res.status(422).json({ error: `Blocked by guardrail "${pre.report.blockedBy}"${rule?.message ? `: ${rule.message}` : ""}`, guardrails: pre.report });
       return null;
     }
@@ -517,7 +551,23 @@ export function createApp(opts?: {
   app.get("/api/auth/me", (req, res) => {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
     const providers = ssoProviders.map((p) => ({ id: p.id, label: p.label, start: p.id === "oidc" ? "/api/auth/oidc/start" : `/api/auth/sso/${p.id}/start` }));
-    res.json({ authEnabled: !authOff, needsSetup: !authOff && userStore.count() === 0, user: user ?? null, sso: providers[0] ? { label: providers[0].label } : null, providers, signup: signup.mode });
+    // signed out with guest mode on: open (or find) this visitor's sandbox now, so the page's first
+    // requests all share one sandbox instead of each starting their own
+    let g = !user && guests && userStore.count() > 0 ? guests.get(readCookie(req.headers.cookie, GUEST_COOKIE)) : undefined;
+    if (!user && guests && userStore.count() > 0 && !g) {
+      g = guests.create(req.ip ?? "unknown");
+      if (g) res.append("Set-Cookie", guestCookie(g.id, req.secure));
+    }
+    res.json({
+      authEnabled: !authOff,
+      needsSetup: !authOff && userStore.count() === 0,
+      user: user ?? null,
+      sso: providers[0] ? { label: providers[0].label } : null,
+      providers,
+      signup: signup.mode,
+      // signed out, with guest mode on: the app opens as a guest (the sandbox starts on the first request)
+      guest: g && guests ? { ...guests.usage(g), prices: guests.prices } : null
+    });
   });
 
   if (ssoProviders.length) {
@@ -633,13 +683,59 @@ export function createApp(opts?: {
   // Everything else under /api needs a signed-in user
   app.use("/api", (req, res, next) => {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
+    if (!user && guests && userStore.count() > 0 && guestRoute(req.method, req.path)) {
+      let g = guests.get(readCookie(req.headers.cookie, GUEST_COOKIE));
+      if (!g) {
+        g = guests.create(req.ip ?? "unknown");
+        if (!g) {
+          res.status(429).json({ error: "Too many guest sessions from this address today. Sign in to go on.", signIn: true });
+          return;
+        }
+        res.append("Set-Cookie", guestCookie(g.id, req.secure));
+      }
+      if (guestPaid(req.method, req.path) && guests.left(g) <= 0) {
+        res.status(402).json({ error: `You've used the $${guests.prices.budgetUsd} guest budget. Sign in to keep going.`, signIn: true, guest: guests.usage(g) });
+        return;
+      }
+      res.locals.guest = g;
+      res.locals.user = { id: `guest:${g.id}`, username: "guest", role: "guest" } as unknown as SessionUser;
+      next();
+      return;
+    }
     if (!user) {
-      res.status(401).json({ error: "Sign in required." });
+      res.status(401).json({ error: "Sign in required.", ...(guests ? { signIn: true } : {}) });
       return;
     }
     res.locals.user = user;
     next();
   });
+
+  // A guest's budget and sandbox
+  app.get("/api/guest", (_req, res) => {
+    const g = guestOf(res);
+    if (!g || !guests) {
+      res.status(404).json({ error: "Not a guest." });
+      return;
+    }
+    res.json({ ...guests.usage(g), prices: guests.prices, vaultSize: g.state.vault.size() });
+  });
+  app.post("/api/guest/reset", (_req, res) => {
+    const g = guestOf(res);
+    if (!g || !guests) {
+      res.status(404).json({ error: "Not a guest." });
+      return;
+    }
+    guests.reset(g);
+    res.json({ ok: true, ...guests.usage(g) });
+  });
+  const guestCharge = (res: Response, usd: number) => {
+    const g = guestOf(res);
+    if (g && guests) guests.charge(g, usd);
+  };
+  const guestUsageOf = (res: Response) => {
+    const g = guestOf(res);
+    return g && guests ? { guest: guests.usage(g) } : {};
+  };
 
   app.post("/api/auth/password", (req, res) => {
     const me = userOf(res);
@@ -875,12 +971,13 @@ export function createApp(opts?: {
 
   app.get("/api/health", async (_req, res) => {
     const lm = await checkLmStudioHealth();
+    const st = stateOf(res);
     res.json({
       ok: true,
-      vaultSize: state.vault.size(),
-      vaultEpoch: state.vault.epoch,
-      promptCacheSize: state.promptCache.size(),
-      answerCacheSize: state.answerCache.size(),
+      vaultSize: st.vault.size(),
+      vaultEpoch: st.vault.epoch,
+      promptCacheSize: st.promptCache.size(),
+      answerCacheSize: st.answerCache.size(),
       lmStudio: { ...lm, playgroundModel: lm.reachable ? pickPlaygroundModel(lm.models) : null },
       mockAllowed: mockAllowed(),
       langsmith: getLangSmithEnvStatus(),
@@ -911,6 +1008,8 @@ export function createApp(opts?: {
       }
 
       const stored = datasetStore.put(tables, filename);
+      guestCharge(res, guests?.prices.uploadUsd ?? 0);
+      guestOf(res)?.datasets.add(stored.id);
       const summary = tables.map((t) => ({
         sheetName: t.sheetName,
         headers: t.headers,
@@ -927,7 +1026,8 @@ export function createApp(opts?: {
         totalRows: stored.totalRows,
         summary,
         previewTables,
-        tables: stored.totalRows <= 2000 ? tables : undefined
+        tables: stored.totalRows <= 2000 ? tables : undefined,
+        ...guestUsageOf(res)
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -1042,6 +1142,37 @@ export function createApp(opts?: {
         res.status(400).json({ error: providerError });
         return;
       }
+      const g = guestOf(res);
+      const st = stateOf(res);
+      // A guest uses the server's local model, or their own service with their own key (never the server's)
+      let guestService: string | undefined;
+      if (g) {
+        if (!provider || provider.provider === "mock") {
+          res.status(400).json({ error: "Pick a model: the server's local model, or your own AI service." });
+          return;
+        }
+        if (provider.provider === "lmstudio") {
+          provider.baseUrl = undefined; // always the server's own local model server
+          provider.apiKey = undefined;
+        } else {
+          if (!provider.apiKey?.trim()) {
+            res.status(400).json({ error: "Your own AI service needs your API key." });
+            return;
+          }
+          const why = guestEndpointError(provider.baseUrl);
+          if (why) {
+            res.status(400).json({ error: why });
+            return;
+          }
+          guestService = provider.baseUrl?.trim() || (provider.provider === "anthropic" ? "https://api.anthropic.com" : "https://api.openai.com/v1");
+          provider.baseUrl = guestService;
+        }
+        provider.embeddingBaseUrl = undefined;
+        if (datasetId && !g.datasets.has(datasetId)) {
+          res.status(404).json({ error: "That dataset isn't one you uploaded. Upload it again." });
+          return;
+        }
+      }
 
       const tables = await resolveRequestTables({
         datasetId,
@@ -1049,10 +1180,10 @@ export function createApp(opts?: {
         rawText,
         secondaryRawText,
         filename: filename || "customers.csv"
-      });
+      }, res);
 
       // Guardrails pre-flight: query + every data cell, before anything is cloaked or sent
-      const rules = rulesFor(userOf(res).id);
+      const rules = guardRulesOf(res);
       // Pattern rules first; the local-model pass only runs when they didn't already block
       const pre = await applyModelGuards(guardRequest(query, tables, rules), rules, { classify });
       if (pre.report.blocked) {
@@ -1077,19 +1208,20 @@ export function createApp(opts?: {
       // Local text / decision model on the question (the table goes through the column rules)
       if (textModel) {
         try {
-          await textModel([pre.query], state);
+          await (g ? guestSeeder(g) : textModel)([pre.query], st);
         } catch (e) {
           res.status(503).json({ error: (e as Error).message });
           return;
         }
       }
 
-      const trace =
+      const run = () =>
         variant === "v1"
-          ? await runVariant1(pre.tables, pre.query, providerCfg, state, { topK })
+          ? runVariant1(pre.tables, pre.query, providerCfg, st, { topK })
           : variant === "v2"
-          ? await runVariant2(pre.tables, pre.query, providerCfg, state, { topK })
-          : await runVariant3(pre.tables, pre.query, providerCfg, state, { topK });
+          ? runVariant2(pre.tables, pre.query, providerCfg, st, { topK })
+          : runVariant3(pre.tables, pre.query, providerCfg, st, { topK });
+      const trace = g ? await runWithGuestService([guestService], run) : await run();
 
       // Guardrails post-flight on what the user will see
       const post = guardResponse(trace.restoredResponse, rules);
@@ -1097,6 +1229,12 @@ export function createApp(opts?: {
       trace.guardrails = mergeReports(pre.report, post.report);
 
       // Value-free evaluation metrics (egress leak check, restore/citation fidelity, latency...)
+      if (g) {
+        // a guest's runs stay out of the shared evaluation metrics and the operator's tracing
+        guestCharge(res, guests!.chatCost(providerCfg.provider === "lmstudio", trace.tokenUsage, JSON.stringify(trace.outboundPayload ?? "").length, trace.restoredResponse.length));
+        res.json({ trace, vaultSize: st.vault.size(), vaultEpoch: st.vault.epoch, ...guestUsageOf(res) });
+        return;
+      }
       trace.metrics = metricsStore.record(trace, pre.tables, state);
 
       const traceMeta = {
@@ -1164,7 +1302,7 @@ export function createApp(opts?: {
         }
         const decodedSheets = payloads.map((entry, idx) => ({
           sheetName: entry.sheetName || `Sheet${idx + 1}`,
-          decoded: decodePayload(entry.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }),
+          decoded: decodePayload(entry.payload, stateOf(res), { allowHybridFuzzy: Boolean(allowHybridFuzzy) }),
           headers: entry.payload.columns.map((c) => c.name)
         }));
         const failed = decodedSheets.find((s) => !s.decoded.ok);
@@ -1201,7 +1339,7 @@ export function createApp(opts?: {
           res.status(400).json({ ok: false, error: shapeErr });
           return;
         }
-        const decoded = decodePayload(payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
+        const decoded = decodePayload(payload, stateOf(res), { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
         if (!decoded.ok) {
           res.status(400).json(decoded);
           return;
@@ -1229,11 +1367,11 @@ export function createApp(opts?: {
         return;
       }
       if (text !== undefined) {
-        res.json(decodeAnswer(text, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
+        res.json(decodeAnswer(text, stateOf(res), { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
         return;
       }
       if (token !== undefined) {
-        res.json(decodeValue(token, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
+        res.json(decodeValue(token, stateOf(res), { allowHybridFuzzy: Boolean(allowHybridFuzzy) }));
         return;
       }
       res.status(400).json({ error: "Provide token, text, payload, or payloads" });
@@ -1501,18 +1639,32 @@ export function createApp(opts?: {
 
   app.get("/api/guardrails", (_req, res) => {
     const me = userOf(res);
+    const g = guestOf(res);
     res.json({
-      rules: guardStore.getRules(),
-      userRules: guardStore.getUserRules(me.id),
-      canEditGlobal: me.role === "admin",
+      // a guest edits their own copy of the defaults, kept in their sandbox
+      rules: g ? g.guardRules : guardStore.getRules(),
+      userRules: g ? [] : guardStore.getUserRules(me.id),
+      canEditGlobal: !!g || me.role === "admin",
+      guest: !!g,
       detectors: DETECTORS,
-      persisted: guardStore.persisted,
-      documents: { policy: guardStore.getDocumentPolicy(), types: DOC_TYPES, ocr: !!ocrClient, model: !!documentModel }
+      persisted: g ? false : guardStore.persisted,
+      documents: { policy: docPolicyOf(res), types: DOC_TYPES, ocr: !!ocrClient, model: !!documentModel }
     });
   });
 
   // Documents in images: one action per kind of document (admin)
-  app.put("/api/guardrails/documents", requireAdmin, (req, res) => {
+  app.put("/api/guardrails/documents", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (req, res) => {
+    const g = guestOf(res);
+    if (g) {
+      const { policy, errors } = validateDocPolicy((req.body as { policy?: unknown })?.policy);
+      if (errors.length > 0) {
+        res.status(400).json({ error: "Invalid document policy", errors });
+        return;
+      }
+      g.docPolicy = policy;
+      res.json({ policy, persisted: false });
+      return;
+    }
     const { policy, errors } = guardStore.saveDocumentPolicy((req.body as { policy?: unknown })?.policy);
     if (errors.length > 0) {
       res.status(400).json({ error: "Invalid document policy", errors });
@@ -1537,6 +1689,7 @@ export function createApp(opts?: {
         return;
       }
       try {
+        guestCharge(res, guests?.prices.ocrUsd ?? 0);
         text = mergeRows((await ocrClient.read(img.data)).lines).map((l) => l.text).join("\n");
         read = true;
       } catch (e) {
@@ -1547,24 +1700,26 @@ export function createApp(opts?: {
       res.status(400).json({ error: "Paste a document's text or choose an image." });
       return;
     }
-    const policy = guardStore.getDocumentPolicy();
+    const policy = docPolicyOf(res);
     const decision = decideDocument(await classifyDocument(text, { model: documentModel, minConfidence: policy.minConfidence }), policy);
-    res.json({ ...decision, readFromImage: read, lines: text ? text.split("\n").length : 0 });
+    if (!read) guestCharge(res, guests?.prices.testUsd ?? 0);
+    res.json({ ...decision, readFromImage: read, lines: text ? text.split("\n").length : 0, ...guestUsageOf(res) });
   });
 
   // Your rules: four plain boxes on the Rules page. Everyone can read and try them; admins save them.
   const rulesView = (res: Response) => ({
-    hide: hideLines(userRules),
-    keep: userRules?.keep ?? [],
-    block: blockLines(userRules),
-    guidance: userRules?.guidance ?? "",
-    canEdit: userOf(res).role === "admin",
-    savedTo: rulesPath ? "file" : "memory",
+    hide: hideLines(wordsOf(res)),
+    keep: wordsOf(res)?.keep ?? [],
+    block: blockLines(wordsOf(res)),
+    guidance: wordsOf(res)?.guidance ?? "",
+    canEdit: !!guestOf(res) || userOf(res).role === "admin",
+    guest: !!guestOf(res),
+    savedTo: guestOf(res) ? "memory" : rulesPath ? "file" : "memory",
     fileName: rulesPath ? path.basename(rulesPath) : undefined,
     checker: !!(process.env.CLOAK_DECISION_URL || process.env.CLOAK_TEXT_MODEL_URL || opts?.textDetector)
   });
   app.get("/api/rules", (_req, res) => res.json(rulesView(res)));
-  app.put("/api/rules", requireAdmin, (req, res) => {
+  app.put("/api/rules", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (req, res) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     let r: UserRules;
     try {
@@ -1575,7 +1730,11 @@ export function createApp(opts?: {
       res.status(400).json({ error: (e as Error).message });
       return;
     }
-    saveRules(r);
+    const g = guestOf(res);
+    if (g) {
+      g.words = r;
+      g.seeder = undefined; // rebuilt with the new words on the next message
+    } else saveRules(r);
     res.json(rulesView(res));
   });
   app.get("/api/rules/file", (_req, res) => {
@@ -1589,7 +1748,7 @@ export function createApp(opts?: {
       res.status(400).json({ error: "Type a message to try." });
       return;
     }
-    let r = userRules;
+    let r = wordsOf(res);
     if (body.draft) {
       try {
         r = rulesFromFields(body.draft);
@@ -1605,7 +1764,8 @@ export function createApp(opts?: {
       return;
     }
     // the saved guardrails too (redact and block), so this shows what would really leave
-    const guarded = evaluateText(text, "query", guardStore.effectiveRules(userOf(res).id));
+    guestCharge(res, guests?.prices.testUsd ?? 0);
+    const guarded = evaluateText(text, "query", guestOf(res) ? guestOf(res)!.guardRules : guardStore.effectiveRules(userOf(res).id));
     if (guarded.blocked) {
       const rule = guarded.blockedBy;
       res.json({ blocked: true, rule: rule?.name ?? "", message: rule?.message ?? "", word: guarded.findings.find((f) => f.action === "block")?.preview ?? "" });
@@ -1628,7 +1788,18 @@ export function createApp(opts?: {
     res.json({ userRules: rules, persisted: guardStore.persisted });
   });
 
-  app.put("/api/guardrails", requireAdmin, (req, res) => {
+  app.put("/api/guardrails", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (req, res) => {
+    const g = guestOf(res);
+    if (g) {
+      const { rules, errors } = validateRules((req.body as { rules?: unknown })?.rules);
+      if (errors.length > 0) {
+        res.status(400).json({ error: "Invalid guardrail rules", errors });
+        return;
+      }
+      g.guardRules = rules;
+      res.json({ rules, persisted: false });
+      return;
+    }
     const { rules, errors } = guardStore.save((req.body as { rules?: unknown })?.rules);
     if (errors.length > 0) {
       res.status(400).json({ error: "Invalid guardrail rules", errors });
@@ -1642,7 +1813,13 @@ export function createApp(opts?: {
     res.json(await guardModelStatus());
   });
 
-  app.post("/api/guardrails/reset", requireAdmin, (_req, res) => {
+  app.post("/api/guardrails/reset", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (_req, res) => {
+    const g = guestOf(res);
+    if (g) {
+      g.guardRules = structuredClone(DEFAULT_RULES);
+      res.json({ rules: g.guardRules, persisted: false });
+      return;
+    }
     res.json({ rules: guardStore.reset(), persisted: guardStore.persisted });
   });
 
@@ -1653,8 +1830,10 @@ export function createApp(opts?: {
     const scope: GuardScope = body.scope === "data" || body.scope === "response" ? body.scope : "query";
     const me = userOf(res);
     // Draft organisation rules only count for admins; everyone can try a draft of their own rules
-    let orgRules = guardStore.getRules();
-    if (body.rules !== undefined && me.role === "admin") {
+    const g = guestOf(res);
+    if (g) guestCharge(res, guests?.prices.testUsd ?? 0);
+    let orgRules = g ? g.guardRules : guardStore.getRules();
+    if (body.rules !== undefined && (me.role === "admin" || g)) {
       const draft = validateRules(body.rules);
       if (draft.errors.length > 0) {
         res.status(400).json({ error: "Invalid guardrail rules", errors: draft.errors });
@@ -1662,7 +1841,7 @@ export function createApp(opts?: {
       }
       orgRules = draft.rules;
     }
-    let mine = guardStore.getUserRules(me.id);
+    let mine = g ? [] : guardStore.getUserRules(me.id);
     if (body.userRules !== undefined) {
       const draft = validateUserRules(body.userRules);
       if (draft.errors.length > 0) {
@@ -1807,18 +1986,25 @@ export function createApp(opts?: {
   });
 
   app.get("/api/vault", (_req, res) => {
+    const st = stateOf(res);
     res.json({
-      epoch: state.vault.epoch,
-      size: state.vault.size(),
-      promptCacheSize: state.promptCache.size(),
-      answerCacheSize: state.answerCache.size(),
+      epoch: st.vault.epoch,
+      size: st.vault.size(),
+      promptCacheSize: st.promptCache.size(),
+      answerCacheSize: st.answerCache.size(),
       // Never expose real values over HTTP — only the synthetic side of each mapping
-      records: state.vault.allRecords().map(({ fake, concept, handling }) => ({ fake, concept, handling })),
-      auditSummary: state.audit.aggregated()
+      records: st.vault.allRecords().map(({ fake, concept, handling }) => ({ fake, concept, handling })),
+      auditSummary: st.audit.aggregated()
     });
   });
 
-  app.post("/api/vault/clear", requireAdmin, (_req, res) => {
+  app.post("/api/vault/clear", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (_req, res) => {
+    const g = guestOf(res);
+    if (g) {
+      g.state.clearAll();
+      res.json({ ok: true, epoch: g.state.vault.epoch, size: 0 });
+      return;
+    }
     state.clearAll();
     res.json({ ok: true, epoch: state.vault.epoch, size: 0 });
   });

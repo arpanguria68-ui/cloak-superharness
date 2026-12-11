@@ -293,7 +293,7 @@ async function refreshHealth() {
       }
     } else {
       detectedLmModels = [];
-      lmBadge.textContent = data.mockAllowed === false ? "Local models: offline" : "Local models: offline (using the mock model)";
+      lmBadge.textContent = data.mockAllowed === false || window.GUEST?.on ? "Local models: offline" : "Local models: offline (using the mock model)";
       lmBadge.className = "badge muted";
     }
     const lsBadge = document.getElementById("lsBadge");
@@ -2235,8 +2235,8 @@ document.getElementById("gatewayCard")?.addEventListener("click", async (e) => {
 
 async function initAuth() {
   try {
-    const res = await fetch("/api/auth/me");
-    const data = await res.json();
+    // guest.js asked once for this page load (opening a guest sandbox when signed out)
+    const data = await (window.AUTH_ME || fetch("/api/auth/me").then((r) => r.json()));
     const providers = data.providers || (data.sso ? [{ id: "oidc", label: data.sso.label, start: "/api/auth/oidc/start" }] : []);
     if (providers.length) {
       // an invite link (?invite=...) is passed on to the provider sign-in, for invite-only sign-up
@@ -2251,6 +2251,7 @@ async function initAuth() {
       document.getElementById("authSsoWrap").hidden = false;
     }
     if (data.needsSetup) return showAuth("setup");
+    if (!data.user && data.guest && typeof window.enterGuestMode === "function") return window.enterGuestMode(data);
     if (!data.user) return showAuth("login");
     AUTH.user = data.user;
     renderAccount(data.user);
