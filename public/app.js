@@ -1628,6 +1628,7 @@ async function loadGuardrails() {
     if (target) target.hidden = !guardState.canEdit;
     renderGuardRules();
     loadGuardModelStatus();
+    if (data.documents) loadDocuments(data.documents);
   } catch {
     // designer is optional; the pipeline keeps its last saved rules
   }
@@ -2521,3 +2522,130 @@ document.getElementById("trafficClearBtn")?.addEventListener("click", async () =
   loadTraffic();
 });
 startTraffic();
+
+// ---------- Documents in images ----------
+const DOC_ACTION_LABELS = { cloak: "Cloak and send", text: "Text only (no picture)", block: "Block" };
+const docState = { types: [], saved: null, draft: null, canEdit: false };
+const docEl = (id) => document.getElementById(id);
+const docOptions = (value, disabled) =>
+  `<select ${disabled ? "disabled" : ""}>${Object.entries(DOC_ACTION_LABELS).map(([v, l]) => `<option value="${v}"${v === value ? " selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>`;
+
+function loadDocuments(d) {
+  docState.types = d.types || [];
+  docState.saved = structuredClone(d.policy);
+  docState.draft = structuredClone(d.policy);
+  docState.canEdit = guardState.canEdit;
+  const badge = docEl("docBadge");
+  if (badge) {
+    badge.textContent = !d.ocr ? "OCR: not set up" : d.model ? "OCR and local model: on" : "OCR: on (rules only)";
+    badge.className = `badge ${d.ocr ? "ok" : "muted"}`;
+    badge.title = d.ocr ? (d.model ? "Unclear documents are asked to the local model" : "Set CLOAK_DOCUMENT_MODEL to ask a local model about unclear documents") : "Set OCR_URL to read images";
+  }
+  renderDocuments();
+}
+
+function renderDocuments() {
+  const body = docEl("docRows");
+  if (!body || !docState.draft) return;
+  const off = !docState.canEdit;
+  docEl("docLockedNote").hidden = docState.canEdit;
+  body.innerHTML = docState.types
+    .map((t) => `<tr data-doc="${escapeHtml(t.id)}"><td><div class="doc-type">${escapeHtml(t.label)}</div><div class="doc-hint">${escapeHtml(t.hint)}</div></td><td>${docOptions(docState.draft.actions[t.id] || "cloak", off)}</td><td class="doc-why">${escapeHtml(t.why)}</td></tr>`)
+    .join("");
+  body.querySelectorAll("tr").forEach((tr) =>
+    tr.querySelector("select").addEventListener("change", (e) => {
+      docState.draft.actions[tr.dataset.doc] = e.target.value;
+      docDirty();
+    })
+  );
+  const unsure = docEl("docUnsure");
+  unsure.innerHTML = Object.entries(DOC_ACTION_LABELS).map(([v, l]) => `<option value="${v}"${v === docState.draft.unsure ? " selected" : ""}>${escapeHtml(l)}</option>`).join("");
+  unsure.disabled = off;
+  docEl("docMin").value = docState.draft.minConfidence;
+  docEl("docMin").disabled = off;
+  docEl("docMessage").value = docState.draft.message || "";
+  docEl("docMessage").disabled = off;
+  docEl("docSaveBtn").hidden = off;
+  docEl("docDiscardBtn").hidden = off;
+  docDirty();
+}
+
+function docDirty() {
+  const dirty = JSON.stringify(docState.draft) !== JSON.stringify(docState.saved);
+  const st = docEl("docStatus");
+  if (st && docState.canEdit) {
+    st.textContent = dirty ? "Unsaved changes." : "";
+    st.className = "guard-status";
+  }
+  return dirty;
+}
+
+docEl("docUnsure")?.addEventListener("change", (e) => {
+  docState.draft.unsure = e.target.value;
+  docDirty();
+});
+docEl("docMin")?.addEventListener("input", (e) => {
+  docState.draft.minConfidence = Number(e.target.value);
+  docDirty();
+});
+docEl("docMessage")?.addEventListener("input", (e) => {
+  docState.draft.message = e.target.value;
+  docDirty();
+});
+docEl("docDiscardBtn")?.addEventListener("click", () => {
+  docState.draft = structuredClone(docState.saved);
+  renderDocuments();
+});
+docEl("docSaveBtn")?.addEventListener("click", async () => {
+  const st = docEl("docStatus");
+  const res = await fetch("/api/guardrails/documents", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ policy: docState.draft }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    st.textContent = (data.errors || [data.error || "Couldn't save."]).join(" ");
+    st.className = "guard-status error";
+    return;
+  }
+  docState.saved = structuredClone(data.policy);
+  docState.draft = structuredClone(data.policy);
+  renderDocuments();
+  st.textContent = "Saved. Images are checked this way from now on.";
+  st.className = "guard-status ok";
+});
+
+const readFileAsDataUrl = (file) =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+
+docEl("docTestBtn")?.addEventListener("click", async () => {
+  const out = docEl("docTestResult");
+  const file = docEl("docTestFile").files?.[0];
+  const text = docEl("docTestInput").value;
+  out.textContent = file ? "Reading the image…" : "Checking…";
+  try {
+    const body = file ? { image: await readFileAsDataUrl(file) } : { text };
+    const res = await fetch("/api/guardrails/documents/test", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      out.innerHTML = `<div class="blocked">${escapeHtml(data.error || "Couldn't check that document.")}</div>`;
+      return;
+    }
+    const d = data.document;
+    const pct = Math.round(d.confidence * 100);
+    const how = d.by === "model" ? "the local model" : d.by === "rules" ? "clear signs in the text" : "nothing";
+    const what = data.unsure ? `Not sure (best guess: ${escapeHtml(d.label)}, ${pct}%)` : `${escapeHtml(d.label)} (${pct}% sure, from ${how})`;
+    const result =
+      data.action === "block"
+        ? `<div class="blocked">Blocked: ${escapeHtml(data.message || "")}</div>`
+        : data.action === "text"
+          ? "<div>Only its text goes to the AI, with personal details replaced. The picture stays here.</div>"
+          : "<div>Personal details in the image are replaced, then it goes to the AI.</div>";
+    const signs = d.signals?.length ? `<div class="doc-signals">Signs: ${d.signals.map(escapeHtml).join(", ")}</div>` : "";
+    out.innerHTML = `<div><strong>${what}</strong></div>${result}${signs}`;
+  } catch (e) {
+    out.innerHTML = `<div class="blocked">${escapeHtml(e.message || String(e))}</div>`;
+  }
+});

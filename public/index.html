@@ -330,6 +330,46 @@
             <div id="guardTestResult"></div>
           </div>
 
+          <div class="card" id="docCard">
+            <div class="card-head">
+              <h2>Documents in images</h2>
+              <span id="docBadge" class="badge muted">Loading…</span>
+            </div>
+            <div class="subtitle">Cloak reads the text in every image, works out what kind of document it is, then does what you choose here. Cloaking replaces text only: photos, signatures and QR codes stay in the picture, which is why ID cards are blocked by default.</div>
+            <div id="docLockedNote" class="guard-note" hidden>Set by your admin. You can try a document below.</div>
+            <div class="table-wrap">
+              <table class="data-table compact doc-table">
+                <thead><tr><th>Document</th><th>What happens</th><th>Why</th></tr></thead>
+                <tbody id="docRows"></tbody>
+              </table>
+            </div>
+            <div class="grid-2 doc-extra">
+              <div>
+                <label class="field-label" for="docUnsure">When the type isn't clear</label>
+                <select id="docUnsure"></select>
+              </div>
+              <div>
+                <label class="field-label" for="docMin">Sure enough at (confidence 0.3 to 0.95)</label>
+                <input id="docMin" type="number" min="0.3" max="0.95" step="0.05" />
+              </div>
+            </div>
+            <label class="field-label" for="docMessage">Added to the block message</label>
+            <input id="docMessage" maxlength="300" placeholder="Optional, e.g. Ask the KYC team for help." />
+            <div class="btn-row">
+              <button id="docSaveBtn" class="btn small primary">Save</button>
+              <button id="docDiscardBtn" class="btn small">Discard changes</button>
+            </div>
+            <div id="docStatus" class="guard-status" role="status"></div>
+
+            <label class="field-label" for="docTestInput">Try a document (nothing is saved or sent)</label>
+            <textarea id="docTestInput" rows="3" placeholder="Paste the text of a document, or choose an image"></textarea>
+            <div class="btn-row">
+              <input id="docTestFile" type="file" accept="image/png,image/jpeg,image/webp" style="width:auto;" />
+              <button id="docTestBtn" class="btn small">Check</button>
+            </div>
+            <div id="docTestResult" class="doc-result"></div>
+          </div>
+
         </div>
       </section>
 

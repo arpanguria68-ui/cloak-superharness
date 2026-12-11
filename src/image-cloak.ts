@@ -12,6 +12,14 @@ import crypto from "node:crypto";
 import type { CloakState } from "./cache.js";
 import { encodeText } from "./encoder.js";
 import type { TextModelSeeder } from "./text-model.js";
+import type { DocDecision, DocumentGate } from "./documents.js";
+
+/** The document policy refused this image (an ID card, a cheque, ...): the request is not sent */
+export class DocumentBlockedError extends Error {
+  constructor(public decision: DocDecision) {
+    super(decision.message ?? "This image can't be sent to AI models.");
+  }
+}
 
 export interface OcrLine {
   text: string;
@@ -183,6 +191,10 @@ export interface ImageResult {
   text: string;
   /** the OCR reading came from the cache */
   cached?: boolean;
+  /** what kind of document it is and what the policy said (when a document check is set up) */
+  document?: DocDecision;
+  /** the policy says only the cloaked text may go: send `text` in place of the image */
+  textOnly?: boolean;
 }
 
 /**
@@ -215,12 +227,19 @@ export function bareNumber(text: string): boolean {
   return /^[\s\d+\-()/:.#]*$/.test(t) && (t.match(/\d/g) ?? []).length >= 7 && !/\d,\d{3}|\.\d{2}$/.test(t);
 }
 
-/** Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. */
-export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder): Promise<ImageResult> {
+/**
+ * Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. With a
+ * document check, the image's type decides first: a blocked type throws DocumentBlockedError, a
+ * text-only type comes back with textOnly (the picture is not repainted, its text is cloaked).
+ */
+export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder, opts: { documents?: DocumentGate } = {}): Promise<ImageResult> {
   const read = await ocr.read(image);
   const cached = read.cached === true;
   const lines = mergeRows(read.lines);
-  if (!lines.length) return { image, replaced: 0, text: "", cached };
+  const document = opts.documents ? await opts.documents(lines.map((l) => l.text).join("\n")) : undefined;
+  if (document?.action === "block") throw new DocumentBlockedError(document);
+  const textOnly = document?.action === "text";
+  if (!lines.length) return { image, replaced: 0, text: "", cached, document, textOnly };
   // the text model sees the whole image's text at once (names without a cue, kinds from context)
   if (textModel) await textModel([{ text: lines.map((l) => l.text).join("\n"), typed: true }], state);
   const edits: ImageEdit[] = [];
@@ -232,8 +251,9 @@ export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClien
     if (span) edits.push({ box: subBox(line, span.start, span.end), text: span.text.trim() || null });
     else if (bareNumber(line.text)) edits.push({ box: subBox(line, 0, line.text.length), text: null });
   }
-  if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached };
-  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n"), cached };
+  if (textOnly) return { image, replaced: edits.length, text: out.join("\n"), cached, document, textOnly };
+  if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached, document };
+  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n"), cached, document };
 }
 
 /** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */

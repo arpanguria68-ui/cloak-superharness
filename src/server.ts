@@ -29,7 +29,8 @@ import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
-import { cachedOcr, ocrClientFromEnv } from "./image-cloak.js";
+import { cachedOcr, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { DOC_TYPES, classifyDocument, decideDocument, documentGate, documentModelFromEnv, type DocModel } from "./documents.js";
 import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -123,6 +124,10 @@ export function createApp(opts?: {
   workspaceDir?: string;
   /** local model for unsure columns in remote MCP; default from CLOAK_CLASSIFIER_URL */
   columnClassifier?: ColumnClassifier;
+  /** OCR in place of the one at OCR_URL (tests pass a fake) */
+  ocr?: OcrClient;
+  /** local model for unclear document types; null = none. Default from CLOAK_DOCUMENT_MODEL */
+  documentModel?: DocModel | null;
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -181,7 +186,7 @@ export function createApp(opts?: {
   const judgeConfig = judgeConfigFromEnv(process.env);
   if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
   const misreadOpts = reviewQueue ? misreadOptionsFromEnv(process.env) : undefined;
-  const ocrBase = ocrClientFromEnv(process.env);
+  const ocrBase = opts?.ocr ?? ocrClientFromEnv(process.env);
   // repeat images (a chat resends earlier ones every turn) are read once; misread capture sees first reads only
   const ocrCaptured = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
   const ocrClient = ocrCaptured ? cachedOcr(ocrCaptured, { max: Number(process.env.OCR_CACHE_IMAGES) || undefined }) : undefined;
@@ -204,6 +209,9 @@ export function createApp(opts?: {
     const asJson = /\.json$/i.test(rulesPath);
     fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
   };
+  // what kind of document an image is, and what the admin allows for it (documents.ts)
+  const documentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? documentModelFromEnv(process.env));
+  const documents = documentGate(() => guardStore.getDocumentPolicy(), documentModel, (e) => console.warn(`[cloak] Document model: ${e.message}`));
   const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
   // one stable entry point for the gateway, MCP and the workbench, following the rules as they are saved
   const textModel: TextModelSeeder = (texts, st) => (seeder ? seeder(texts, st) : Promise.resolve({ added: 0, failed: 0 }));
@@ -465,6 +473,7 @@ export function createApp(opts?: {
     vaultFor: ownerVault,
     textModel,
     ocr: ocrClient,
+    documents,
     onCall: onGatewayCall,
     ownerAllowance: authOff ? undefined : ownerAllowance,
     ownerGate
@@ -1497,8 +1506,50 @@ export function createApp(opts?: {
       userRules: guardStore.getUserRules(me.id),
       canEditGlobal: me.role === "admin",
       detectors: DETECTORS,
-      persisted: guardStore.persisted
+      persisted: guardStore.persisted,
+      documents: { policy: guardStore.getDocumentPolicy(), types: DOC_TYPES, ocr: !!ocrClient, model: !!documentModel }
     });
+  });
+
+  // Documents in images: one action per kind of document (admin)
+  app.put("/api/guardrails/documents", requireAdmin, (req, res) => {
+    const { policy, errors } = guardStore.saveDocumentPolicy((req.body as { policy?: unknown })?.policy);
+    if (errors.length > 0) {
+      res.status(400).json({ error: "Invalid document policy", errors });
+      return;
+    }
+    res.json({ policy, persisted: guardStore.persisted });
+  });
+
+  // Try it: what type a document is and what would happen (text, or an image read by the OCR). Nothing is sent.
+  app.post("/api/guardrails/documents/test", async (req, res) => {
+    const body = (req.body ?? {}) as { text?: unknown; image?: unknown };
+    let text = typeof body.text === "string" ? body.text.slice(0, 20_000) : "";
+    let read = false;
+    if (typeof body.image === "string" && body.image) {
+      if (!ocrClient) {
+        res.status(400).json({ error: "OCR isn't set up on this server, so images can't be read. Paste the document's text instead." });
+        return;
+      }
+      const img = parseImageDataUrl(body.image) ?? { data: Buffer.from(body.image, "base64") };
+      if (img.data.length > 8 * 1024 * 1024) {
+        res.status(413).json({ error: "Image is over 8 MB." });
+        return;
+      }
+      try {
+        text = mergeRows((await ocrClient.read(img.data)).lines).map((l) => l.text).join("\n");
+        read = true;
+      } catch (e) {
+        res.status(503).json({ error: `Couldn't read the image: ${(e as Error).message}` });
+        return;
+      }
+    } else if (!text.trim()) {
+      res.status(400).json({ error: "Paste a document's text or choose an image." });
+      return;
+    }
+    const policy = guardStore.getDocumentPolicy();
+    const decision = decideDocument(await classifyDocument(text, { model: documentModel, minConfidence: policy.minConfidence }), policy);
+    res.json({ ...decision, readFromImage: read, lines: text ? text.split("\n").length : 0 });
   });
 
   // Your rules: four plain boxes on the Rules page. Everyone can read and try them; admins save them.

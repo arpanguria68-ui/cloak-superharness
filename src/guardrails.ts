@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DEFAULT_DOC_POLICY, validateDocPolicy, type DocPolicy } from "./documents.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -741,12 +742,19 @@ export function validateUserRules(input: unknown): { rules: GuardRule[]; errors:
 export class GuardrailStore {
   private rules: GuardRule[];
   private userRules: Record<string, GuardRule[]> = {};
+  /** what may happen to each kind of document in an image (organisation-wide) */
+  private documents: DocPolicy = structuredClone(DEFAULT_DOC_POLICY);
 
   constructor(private filePath?: string) {
     this.rules = structuredClone(DEFAULT_RULES);
     if (filePath && fs.existsSync(filePath)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { rules?: unknown; userRules?: Record<string, unknown> };
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { rules?: unknown; userRules?: Record<string, unknown>; documents?: unknown };
+        if (parsed.documents) {
+          const d = validateDocPolicy(parsed.documents);
+          if (d.errors.length === 0) this.documents = d.policy;
+          else console.warn(`[cloak] Ignoring invalid document policy in ${filePath}: ${d.errors[0]}`);
+        }
         const { rules, errors } = validateRules(parsed.rules);
         if (errors.length === 0) this.rules = rules;
         else console.warn(`[cloak] Ignoring invalid guardrails file ${filePath}: ${errors[0]}`);
@@ -802,6 +810,18 @@ export class GuardrailStore {
     this.persist();
   }
 
+  getDocumentPolicy(): DocPolicy {
+    return this.documents;
+  }
+
+  saveDocumentPolicy(input: unknown): { policy: DocPolicy; errors: string[] } {
+    const result = validateDocPolicy(input);
+    if (result.errors.length > 0) return result;
+    this.documents = result.policy;
+    this.persist();
+    return result;
+  }
+
   /** Resets the organisation rules only; personal rules are kept */
   reset(): GuardRule[] {
     this.rules = structuredClone(DEFAULT_RULES);
@@ -813,7 +833,7 @@ export class GuardrailStore {
     if (!this.filePath) return;
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 2, savedAt: new Date().toISOString(), rules: this.rules, userRules: this.userRules }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ version: 2, savedAt: new Date().toISOString(), rules: this.rules, userRules: this.userRules, documents: this.documents }, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.filePath);
   }
 }

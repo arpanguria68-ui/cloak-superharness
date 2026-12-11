@@ -17,7 +17,8 @@ import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
-import { cloakImage, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { textOnlyNote, type DocumentGate } from "./documents.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
 import type { OwnerGate } from "./owner-gate.js";
 
@@ -59,12 +60,16 @@ export interface GatewayDeps {
   systemNote?: string | null;
   /** OCR sidecar (image-cloak.ts): inline images a key allows are cloaked instead of passed through */
   ocr?: OcrClient;
+  /** what kind of document each image is, and the policy for it (documents.ts) */
+  documents?: DocumentGate;
 }
 
 /** An inline image in the request, to be read and painted over */
 export interface ImageSlot {
   data: Buffer;
   set: (png: Buffer) => void;
+  /** replace the image with text (the document policy allows only its text) */
+  toText: (text: string) => void;
 }
 
 type ContentPart = {
@@ -198,6 +203,11 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
                 const u = `data:image/png;base64,${png.toString("base64")}`;
                 if (typeof holder.image_url === "string") holder.image_url = u;
                 else if (holder.image_url) holder.image_url.url = u;
+              },
+              toText: (text) => {
+                for (const k of Object.keys(holder)) delete (holder as Record<string, unknown>)[k];
+                holder.type = t === "input_image" ? "input_text" : "text";
+                holder.text = text;
               }
             });
           }
@@ -493,13 +503,19 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         for (const im of images) {
           let r;
           try {
-            r = await cloakImage(im.data, state, deps.ocr, deps.textModel);
+            r = await cloakImage(im.data, state, deps.ocr, deps.textModel, { documents: deps.documents });
           } catch (e) {
+            if (e instanceof DocumentBlockedError) {
+              (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
+              throw new GatewayError(422, e.message, "invalid_request_error", "document_blocked");
+            }
             throw new GatewayError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "ocr_unavailable", "ocr_unavailable");
           }
           if (r.cached) mix.imagesCached++;
           replaced += r.replaced;
-          if (r.replaced) im.set(r.image);
+          if (r.document) (mix.documents ??= []).push({ type: r.document.document.type, action: r.document.action, confidence: r.document.document.confidence });
+          if (r.textOnly && r.document) im.toText(textOnlyNote(r.document.document, r.text));
+          else if (r.replaced) im.set(r.image);
         }
         stages.imagesMs = Date.now() - t0;
       }
@@ -740,6 +756,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     classify: deps.classify,
     textModel: deps.textModel,
     ocr: deps.ocr,
+    documents: deps.documents,
     ownerGate: deps.ownerGate,
     systemNote,
     makeError: (status, message, type, code) => new GatewayError(status, message, type, code),

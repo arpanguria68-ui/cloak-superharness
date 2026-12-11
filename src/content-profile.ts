@@ -135,6 +135,8 @@ export interface ContentMix {
   /** images whose text was read before (OCR skipped) */
   imagesCached: number;
   files: Record<string, number>;
+  /** each image's document type and what the document policy did with it */
+  documents?: { type: string; action: string; confidence: number }[];
 }
 
 export function emptyMix(): ContentMix {

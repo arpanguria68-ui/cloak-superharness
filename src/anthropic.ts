@@ -14,7 +14,8 @@ import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
-import { cloakImage, type OcrClient } from "./image-cloak.js";
+import { cloakImage, DocumentBlockedError, type OcrClient } from "./image-cloak.js";
+import { textOnlyNote, type DocumentGate } from "./documents.js";
 
 /**
  * Anthropic Messages API (/v1/messages) through Cloak, so Claude Code (ANTHROPIC_BASE_URL), the
@@ -47,6 +48,8 @@ export interface AnthropicCtx {
   textModel?: TextModelSeeder;
   /** OCR sidecar: base64 images a key allows are cloaked instead of passed through */
   ocr?: OcrClient;
+  /** what kind of document each image is, and the policy for it (documents.ts) */
+  documents?: DocumentGate;
   /** the gateway's system prompt for forwarded requests (system-note.ts) */
   systemNote?: string;
   /** gateway error class (status, message, type, code) */
@@ -379,13 +382,23 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         const src = b.source!;
         let r;
         try {
-          r = await cloakImage(Buffer.from(String(src.data), "base64"), state, ctx.ocr, ctx.textModel);
+          r = await cloakImage(Buffer.from(String(src.data), "base64"), state, ctx.ocr, ctx.textModel, { documents: ctx.documents });
         } catch (e) {
+          if (e instanceof DocumentBlockedError) {
+            (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
+            throw makeError(422, e.message, "invalid_request_error", "document_blocked");
+          }
           throw makeError(503, `Couldn't check an image for personal data, so the request wasn't sent: ${(e as Error).message}`, "api_error", "ocr_unavailable");
         }
         if (r.cached) mix.imagesCached++;
         replaced += r.replaced;
-        if (r.replaced) {
+        if (r.document) (mix.documents ??= []).push({ type: r.document.document.type, action: r.document.action, confidence: r.document.document.confidence });
+        if (r.textOnly && r.document) {
+          const text = textOnlyNote(r.document.document, r.text);
+          delete b.source;
+          b.type = "text";
+          b.text = text;
+        } else if (r.replaced) {
           src.data = r.image.toString("base64");
           src.media_type = "image/png";
         }

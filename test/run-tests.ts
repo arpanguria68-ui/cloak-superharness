@@ -5054,3 +5054,130 @@ test("90. Golden custom IDs: hidden words and guardrails cover uploaded data on 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("91. Documents in images: the type is worked out from the OCR text, and each type is cloaked, sent as text only, or blocked as the admin chose", async () => {
+  const { classifyByRules, validateDocPolicy, decideDocument, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const { GuardrailStore } = await import("../src/guardrails.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const http = await import("node:http");
+
+  const TEXTS: Record<string, string> = {
+    AADHAAR: "Government of India\nRohan Malhotra\nDOB: 12/04/1990\n4821 7730 1192\nVID : 9182 7730 1192 4821\nMera Aadhaar, Meri Pehchaan",
+    PAN: "INCOME TAX DEPARTMENT\nPermanent Account Number Card\nBQKPM4821L\nRohan Malhotra",
+    PASSPORT: "REPUBLIC OF INDIA\nPASSPORT\nP<INDMALHOTRA<<ROHAN<<<<<<<<<<<<<<<<<<<<",
+    STATEMENT: "Statement of Account\nName: Rohan Malhotra\nA/c No: 50100234567891\nOpening Balance 12,400.00\nDate Narration Withdrawal Deposit",
+    KYC: "CUSTOMER KYC FORM - Branch 114\nName: Rohan Malhotra\nPAN: BQKPM4821L\nEmail: rohan.malhotra@gmail.com",
+    NOTE: "Lunch with Rohan Malhotra moved to Friday"
+  };
+  // rules: issuing authorities and layouts, not one field (a KYC form that asks for a PAN is a form)
+  assert.equal(classifyByRules(TEXTS.AADHAAR).type, "aadhaar");
+  assert.equal(classifyByRules(TEXTS.PAN).type, "pan");
+  assert.equal(classifyByRules(TEXTS.PASSPORT).type, "passport");
+  assert.equal(classifyByRules(TEXTS.STATEMENT).type, "bank_statement");
+  assert.equal(classifyByRules(TEXTS.KYC).type, "form");
+  assert.equal(classifyByRules("").type, "photo");
+  assert.ok(classifyByRules(TEXTS.NOTE).confidence < DEFAULT_DOC_POLICY.minConfidence, "plain text is not sure");
+  // defaults: identity cards blocked, statements cloaked; the policy checks its input
+  assert.equal(decideDocument(classifyByRules(TEXTS.AADHAAR), DEFAULT_DOC_POLICY).action, "block");
+  assert.equal(decideDocument(classifyByRules(TEXTS.STATEMENT), DEFAULT_DOC_POLICY).action, "cloak");
+  assert.ok(validateDocPolicy({ actions: { aadhaar: "allow" } }).errors.length > 0);
+  assert.ok(validateDocPolicy({ actions: { tarot: "block" } }).errors.length > 0);
+  assert.ok(validateDocPolicy({ minConfidence: 0.1 }).errors.length > 0);
+  // the policy is saved with the guardrails
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "docs-"));
+  const file = path.join(dir, "guardrails.json");
+  new GuardrailStore(file).saveDocumentPolicy({ actions: { payslip: "text" }, unsure: "block" });
+  const again = new GuardrailStore(file).getDocumentPolicy();
+  assert.equal(again.actions.payslip, "text");
+  assert.equal(again.unsure, "block");
+  assert.equal(again.actions.aadhaar, "block");
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // end to end through the gateway, with a fake OCR (the image bytes name the document)
+  const ocr = {
+    read: async (img: Buffer) => ({
+      width: 400,
+      height: 200,
+      lines: (TEXTS[img.toString()] ?? "").split("\n").filter(Boolean).map((text, i) => ({ text, box: [10, 10 + i * 25, 390, 30 + i * 25] as [number, number, number, number] }))
+    }),
+    render: async () => Buffer.from("PAINTED")
+  };
+  let modelCalls = 0;
+  const documentModel = async () => (modelCalls++, { type: "medical", confidence: 0.9 });
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      received.push(body);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const upPort = (upstream.address() as { port: number }).port;
+  const { app } = createApp({ auth: "off", salt: "docs", gatewayPath: null, guardrailsPath: null, usersPath: null, rulesPath: null, ocr, documentModel });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const json = (method: string, url: string, body?: unknown, key?: string) =>
+    fetch(`${base}${url}`, { method, headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const withImage = (name: string) => ({
+    messages: [{ role: "user", content: [{ type: "text", text: "What does this show?" }, { type: "image_url", image_url: { url: `data:image/png;base64,${Buffer.from(name).toString("base64")}` } }] }]
+  });
+  try {
+    const con = await (await json("POST", "/api/gateway/connections", { kind: "custom", name: "Up", baseUrl: `http://127.0.0.1:${upPort}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+    const key: string = (await (await json("POST", "/api/gateway/keys", { name: "img", connectionId: con.connection.id, allowImages: true })).json()).secret;
+
+    // Aadhaar: refused, nothing sent
+    const before = received.length;
+    const blocked = await json("POST", "/v1/chat/completions", withImage("AADHAAR"), key);
+    const bj = await blocked.json();
+    assert.equal(blocked.status, 422, JSON.stringify(bj));
+    assert.equal(bj.error.code, "document_blocked");
+    assert.match(bj.error.message, /Aadhaar card images can't be sent/);
+    assert.equal(received.length, before);
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("PASSPORT"), key)).status, 422);
+
+    // statement: cloaked picture goes, real values never do
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
+    let sent = received.at(-1)!;
+    assert.ok(sent.includes(Buffer.from("PAINTED").toString("base64")), "the repainted image");
+    assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
+    assert.equal(modelCalls, 0, "clear documents never ask the model");
+
+    // admin switches statements to text only: the picture is replaced by its cloaked text
+    const put = await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "text" } } });
+    assert.equal(put.status, 200);
+    assert.equal((await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "maybe" } } })).status, 400);
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
+    sent = received.at(-1)!;
+    assert.ok(!sent.includes("image_url") && !sent.includes("PAINTED"), "no picture");
+    assert.match(sent, /Only its text was shared/);
+    assert.match(sent, /Statement of Account/);
+    assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
+
+    // a KYC form is cloaked and sent
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("KYC"), key)).status, 200);
+    // unclear text: the local model is asked (here it says medical, which is blocked)
+    const unclear = await json("POST", "/v1/chat/completions", withImage("NOTE"), key);
+    assert.equal(unclear.status, 422);
+    assert.equal(modelCalls, 1);
+
+    // the try box: text or an image, nothing sent
+    const tried = await (await json("POST", "/api/guardrails/documents/test", { text: TEXTS.PAN })).json();
+    assert.equal(tried.document.type, "pan");
+    assert.equal(tried.action, "block");
+    const triedImg = await (await json("POST", "/api/guardrails/documents/test", { image: Buffer.from("STATEMENT").toString("base64") })).json();
+    assert.equal(triedImg.document.type, "bank_statement");
+    assert.equal(triedImg.action, "text");
+    assert.equal(triedImg.readFromImage, true);
+    const g = await (await json("GET", "/api/guardrails")).json();
+    assert.equal(g.documents.policy.actions.bank_statement, "text");
+    assert.equal(g.documents.ocr, true);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
