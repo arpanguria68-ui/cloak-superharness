@@ -253,11 +253,29 @@ export function proseShare(text: string): number {
   return prose.reduce((a, l) => a + l.length, 0) / total;
 }
 
+/**
+ * Signs as scanned text needs them: OCR runs words together ("NATIONALED'IDENTITÉ"), drops or
+ * swaps apostrophes ("D IDENTITE") and loses accents ("FRANCAISE"). The space between a phrase's
+ * words and an apostrophe are optional, and each sign is also tried on the text without accents.
+ */
+const OCR_SIGNS: Record<string, Sign[]> = Object.fromEntries(
+  Object.entries(SIGNS).map(([id, signs]) => [
+    id,
+    signs.map((s) => ({ ...s, rx: new RegExp(s.rx.source.replace(/\\s\+/g, "\\s*").replace(/\['’\]/g, "['’‘`´ ]?"), s.rx.flags) }))
+  ])
+);
+
+/** The text with accents removed (Latin scripts only: Hangul and kana are left as they are) */
+function withoutAccents(text: string): string {
+  return text.replace(/[\p{Script=Latin}]\p{M}*/gu, (c) => c.normalize("NFD").replace(/\p{M}/gu, ""));
+}
+
 function scoreAll(text: string): { id: string; score: number; signals: string[] }[] {
   const damp = proseShare(text) >= 0.5 ? 0.6 : 1;
-  return Object.entries(SIGNS)
+  const plain = withoutAccents(text);
+  return Object.entries(OCR_SIGNS)
     .map(([id, signs]) => {
-      const hit = signs.filter((s) => s.rx.test(text));
+      const hit = signs.filter((s) => s.rx.test(text) || (plain !== text && s.rx.test(plain)));
       return { id, score: Math.round(Math.min(1, hit.reduce((a, s) => a + s.w, 0)) * damp * 100) / 100, signals: hit.map((s) => s.name) };
     })
     .sort((a, b) => b.score - a.score);
