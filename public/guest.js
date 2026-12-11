@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Guest mode: signed-out visitors try Cloak in a sandbox of their own, up to a budget in US dollars.
-// Loaded before app.js: it asks /api/auth/me once (which opens the guest sandbox), makes every other
+// Loaded before app.js: it asks /api/auth/me once (which opens the guest sandbox, after a Cloudflare
+// Turnstile check when the server has one configured), makes every other
 // /api call wait for that answer, keeps the budget meter current from each response, and asks the
 // visitor to sign in when the budget is used up. The server enforces the budget; this only shows it.
 (() => {
@@ -13,10 +14,54 @@
   window.AUTH_ME = realFetch("/api/auth/me", { cache: "no-store" })
     .then((r) => r.json())
     .catch(() => ({}))
-    .then((me) => {
+    .then(async (me) => {
+      // Turnstile on: pass Cloudflare's human check, then start the sandbox
+      if (!me.user && !me.guest && me.guestStart && me.guestStart.turnstileSiteKey) {
+        const guest = await startWithTurnstile(me.guestStart.turnstileSiteKey).catch(() => null);
+        if (guest) me.guest = guest;
+      }
       if (!me.user && me.guest) GUEST.on = true;
       return me;
     });
+
+  // Load Turnstile, get a token (usually without the visitor doing anything), trade it for a sandbox.
+  // Resolves to the guest usage, or null if the check fails (the page then asks the visitor to sign in).
+  function startWithTurnstile(siteKey) {
+    return new Promise((resolve) => {
+      const box = document.createElement("div");
+      box.className = "turnstile-box";
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-label", "Quick check before your guest session");
+      const done = (v) => {
+        box.remove();
+        resolve(v);
+      };
+      const script = document.createElement("script");
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      script.onerror = () => done(null);
+      script.onload = () => {
+        document.body.appendChild(box);
+        window.turnstile.render(box, {
+          sitekey: siteKey,
+          action: "guest-start",
+          appearance: "interaction-only",
+          callback: async (token) => {
+            try {
+              const r = await realFetch("/api/guest/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
+              const j = await r.json();
+              done(r.ok && j.guest ? j.guest : null);
+            } catch {
+              done(null);
+            }
+          },
+          "error-callback": () => done(null),
+          "expired-callback": () => done(null)
+        });
+      };
+      document.head.appendChild(script);
+    });
+  }
   // pages a guest doesn't have (traffic, overview, users, review, metrics): answered here, not asked
   const ADMIN_ONLY = /^\/api\/(gateway|users|review|metrics|me\/usage)(\/|\?|$)/;
 

@@ -668,6 +668,17 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `CLOAK_VAULT_PASSPHRASE` the vaults cannot be opened.
 - Updating: `git pull && docker compose up -d --build`.
 
+### Behind Cloudflare (optional)
+
+If the domain's DNS is on Cloudflare, turn on the proxy (orange cloud) for the Cloak hostname to get Cloudflare's DDoS protection, WAF and bot filtering in front of the VM:
+
+1. The `Caddyfile` already trusts Cloudflare's published IP ranges and reads the visitor's address from `CF-Connecting-IP`, so per-visitor limits keep working behind the proxy. Requests from anywhere else can't set that header.
+2. In Cloudflare, set **SSL/TLS → Full (strict)**. Caddy keeps its Let's Encrypt certificate; renewal over HTTP still works through the proxy.
+3. Optional: **Turnstile** before guest sandboxes. Create a Turnstile widget for the hostname and set `CLOAK_TURNSTILE_SITE_KEY` and `CLOAK_TURNSTILE_SECRET` in `.env`. Most visitors see nothing; a suspicious one gets one click.
+4. Then lock the VM: in the security list, allow 80/443 only from [Cloudflare's ranges](https://www.cloudflare.com/ips/) and SSH only from your own address.
+
+Cloudflare limits to keep in mind (Free plan): uploads up to 100 MB (the same as Caddy's limit), and a reply must start within 125 seconds or Cloudflare returns error 524. Streamed replies start at once.
+
 ## Sign in with an identity provider (OIDC)
 
 Cloak's own accounts (username and password) always work. You can also let people sign in through an
