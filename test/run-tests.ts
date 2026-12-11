@@ -5282,3 +5282,18 @@ test("93. Documents worldwide: identity, tax, bank, payroll, health and invoice 
   for (const id of ["passport", "national_id", "driving_licence", "residence_permit", "social_security", "health_insurance"]) assert.equal(DEFAULT_DOC_POLICY.actions[id], "block", id);
   assert.equal(DEFAULT_DOC_POLICY.actions.tax_form, "text");
 });
+
+test("94. Names with a middle initial are found whole by the rules and offered whole to the model", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  const { detectPersonNames } = await import("../src/names.js");
+  for (const [text, name] of [["Name: John A Sample", "John A Sample"], ["Please call Priya K. Nair today", "Priya K. Nair"], ["Patient: Rahul S Mehta", "Rahul S Mehta"]]) {
+    assert.deepEqual(detectPersonNames(text).map((h) => h.match), [name], text);
+    assert.ok(candidateSpans(text).includes(name), text);
+    const st = new CloakState({ salt: "initials" });
+    const out = (await encodeText(text, st)).cloaked;
+    for (const w of name.split(" ").filter((w) => w.length > 2)) assert.ok(!out.includes(w), `${w} left in ${out}`);
+  }
+  // a capital letter between ordinary words is not an initial of a name
+  assert.deepEqual(detectPersonNames("Plan A Draft is ready"), []);
+  assert.ok(!candidateSpans("Plan A Draft is ready").some((c) => / A /.test(c)));
+});

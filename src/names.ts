@@ -102,7 +102,8 @@ const CUE_BEFORE =
 const HONORIFIC_BEFORE = new RegExp(`(?:^|[^A-Za-z])(?:${[...HONORIFICS].join("|")})\\.?\\s+$`, "i");
 
 const TOKEN = String.raw`[A-Z][a-z]+(?:['\-][A-Za-z]+)?`;
-const RUN = new RegExp(String.raw`(?<![A-Za-z0-9_])${TOKEN}(?:\s+${TOKEN}){0,4}(?![A-Za-z0-9_])`, "g");
+// a middle initial ("John A Sample", "Priya K. Nair") sits inside the run; the span keeps it
+const RUN = new RegExp(String.raw`(?<![A-Za-z0-9_])${TOKEN}(?:\s+(?:[A-Z]\.?\s+)?${TOKEN}){0,4}(?![A-Za-z0-9_])`, "g");
 
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z']/g, "");
 

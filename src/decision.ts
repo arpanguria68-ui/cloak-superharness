@@ -316,7 +316,8 @@ export function candidateSpans(input: string, max = 15): string[] {
   };
   // capitalised runs (not just a sentence's first word when it is a stopword)
   // each word ends at a word boundary: "AHTPK" in "AHTPK9931M" is part of an ID, not a word ("PAN AHTPK")
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_]))([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_])){0,3}/gu)) {
+  // a middle initial ("John A Sample", "Priya K. Nair") stays inside the run
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_]))([^\S\r\n]+(?:\p{Lu}\.?[^\S\r\n]+)?\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_])){0,3}/gu)) {
     if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) {
       // two fields on one line ("Employee: Kabir Sethi   Emp ID: ..."): the run runs into the next
       // field's label; the label is its last one or two words, the name is in front of it
@@ -330,7 +331,9 @@ export function candidateSpans(input: string, max = 15): string[] {
       }
       continue;
     }
-    const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
+    // stop words out, but a middle initial ("A" in "John A Sample") stays: it is part of the name's span
+    const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()) || /^\p{Lu}\.?$/u.test(w));
+    while (words.length && /^\p{Lu}\.?$/u.test(words[words.length - 1])) words.pop();
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
