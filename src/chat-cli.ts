@@ -31,7 +31,7 @@ import { DEFAULT_RULES, evaluateText } from "./guardrails.js";
 import { createCloakMcpServer } from "./mcp.js";
 import { isPrivateEndpoint, textModelSeeder, type TextDetector } from "./text-model.js";
 import { combineDetectors } from "./prompt-models.js";
-import { blockGuardRules, describeUserRules, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
+import { blockGuardRules, describeUserRules, hiddenWordsTableSeeder, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
 
 const VERSION = "0.2.0";
 const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloak built in
@@ -182,7 +182,7 @@ export async function createChatSession(opts: {
   if (opts.decider) parts.push({ detect: decisionTextDetector(opts.decider, { threshold: opts.threshold, onTrace: (t) => (lastTraces = t), guidance: opts.rules?.guidance, skip: isKept }) });
   const seed = parts.length ? textModelSeeder(combineDetectors(parts), { onError: (e) => (lastError = e.message) }) : undefined;
   const blockRules = blockGuardRules(opts.rules);
-  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed });
+  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed, tableSeeder: hiddenWordsTableSeeder(() => opts.rules) });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
   const mcp = new Client({ name: "cloak-chat", version: VERSION });

@@ -4972,3 +4972,85 @@ test("89. Playground text files: lines go through the local models too, spreadsh
     server.close();
   }
 });
+
+test("90. Golden custom IDs: hidden words and guardrails cover uploaded data on every path (chat, download, Show me, MCP)", async () => {
+  const { createCloakMcpServer } = await import("../src/mcp.js");
+  const { hiddenWordsTableSeeder, parseUserRules } = await import("../src/user-rules.js");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+  const CSV = [
+    "EmpCode,BadgeNo,Employee,Project,ClientCode,AssetTag,Host,Ticket,Notes",
+    "NMB-E-004512,7731042,Kavita Rao,PRJ-ATLAS-07,CL-88213,AST/LAP/2291,db-prod-07.nimbus.internal,OPS-14231,Kavita (NMB-E-004512) owns PRJ-ATLAS-07 for Halcyon; laptop AST/LAP/2291 reimaged.",
+    "NMB-E-007731,7731077,Farhan Ali,PRJ-ORION-12,CL-90417,AST/SRV/0417,vpn-gw-02.nimbus.internal,OPS-14240,Escalate to nmb-e-004512 if vpn-gw-02.nimbus.internal fails. Client CL-90417 is on Project Bluefin.",
+    'NMB-E-010288,7731099,Deepa Nair,PRJ-ATLAS-07,CL-88213,AST/LAP/3310,db-prod-07.nimbus.internal,OPS-14302,"Moved PRJ-ATLAS-07/CL-88213 to db-prod-07.nimbus.internal. Keep: NMB-E-04512, PRJ-ATLAS, CL-882, Bluefin tuna."'
+  ].join("\n");
+  const MUST = ["NMB-E-004512", "NMB-E-007731", "NMB-E-010288", "nmb-e-004512", "7731042", "7731077", "7731099", "PRJ-ATLAS-07", "PRJ-ORION-12",
+    "db-prod-07.nimbus.internal", "vpn-gw-02.nimbus.internal", "Project Bluefin", "Halcyon", "CL-88213", "CL-90417", "AST/LAP/2291", "AST/SRV/0417", "AST/LAP/3310", "Kavita Rao", "Farhan Ali", "Deepa Nair"];
+  const KEEP = ["OPS-14231", "NMB-E-04512", "CL-882,", "Bluefin tuna"];
+  const leaked = (s: string) => MUST.filter((v) => s.includes(v));
+  const hide = ["/NMB-E-\\d{6}/ (id)", "/77\\d{5}/ (id)", "/PRJ-[A-Z]+-\\d{2}/ (id)", "/[a-z0-9-]+\\.nimbus\\.internal/ (id)", "Project Bluefin", "Halcyon (company)"];
+  const custom = [
+    { name: "Nimbus client codes", kind: "regex", pattern: "CL-\\d{5}", action: "redact", scopes: ["query", "data"], severity: "medium", enabled: true },
+    { name: "Nimbus asset tags", kind: "regex", pattern: "AST/[A-Z]{3}/\\d{4}", action: "redact", scopes: ["query", "data"], severity: "medium", enabled: true },
+    { name: "Board-only material", kind: "keyword", keywords: ["board-only"], action: "block", scopes: ["query", "data"], severity: "high", enabled: true, message: "Board-only material can't be sent to AI models." }
+  ];
+
+  const { app } = createApp({ auth: "off", salt: "golden", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const send = (method: string, p: string, body: unknown) => fetch(`${url}${p}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await send("PUT", "/api/rules", { hide, keep: [], block: [], guidance: "" })).status, 200);
+    const current = await (await fetch(`${url}/api/guardrails`)).json();
+    assert.equal((await send("PUT", "/api/guardrails", { rules: [...current.rules, ...custom] })).status, 200);
+
+    // chat: what goes to the model, every variant
+    for (const v of ["v1", "v2", "v3"]) {
+      const r = await send("POST", `/api/${v}/chat`, { query: "For each employee list project, client and host.", rawText: CSV, provider: { provider: "mock" } });
+      assert.equal(r.status, 200, v);
+      const wire = JSON.stringify((await r.json()).trace.outboundPayload);
+      assert.deepEqual(leaked(wire), [], `${v} wire`);
+    }
+    // cloaked download (every row and column)
+    const full = await (await send("POST", "/api/cloak", { rawText: CSV, filename: "nimbus.csv" })).json();
+    const rows = JSON.stringify(full.results.map((x: { cloakedRows: unknown }) => x.cloakedRows));
+    assert.deepEqual(leaked(rows), [], "download");
+    for (const k of KEEP) assert.ok(rows.includes(k), `look-alike kept: ${k}`);
+    assert.match(rows, /\[REDACTED:nimbus-client-codes\]/);
+    // block: in the question, and in a file
+    assert.equal((await send("POST", "/api/v2/chat", { query: "Draft the board-only summary.", rawText: CSV, provider: { provider: "mock" } })).status, 422);
+    assert.equal((await send("POST", "/api/cloak", { rawText: "Id,Note\n1,board-only figures\n", filename: "b.csv" })).status, 422);
+    // Show me: guardrails and hidden words together
+    const tried = await (await send("POST", "/api/rules/try", { text: "Ask NMB-E-004512 about CL-88213 and AST/LAP/2291." })).json();
+    assert.deepEqual(leaked(tried.aiSees), [], tried.aiSees);
+    assert.equal(tried.redacted, 2);
+    const triedBlock = await (await send("POST", "/api/rules/try", { text: "the board-only deck" })).json();
+    assert.equal(triedBlock.blocked, true);
+    assert.equal(triedBlock.rule, "Board-only material");
+  } finally {
+    server.close();
+  }
+
+  // MCP cloak_file on the same sheet
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "golden-"));
+  fs.writeFileSync(path.join(dir, "nimbus.csv"), CSV);
+  const rules = parseUserRules(`## Hide\n${hide.map((h) => `- ${h}`).join("\n")}\n`, "x.md");
+  const { DEFAULT_RULES } = await import("../src/guardrails.js");
+  const st = new CloakState({ salt: "golden-mcp" });
+  const mcp = createCloakMcpServer({ state: st, roots: [dir], rules: [...DEFAULT_RULES, ...(custom as never[])], tableSeeder: hiddenWordsTableSeeder(() => rules) });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "golden", version: "1" });
+  await Promise.all([mcp.connect(a), client.connect(b)]);
+  try {
+    const res = await client.callTool({ name: "cloak_file", arguments: { path: "nimbus.csv" } });
+    const text = (res.content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
+    assert.deepEqual(leaked(text), [], "MCP");
+  } finally {
+    await client.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

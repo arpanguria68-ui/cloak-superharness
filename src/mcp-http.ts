@@ -12,7 +12,7 @@ import type { ColumnClassifier } from "./column-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import type { GatewayStore, InternalKey } from "./gateway-store.js";
 import type { GuardRule } from "./guardrails.js";
-import { createCloakMcpServer, jsonlAudit, type AuditRecord } from "./mcp.js";
+import { createCloakMcpServer, jsonlAudit, type AuditRecord, type CloakMcpOptions } from "./mcp.js";
 import type { SchemaStore } from "./schema-store.js";
 
 /**
@@ -35,6 +35,8 @@ export interface McpHttpDeps {
   classifier?: ColumnClassifier;
   /** local text / decision model for typed text (adds to the rules before cloaking) */
   textModel?: TextModelSeeder;
+  /** Always-hide words and patterns over every spreadsheet cell */
+  tableSeeder?: CloakMcpOptions["tableSeeder"];
   /** value-free audit log (JSON lines) */
   auditFile?: string;
   version: string;
@@ -169,6 +171,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
       schemaStore: deps.schemaStoreFor(key.owner),
       classifier: deps.classifier,
       textModel: deps.textModel,
+      tableSeeder: deps.tableSeeder,
       allowImages: key.allowImages,
       actor: key.owner,
       version: deps.version,

@@ -1857,14 +1857,17 @@ async function tryWords() {
     return;
   }
   if (data.blocked) {
-    out.innerHTML = `<div class="blocked">Not sent. This message contains “${escapeHtml(data.word)}”, which is on your stop list.</div>`;
+    out.innerHTML = data.rule
+      ? `<div class="blocked">Not sent. Blocked by guardrail “${escapeHtml(data.rule)}”${data.message ? `: ${escapeHtml(data.message)}` : "."}</div>`
+      : `<div class="blocked">Not sent. This message contains “${escapeHtml(data.word)}”, which is on your stop list.</div>`;
     return;
   }
   const hidden = data.hidden
     ? `${data.hidden} thing${data.hidden === 1 ? " was" : "s were"} swapped for stand-ins. The real words come back in the answer.`
     : "Nothing was hidden in this message.";
+  const removed = data.redacted ? ` ${data.redacted} thing${data.redacted === 1 ? " was" : "s were"} removed by guardrails and won't come back.` : "";
   const unsaved = words.canEdit && wordsSnapshot() !== words.savedText ? " This uses the boxes as typed: press Save to keep them." : "";
-  out.innerHTML = `<div>The AI will receive:</div><div class="sees">${escapeHtml(data.aiSees)}</div><div class="note">${hidden}${unsaved}</div>`;
+  out.innerHTML = `<div>The AI will receive:</div><div class="sees">${escapeHtml(data.aiSees)}</div><div class="note">${hidden}${removed}${unsaved}</div>`;
 }
 
 wordsEl("wordsTryBtn")?.addEventListener("click", tryWords);

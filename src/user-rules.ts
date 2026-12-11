@@ -21,7 +21,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { looksCatastrophic, type GuardRule } from "./guardrails.js";
-import type { TextDetector, TextSpan } from "./text-model.js";
+import { textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
+import type { SheetTable } from "./types.js";
 
 export interface HideRule {
   /** a term, matched as a whole word, any case */
@@ -210,6 +211,36 @@ export function hideDetector(rules: UserRules): TextDetector {
       for (const m of text.matchAll(rx)) if (m[0].trim()) out.push({ text: m[0], label });
     }
     return out;
+  };
+}
+
+/** Every distinct text and number cell of some tables, for detectors that look inside cells */
+export function tableCellTexts(tables: SheetTable[]): string[] {
+  const out = new Set<string>();
+  for (const t of tables) {
+    for (const row of t.rows) {
+      for (const h of t.headers) {
+        const v = row[h];
+        if ((typeof v === "string" && v.trim()) || typeof v === "number") out.add(String(v));
+      }
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Hidden words for data, not just questions: every cell of an uploaded sheet or file is checked against
+ * the Always-hide terms and patterns, and what they find goes into the vault, so the cell is cloaked
+ * like any other known value (a custom ID such as /EMP-\d{6}/ is a company's own format; no built-in
+ * detector knows it). Exact patterns only, so it is quick on large sheets and needs no model.
+ */
+export function hiddenWordsTableSeeder(getRules: () => UserRules | undefined): (tables: SheetTable[], state: Parameters<TextModelSeeder>[1]) => Promise<number> {
+  return async (tables, state) => {
+    const r = getRules();
+    if (!r?.hide.length) return 0;
+    const cells = tableCellTexts(tables);
+    if (cells.length === 0) return 0;
+    return (await textModelSeeder(hideDetector(r), { cacheSize: 0 })(cells, state)).added;
   };
 }
 

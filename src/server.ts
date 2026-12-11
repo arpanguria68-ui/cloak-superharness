@@ -30,7 +30,7 @@ import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
 import { cachedOcr, ocrClientFromEnv } from "./image-cloak.js";
-import { blockGuardRules, blockLines, describeUserRules, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
+import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
@@ -335,7 +335,10 @@ export function createApp(opts?: {
   // so the local models read them too (the rules alone miss things like a street written in a sentence);
   // spreadsheet columns keep their column rules. Bounded so a long log doesn't stall the request.
   const PROSE_MODEL_LINES = 200;
+  const seedHiddenWords = hiddenWordsTableSeeder(() => userRules);
   const seedProse = async (tables: SheetTable[]): Promise<SheetTable[]> => {
+    // Always-hide words and patterns apply to every cell, not only to the question
+    await seedHiddenWords(tables, state);
     if (!seeder) return tables;
     const lines = tables
       .filter((t) => t.headers.length === 2 && t.headers[0] === "LineNo" && t.headers[1] === "Notes")
@@ -358,6 +361,18 @@ export function createApp(opts?: {
     secondaryRawText?: string;
     filename?: string;
   }): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body));
+
+  // Data guardrails for cloaked downloads and batch jobs: what leaves as a file goes to an AI just as
+  // surely as a chat does. Redactions apply; a block refuses the file (422). Null when it answered.
+  const guardDataOrRefuse = (res: Response, tables: SheetTable[]): SheetTable[] | null => {
+    const pre = guardRequest("", tables, rulesFor(userOf(res).id));
+    if (pre.report.blocked) {
+      const rule = rulesFor(userOf(res).id).find((r) => r.name === pre.report.blockedBy);
+      res.status(422).json({ error: `Blocked by guardrail "${pre.report.blockedBy}"${rule?.message ? `: ${rule.message}` : ""}`, guardrails: pre.report });
+      return null;
+    }
+    return pre.tables;
+  };
 
   const resolveTablesOnly = async (body: {
     datasetId?: string;
@@ -479,6 +494,7 @@ export function createApp(opts?: {
           schemaStoreFor,
           classifier: columnClassifier,
           textModel,
+          tableSeeder: seedHiddenWords,
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
           publicUrl: publicUrl(),
@@ -921,7 +937,8 @@ export function createApp(opts?: {
         batchSize?: number;
       };
 
-      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename });
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename }));
+      if (!tables) return;
 
       const engine = new CloakEngine(state);
       const results = [];
@@ -1422,7 +1439,8 @@ export function createApp(opts?: {
         sampleLimit?: number;
       };
 
-      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename });
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }));
+      if (!tables) return;
       const status = batchManager.startJob({
         tables,
         state,
@@ -1535,10 +1553,18 @@ export function createApp(opts?: {
       res.json({ blocked: true, word: ev.findings.find((f) => f.action === "block")?.preview ?? "" });
       return;
     }
+    // the saved guardrails too (redact and block), so this shows what would really leave
+    const guarded = evaluateText(text, "query", guardStore.effectiveRules(userOf(res).id));
+    if (guarded.blocked) {
+      const rule = guarded.blockedBy;
+      res.json({ blocked: true, rule: rule?.name ?? "", message: rule?.message ?? "", word: guarded.findings.find((f) => f.action === "block")?.preview ?? "" });
+      return;
+    }
     const scratch = new CloakState({ salt: crypto.randomBytes(16).toString("hex") });
-    if (r?.hide.length) await textModelSeeder(hideDetector(r))([text], scratch);
-    const enc = await encodeText(text, scratch);
-    res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size() });
+    if (r?.hide.length) await textModelSeeder(hideDetector(r))([guarded.text], scratch);
+    const enc = await encodeText(guarded.text, scratch);
+    const redacted = guarded.findings.filter((f) => f.action === "redact").length;
+    res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size(), redacted });
   });
 
   // Personal rules: any signed-in user, applied to their own requests only
