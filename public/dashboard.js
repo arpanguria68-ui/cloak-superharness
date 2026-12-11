@@ -10,9 +10,11 @@
 
   // ---------- navigation ----------
   function show(name) {
-    if (!names.includes(name)) name = "overview";
+    // guests start at the Guidebook; everyone else at the Overview
+    const home = document.body.classList.contains("guest") ? "guide" : "overview";
+    if (!names.includes(name)) name = home;
     const nav = document.querySelector(`.nav-item[data-view="${name}"]`);
-    if (nav?.hidden) name = "overview";
+    if (nav?.hidden) name = home;
     for (const v of views) v.hidden = v.dataset.view !== name;
     document.querySelectorAll(".nav-item").forEach((a) => {
       const on = a.dataset.view === name;
@@ -34,6 +36,7 @@
   const initial = () => {
     const h = location.hash.slice(1);
     if (h) return h;
+    if (document.body.classList.contains("guest")) return "guide";
     return /^\/v[123]\/?$/.test(location.pathname) ? "playground" : "overview";
   };
   window.addEventListener("hashchange", () => show(location.hash.slice(1)));

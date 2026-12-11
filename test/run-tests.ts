@@ -957,7 +957,7 @@ test("22. Accounts: first-run admin, roles, personal guardrail rules layered on 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-auth-"));
   const usersFile = path.join(dir, "users.json");
   const guardFile = path.join(dir, "guardrails.json");
-  const { app } = createApp({ salt: "auth-salt", usersPath: usersFile, guardrailsPath: guardFile });
+  const { app } = createApp({ salt: "auth-salt", usersPath: usersFile, guardrailsPath: guardFile, guest: false });
   const server = app.listen(0);
   const addr = server.address();
   const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
@@ -5299,4 +5299,111 @@ test("94. Names with a middle initial are found whole by the rules and offered w
   // a capital letter between ordinary words is not an initial of a name
   assert.deepEqual(detectPersonNames("Plan A Draft is ready"), []);
   assert.ok(!candidateSpans("Plan A Draft is ready").some((c) => / A /.test(c)));
+});
+
+test("95. Guest mode: signed-out visitors get a sandbox of their own with a budget, never the organisation's vault, rules or admin routes", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { isBlockedIp, guestEndpointError } = await import("../src/guest.js");
+  const { encodeText: enc } = await import("../src/encoder.js");
+  // addresses a guest's own AI service may not use
+  for (const ip of ["127.0.0.1", "10.1.2.3", "172.20.0.5", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1"]) assert.ok(isBlockedIp(ip), ip);
+  for (const ip of ["8.8.8.8", "104.18.0.1", "2606:4700::1111"]) assert.ok(!isBlockedIp(ip), ip);
+  for (const u of ["http://api.example.com/v1", "https://localhost/v1", "https://127.0.0.1/v1", "https://169.254.169.254/latest", "https://ollama:11434/v1", "https://metadata.google.internal/", "https://user:pw@api.example.com/v1"]) assert.ok(guestEndpointError(u), u);
+  assert.equal(guestEndpointError("https://api.openai.com/v1"), null);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-guest-"));
+  const saved = { b: process.env.CLOAK_GUEST_BUDGET_USD, t: process.env.CLOAK_GUEST_TEST_USD };
+  process.env.CLOAK_GUEST_BUDGET_USD = "1";
+  process.env.CLOAK_GUEST_TEST_USD = "0.4";
+  const { app, state } = createApp({ salt: "guest-salt", usersPath: path.join(dir, "users.json"), guardrailsPath: path.join(dir, "guardrails.json"), rulesPath: path.join(dir, "rules.md"), gatewayPath: null, mcpHttp: false, guest: true });
+  process.env.CLOAK_GUEST_BUDGET_USD = saved.b;
+  process.env.CLOAK_GUEST_TEST_USD = saved.t;
+  if (saved.b === undefined) delete process.env.CLOAK_GUEST_BUDGET_USD;
+  if (saved.t === undefined) delete process.env.CLOAK_GUEST_TEST_USD;
+  const server = app.listen(0);
+  const addr = server.address();
+  const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const call = async (url: string, opts: { method?: string; body?: unknown; cookie?: string } = {}) => {
+    const res = await fetch(`${base}${url}`, {
+      method: opts.method ?? (opts.body === undefined ? "GET" : "POST"),
+      headers: { "content-type": "application/json", ...(opts.cookie ? { cookie: opts.cookie } : {}) },
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+    });
+    return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, any>, cookie: (res.headers.get("set-cookie") ?? "").split(";")[0] };
+  };
+  try {
+    // no guests before the service has its admin
+    assert.equal((await call("/api/auth/me")).json.guest, null);
+    const admin = (await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } })).cookie;
+    // the organisation's own rules and hidden words
+    const org = (await call("/api/guardrails", { cookie: admin })).json.rules;
+    org.push({ name: "Board only", kind: "keyword", enabled: true, action: "block", scopes: ["query", "data", "response"], severity: "high", keywords: ["Operation Kestrel"], wholeWord: true, caseSensitive: false });
+    assert.equal((await call("/api/guardrails", { method: "PUT", cookie: admin, body: { rules: org } })).status, 200);
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: admin, body: { hide: "Neptune Holdings", keep: "", block: "", guidance: "" } })).status, 200);
+    const realFake = (await enc("Please call Priya Sharma tomorrow", state)).cloaked;
+    assert.ok(!realFake.includes("Priya Sharma"));
+    const adminData = (await call("/api/ingest", { cookie: admin, body: { rawText: "Name,Email\nAsha Rao,asha@corp.example", filename: "c.csv" } })).json.datasetId;
+
+    // a signed-out visitor is a guest with the full budget and a sandbox cookie
+    const me = await call("/api/auth/me");
+    assert.equal(me.json.user, null);
+    assert.equal(me.json.guest.leftUsd, 1);
+    assert.match(me.cookie, /^cloak_guest=/);
+    const guest = me.cookie;
+
+    // the guest sees their own copy of the defaults, never the organisation's rules or hidden words
+    const gr = (await call("/api/guardrails", { cookie: guest })).json;
+    assert.equal(gr.guest, true);
+    assert.equal(gr.canEditGlobal, true);
+    assert.ok(!JSON.stringify(gr).includes("Operation Kestrel"));
+    assert.equal((await call("/api/rules", { cookie: guest })).json.hide.length, 0);
+    // ...and editing them changes only the sandbox
+    assert.equal((await call("/api/guardrails", { method: "PUT", cookie: guest, body: { rules: [] } })).status, 200);
+    assert.ok(JSON.stringify((await call("/api/guardrails", { cookie: admin })).json.rules).includes("Operation Kestrel"));
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: guest, body: { hide: "Orion Labs", keep: "", block: "", guidance: "" } })).status, 200);
+    assert.deepEqual((await call("/api/rules", { cookie: admin })).json.hide, ["Neptune Holdings"]);
+
+    // admin routes stay closed
+    for (const [m, u] of [["GET", "/api/users"], ["GET", "/api/gateway"], ["GET", "/api/review"], ["GET", "/api/metrics"], ["POST", "/api/cloak"], ["POST", "/api/batch/start"], ["PUT", "/api/guardrails/mine"]] as const) {
+      assert.equal((await call(u, { method: m, cookie: guest, body: m === "GET" ? undefined : {} })).status, 401, `${m} ${u}`);
+    }
+
+    // the guest's vault is their own: the organisation's stand-ins don't decode for them
+    const dec = await call("/api/decode", { cookie: guest, body: { text: realFake } });
+    assert.ok(!JSON.stringify(dec.json).includes("Priya Sharma"));
+    assert.equal((await call("/api/vault", { cookie: guest })).json.size, 0);
+
+    // models: never the mock, the guest's own service needs their key and a public https address
+    const ask = (provider: unknown, extra: Record<string, unknown> = {}) => call("/api/v1/chat", { cookie: guest, body: { query: "hello", rawText: "Id\n1", provider, ...extra } });
+    assert.equal((await ask({ provider: "mock", model: "x" })).status, 400);
+    assert.match((await ask({ provider: "openai", model: "m", baseUrl: "https://api.example.com/v1" })).json.error, /API key/);
+    assert.match((await ask({ provider: "openai", model: "m", apiKey: "k", baseUrl: "http://api.example.com/v1" })).json.error, /https/);
+    assert.match((await ask({ provider: "openai", model: "m", apiKey: "k", baseUrl: "https://169.254.169.254/v1" })).json.error, /private or local/);
+    assert.match((await ask({ provider: "anthropic", model: "m", apiKey: "k", baseUrl: "https://ollama:11434" })).json.error, /private or local/);
+    // only datasets the guest uploaded
+    assert.equal((await ask({ provider: "lmstudio", model: "m" }, { datasetId: adminData, rawText: undefined })).status, 404);
+
+    // each test costs a little; at the limit the guest is asked to sign in, free actions still work
+    assert.equal((await call("/api/guardrails/test", { cookie: guest, body: { text: "hi", scope: "query" } })).status, 200);
+    assert.equal((await call("/api/rules/try", { cookie: guest, body: { text: "Meet Orion Labs" } })).status, 200);
+    const left = (await call("/api/guest", { cookie: guest })).json;
+    assert.equal(left.spentUsd, 0.8);
+    assert.equal(left.leftUsd, 0.2);
+    assert.equal((await call("/api/guardrails/test", { cookie: guest, body: { text: "hi", scope: "query" } })).status, 200);
+    const over = await call("/api/guardrails/test", { cookie: guest, body: { text: "hi", scope: "query" } });
+    assert.equal(over.status, 402);
+    assert.equal(over.json.signIn, true);
+    assert.equal(over.json.guest.exhausted, true);
+    assert.equal((await call("/api/vault/clear", { cookie: guest, body: {} })).status, 200);
+    // starting over keeps the budget used
+    assert.equal((await call("/api/guest/reset", { cookie: guest, body: {} })).json.exhausted, true);
+
+    // signed in, the same browser is a user again
+    assert.ok((await call("/api/guardrails", { cookie: admin })).json.canEditGlobal);
+    assert.equal((await call("/api/auth/me", { cookie: admin })).json.guest, null);
+  } finally {
+    server.close();
+  }
 });

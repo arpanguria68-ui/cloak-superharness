@@ -493,3 +493,30 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
   #docCard .doc-table th:nth-child(1) { width: auto; }
   #docCard .doc-table th:nth-child(2) { width: 150px; }
 }
+
+/* ---------- guest mode: Guidebook, Settings, budget meter ---------- */
+.guest-budget { font-variant-numeric: tabular-nums; }
+.guest-budget.low { color: var(--status-warning, #b45309); }
+.guest-budget.out { color: var(--status-critical, #b91c1c); }
+.guide-hero h2 { font-size: 17px; line-height: 1.45; margin: 0 0 8px; max-width: 760px; }
+.guide-hero p { margin: 0 0 14px; max-width: 760px; }
+.guide-budget { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.guide-budget-num { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.guide-cta, .settings-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.guide-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; margin: 14px 0; }
+.guide-step { position: relative; padding-top: 18px; }
+.guide-step h3 { margin: 0 0 6px; font-size: 14px; }
+.guide-step p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
+.guide-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700; margin-bottom: 8px; }
+.guide-prices td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.settings-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.settings-big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.meter { flex: 1; min-width: 180px; height: 8px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); overflow: hidden; }
+.meter-fill { height: 100%; width: 100%; background: var(--accent); transition: width .3s ease; }
+.settings-list { margin: 0 0 10px; padding-left: 18px; line-height: 1.6; font-size: 13px; }
+.settings-actions [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#authGuestBack { margin-top: 8px; width: 100%; }
+.top-actions .btn.primary, .guide-cta .btn.primary { width: auto; padding: 6px 14px; }
+.guide-cta .btn { text-decoration: none; }
+body.guest #grTargetWrap { display: none !important; }
+body.guest #lfBadge, body.guest #lsBadge { display: none !important; }
