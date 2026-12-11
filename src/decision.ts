@@ -228,7 +228,9 @@ const STOP = new Set(
     // common verbs and adverbs that follow a cue or start a sentence ("ask bjørn to follow up", "call first", "Remind ...")
     "remind reminds reminded follow follows followed up down out first last next back again soon now later also just only all any some each every " +
     "more most other another same new due overdue paid pay payment invoice balance contact notify inform meet message check confirm review update " +
-    "approve sign share forward get give make take let keep need use know see look schedule book cancel join visit regarding re attached").split(/\s+/)
+    "approve sign share forward get give make take let keep need use know see look schedule book cancel join visit regarding re attached " +
+    // field labels that follow a name on a form or a scanned line ("Patient: Kabir Sethi   Age 35")
+    "age dob gender sex male female").split(/\s+/)
 );
 const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|remind|contact|notify|inform|meet|message|text|thank|invite|cc|dear|hi|hello|regarding|attn|neighbour|neighbor|friend|colleague|boss|landlord|tenant|brother|sister|cousin|uncle|aunt|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
 /** everyday hyphenated words: not worth asking about */
@@ -315,7 +317,19 @@ export function candidateSpans(input: string, max = 15): string[] {
   // capitalised runs (not just a sentence's first word when it is a stopword)
   // each word ends at a word boundary: "AHTPK" in "AHTPK9931M" is part of an ID, not a word ("PAN AHTPK")
   for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_]))([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_])){0,3}/gu)) {
-    if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) continue;
+    if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) {
+      // two fields on one line ("Employee: Kabir Sethi   Emp ID: ..."): the run runs into the next
+      // field's label; the label is its last one or two words, the name is in front of it
+      const all = m[0].split(/\s+/);
+      for (const cut of [1, 2]) {
+        const head = all.slice(0, -cut).filter((w) => !STOP.has(w.toLowerCase()));
+        if (head.length >= 2 && !isFieldLabel(head.join(" "), ":")) {
+          add(head.join(" "), 2);
+          break;
+        }
+      }
+      continue;
+    }
     const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }

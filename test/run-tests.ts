@@ -5160,10 +5160,14 @@ test("91. Documents in images: the type is worked out from the OCR text, and eac
 
     // a KYC form is cloaked and sent
     assert.equal((await json("POST", "/v1/chat/completions", withImage("KYC"), key)).status, 200);
-    // unclear text: the local model is asked (here it says medical, which is blocked)
+    // unclear text: the local model is asked; it says medical, but the note shows no sign of that, so
+    // the type stays unsure and the "unsure" action applies (cloak by default, block when the admin says)
+    assert.equal((await json("POST", "/v1/chat/completions", withImage("NOTE"), key)).status, 200);
+    assert.equal(modelCalls, 1);
+    assert.equal((await json("PUT", "/api/guardrails/documents", { policy: { actions: { bank_statement: "text" }, unsure: "block" } })).status, 200);
     const unclear = await json("POST", "/v1/chat/completions", withImage("NOTE"), key);
     assert.equal(unclear.status, 422);
-    assert.equal(modelCalls, 1);
+    assert.match((await unclear.json()).error.message, /couldn't be confirmed/);
 
     // the try box: text or an image, nothing sent
     const tried = await (await json("POST", "/api/guardrails/documents/test", { text: TEXTS.PAN })).json();
@@ -5180,4 +5184,20 @@ test("91. Documents in images: the type is worked out from the OCR text, and eac
     server.close();
     upstream.close();
   }
+});
+
+test("92. Scanned lines with two fields: the name before the next field's label is still a candidate", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  assert.ok(candidateSpans("Employee: Kabir Sethi    Emp ID: NMB-E-004512").includes("Kabir Sethi"));
+  assert.ok(candidateSpans("Customer Name: Kabir Sethi  Branch Code: 114").includes("Kabir Sethi"));
+  assert.deepEqual(candidateSpans("Patient: Kabir Sethi   Age 35"), ["Kabir Sethi"]);
+  // labels alone stay out
+  assert.deepEqual(candidateSpans("Date Of Birth: 14/08/1991"), []);
+  assert.deepEqual(candidateSpans("Account Type: Savings"), []);
+  // a local model naming a type the text shows no sign of counts half: a plain note isn't "100% a form"
+  const { classifyDocument } = await import("../src/documents.js");
+  const note = await classifyDocument("Team lunch moved to Friday 1pm.\nKabir will book the table.", { model: async () => ({ type: "form", confidence: 1 }) });
+  assert.ok(note.confidence < 0.6, `unsure: ${JSON.stringify(note)}`);
+  const other = await classifyDocument("Team lunch moved to Friday 1pm.", { model: async () => ({ type: "other", confidence: 0.9 }) });
+  assert.equal(other.confidence, 0.9);
 });

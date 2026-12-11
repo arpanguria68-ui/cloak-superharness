@@ -289,7 +289,11 @@ export async function classifyDocument(text: string, opts: { model?: DocModel; m
     if (!m) return ruled;
     // agreeing with the rules adds up; disagreeing, the surer one wins
     if (m.type === ruled.type) return { ...ruled, confidence: Math.round(Math.max(ruled.confidence, m.confidence) * 100) / 100, by: "model" };
-    if (m.confidence > ruled.confidence) return { type: m.type, label: TYPE_BY_ID.get(m.type)?.label ?? m.type, confidence: Math.round(m.confidence * 100) / 100, by: "model", signals: [] };
+    // a type the text shows no sign of: small models are confidently wrong here ("a note is a form"),
+    // so it counts half and usually lands under the policy's "unsure" action
+    const signs = scoreAll(text).find((x) => x.id === m.type);
+    const conf = m.type === "other" || (signs && signs.score > 0) ? m.confidence : m.confidence / 2;
+    if (conf > ruled.confidence) return { type: m.type, label: TYPE_BY_ID.get(m.type)?.label ?? m.type, confidence: Math.round(conf * 100) / 100, by: "model", signals: signs?.signals ?? [] };
     return ruled;
   } catch (e) {
     opts.onError?.(e as Error);
