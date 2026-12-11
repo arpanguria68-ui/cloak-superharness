@@ -73,6 +73,11 @@ const DENY = new Set(
     "customer", "client", "user", "admin", "manager", "director", "officer", "lead", "head", "agent", "executive",
     "patient", "nominee", "guardian", "applicant", "candidate", "employee", "spouse", "father", "mother", "husband",
     "wife", "contact", "attn", "attention", "name",
+    // form and record status values ("Status: Active", "KYC: Verified"): read as names by the local models
+    "active", "inactive", "pending", "approved", "rejected", "declined", "closed", "open", "verified", "unverified",
+    "completed", "complete", "cancelled", "canceled", "blocked", "suspended", "expired", "valid", "invalid", "dormant",
+    "resolved", "escalated", "overdue", "paid", "unpaid", "due", "yes", "no", "male", "female", "married", "unmarried",
+    "since", "balance", "amount", "total", "remarks", "signature", "details", "form",
     "please", "thanks", "thank", "regards", "dear", "hello", "hi", "note", "notes", "the", "and", "for", "with"
   ]
 );

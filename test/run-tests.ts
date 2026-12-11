@@ -4897,3 +4897,10 @@ test("86. CLOAK_ALLOW_MOCK=0 turns the mock model off everywhere; guardrail mark
     else process.env.CLOAK_ALLOW_MOCK = before;
   }
 });
+
+test("87. Form status words are never sent to the decision model as possible names", async () => {
+  const { candidateSpans } = await import("../src/decision.js");
+  const c = candidateSpans("Name: Rohan Malhotra\nAccount status:\nActive since 2019\nKYC: Verified\nStatus: Pending\nPaid: Yes");
+  for (const w of ["Active", "Verified", "Pending", "Paid", "Yes"]) assert.ok(!c.includes(w), `${w} not a candidate: ${JSON.stringify(c)}`);
+  assert.ok(c.some((x) => x.includes("Rohan Malhotra")), "the real name still is");
+});
