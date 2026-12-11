@@ -253,13 +253,15 @@ export function parseXmlData(text: string, sheetName = "XmlTable"): SheetTable {
  * Parse SQL INSERT statements (`INSERT INTO tbl (col1, col2) VALUES (...), (...);`) into SheetTable.
  */
 export function parseSqlInsertDump(text: string, sheetName = "SqlTable"): SheetTable {
-  const insertRe = /INSERT\s+INTO\s+[`"\[]?([A-Za-z0-9_.]+)[`"\]]?\s*\(([^)]+)\)\s*VALUES\s*([\s\S]*?);/gi;
+  // Bounded column list, and only up to the last ";": otherwise every unfinished INSERT rescans the rest of the text
+  const insertRe = /INSERT\s+INTO\s+[`"\[]?([A-Za-z0-9_.]{1,200})[`"\]]?\s*\(([^();]{1,10000})\)\s*VALUES\s*([\s\S]*?);/gi;
   const rows: Row[] = [];
   let headers: string[] = [];
   let tableName = sheetName;
 
   let m: RegExpExecArray | null;
-  while ((m = insertRe.exec(text)) !== null) {
+  const statements = text.slice(0, text.lastIndexOf(";") + 1);
+  while ((m = insertRe.exec(statements)) !== null) {
     tableName = m[1] || sheetName;
     const cols = m[2].split(",").map((c) => c.trim().replace(/^[`"\[]|[`"\]]$/g, ""));
     if (headers.length === 0) headers = cols;

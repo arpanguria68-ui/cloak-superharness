@@ -5442,6 +5442,8 @@ test("97. Hardening: linear helpers, bounded patterns, no guest regex, per-clien
   evaluateText("![](http://x".repeat(15_000), "response", DEFAULT_RULES);
   parseXmlData("<r>" + "<!--".repeat(50_000) + "</r>");
   parseSqlInsertDump("INSERT INTO t (a) VALUES " + "(".repeat(50_000) + ";");
+  parseSqlInsertDump("INSERT INTO t (a, b".repeat(20_000) + ";");
+  parseSqlInsertDump("INSERT INTO t (a) VALUES (1);" + "INSERT INTO t (a) VALUES (2)".repeat(20_000));
   assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
   assert.throws(() => parseUserRules("## Hide\n- " + "x".repeat(3000)), /too long/);
   assert.throws(() => parseUserRules("x".repeat(200_001)), /too long/);
