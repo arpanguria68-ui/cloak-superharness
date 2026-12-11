@@ -40,7 +40,7 @@ import { mountGateway } from "./gateway.js";
 import { checkLmStudioHealth, mockAllowed, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
-import { GUEST_COOKIE, GuestStore, guestEndpointError, guestModeFromEnv, guestPricesFromEnv, runWithGuestService, type GuestSession } from "./guest.js";
+import { GUEST_COOKIE, GuestStore, guestEndpointError, turnstileFromEnv, verifyTurnstile, type TurnstileConfig, guestModeFromEnv, guestPricesFromEnv, runWithGuestService, type GuestSession } from "./guest.js";
 import { runVariant2 } from "./variants/variant2.js";
 import { runVariant3 } from "./variants/variant3.js";
 
@@ -131,6 +131,8 @@ export function createApp(opts?: {
   documentModel?: DocModel | null;
   /** guest mode for signed-out visitors (default: on unless CLOAK_GUEST=0) */
   guest?: boolean;
+  /** Cloudflare Turnstile before a new guest sandbox (default: CLOAK_TURNSTILE_SITE_KEY + CLOAK_TURNSTILE_SECRET) */
+  turnstile?: TurnstileConfig | null;
 }) {
   const app = express();
   app.disable("x-powered-by");
@@ -357,6 +359,7 @@ export function createApp(opts?: {
   // are never used for, or shown to, a guest.
   const guests = !authOff && (opts?.guest ?? guestModeFromEnv(process.env)) ? new GuestStore(guestPricesFromEnv(process.env)) : undefined;
   if (guests) console.log(`[cloak] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (CLOAK_GUEST=0 to turn off)`);
+  const turnstile = guests ? (opts?.turnstile === undefined ? turnstileFromEnv(process.env) : opts.turnstile ?? undefined) : undefined;
   const guestOf = (res: Response): GuestSession | undefined => res.locals.guest as GuestSession | undefined;
   const stateOf = (res: Response): CloakState => guestOf(res)?.state ?? state;
   const noSeeder: TextModelSeeder = () => Promise.resolve({ added: 0, failed: 0 });
@@ -496,8 +499,9 @@ export function createApp(opts?: {
   app.use((_req, res, next) => {
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
-        "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      // Turnstile (guest check) loads its script and challenge frame from Cloudflare, only when configured
+      `default-src 'self'; script-src 'self'${turnstile ? " https://challenges.cloudflare.com" : ""}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; ` +
+        `connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'${turnstile ? "; frame-src https://challenges.cloudflare.com" : ""}`
     );
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
@@ -569,7 +573,8 @@ export function createApp(opts?: {
     // signed out with guest mode on: open (or find) this visitor's sandbox now, so the page's first
     // requests all share one sandbox instead of each starting their own
     let g = !user && guests && userStore.count() > 0 ? guests.get(readCookie(req.headers.cookie, GUEST_COOKIE)) : undefined;
-    if (!user && guests && userStore.count() > 0 && !g) {
+    // with Turnstile on, the sandbox starts at POST /api/guest/start once the page has passed the check
+    if (!user && guests && userStore.count() > 0 && !g && !turnstile) {
       g = guests.create(req.ip ?? "unknown");
       if (g) res.append("Set-Cookie", guestCookie(g.id, req.secure));
     }
@@ -581,8 +586,37 @@ export function createApp(opts?: {
       providers,
       signup: signup.mode,
       // signed out, with guest mode on: the app opens as a guest (the sandbox starts on the first request)
-      guest: g && guests ? { ...guests.usage(g), prices: guests.prices } : null
+      guest: g && guests ? { ...guests.usage(g), prices: guests.prices } : null,
+      // signed out, no sandbox yet, Turnstile on: pass the check, then POST /api/guest/start
+      guestStart: !user && !g && guests && turnstile && userStore.count() > 0 ? { turnstileSiteKey: turnstile.siteKey } : null
     });
+  });
+
+  // Start a guest sandbox after a Turnstile check (only used when Turnstile is configured)
+  app.post("/api/guest/start", async (req, res) => {
+    const user = authOff ? LOCAL_ADMIN : sessionUser(req);
+    if (!guests || user || userStore.count() === 0) {
+      res.status(404).json({ error: "Guest mode is not available." });
+      return;
+    }
+    let g = guests.get(readCookie(req.headers.cookie, GUEST_COOKIE));
+    if (!g) {
+      const ip = req.ip ?? "unknown";
+      if (turnstile) {
+        const token = typeof (req.body as { token?: unknown })?.token === "string" ? (req.body as { token: string }).token : "";
+        if (!(await verifyTurnstile(turnstile, token, ip))) {
+          res.status(403).json({ error: "The human check didn't pass. Reload the page to try again, or sign in.", signIn: true });
+          return;
+        }
+      }
+      g = guests.create(ip);
+      if (!g) {
+        res.status(429).json({ error: "Too many guest sessions from this address today. Sign in to go on.", signIn: true });
+        return;
+      }
+      res.append("Set-Cookie", guestCookie(g.id, req.secure));
+    }
+    res.json({ guest: { ...guests.usage(g), prices: guests.prices } });
   });
 
   if (ssoProviders.length) {
@@ -700,6 +734,10 @@ export function createApp(opts?: {
     const user = authOff ? LOCAL_ADMIN : sessionUser(req);
     if (!user && guests && userStore.count() > 0 && guestRoute(req.method, req.path)) {
       let g = guests.get(readCookie(req.headers.cookie, GUEST_COOKIE));
+      if (!g && turnstile) {
+        res.status(401).json({ error: "Reload the page to start a guest session, or sign in.", signIn: true, guestStart: true });
+        return;
+      }
       if (!g) {
         g = guests.create(req.ip ?? "unknown");
         if (!g) {

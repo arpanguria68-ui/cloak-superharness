@@ -55,6 +55,13 @@ services:
       - CLOAK_ALLOWED_ORIGINS=https://${CLOAK_DOMAIN}
       # One proxy hop (Caddy): real client IPs for throttles, Secure cookies over HTTPS
       - CLOAK_TRUST_PROXY=1
+      # Guest mode: a Cloudflare Turnstile check before each new guest sandbox (both keys, or neither)
+      - CLOAK_TURNSTILE_SITE_KEY=${CLOAK_TURNSTILE_SITE_KEY:-}
+      - CLOAK_TURNSTILE_SECRET=${CLOAK_TURNSTILE_SECRET:-}
+      - CLOAK_GUEST=${CLOAK_GUEST:-}
+      - CLOAK_GUEST_BUDGET_USD=${CLOAK_GUEST_BUDGET_USD:-15}
+      # Requests per visitor per minute, all routes (0 = off)
+      - CLOAK_RATE_LIMIT_PER_MIN=${CLOAK_RATE_LIMIT_PER_MIN:-600}
       # AGPL-3.0: link shown to users as "Source code" (your public repository of what you run)
       - CLOAK_SOURCE_URL=${CLOAK_SOURCE_URL:-https://github.com/arpanguria68-ui/cloak-superharness}
       - CLOAK_VAULT_PATH=/data/vault/vault.enc.json

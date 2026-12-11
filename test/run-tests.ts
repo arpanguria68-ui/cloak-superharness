@@ -5489,3 +5489,65 @@ test("97. Hardening: linear helpers, bounded patterns, no guest regex, per-clien
     server.close();
   }
 });
+
+test("98. Turnstile: with keys set, a guest sandbox starts only after a passed check, and the CSP allows Cloudflare's widget", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { turnstileFromEnv } = await import("../src/guest.js");
+  assert.equal(turnstileFromEnv({ CLOAK_TURNSTILE_SITE_KEY: "site" }), undefined);
+  assert.deepEqual(turnstileFromEnv({ CLOAK_TURNSTILE_SITE_KEY: " site ", CLOAK_TURNSTILE_SECRET: "sec" }), { siteKey: "site", secret: "sec" });
+
+  const start = async (turnstile: Parameters<typeof createApp>[0] extends infer O ? O extends { turnstile?: infer T } ? T : never : never) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-ts-"));
+    const { app } = createApp({ salt: "ts-salt", usersPath: path.join(dir, "users.json"), guardrailsPath: path.join(dir, "guardrails.json"), rulesPath: path.join(dir, "rules.md"), gatewayPath: null, mcpHttp: false, guest: true, turnstile });
+    const server = app.listen(0);
+    const addr = server.address();
+    const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    const call = async (url: string, opts: { method?: string; body?: unknown; cookie?: string } = {}) => {
+      const res = await fetch(`${base}${url}`, {
+        method: opts.method ?? (opts.body === undefined ? "GET" : "POST"),
+        headers: { "content-type": "application/json", ...(opts.cookie ? { cookie: opts.cookie } : {}) },
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+      });
+      return { status: res.status, csp: res.headers.get("content-security-policy") ?? "", json: (await res.json().catch(() => ({}))) as Record<string, any>, cookie: (res.headers.get("set-cookie") ?? "").split(";")[0] };
+    };
+    await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } });
+    return { server, call };
+  };
+
+  const seen: string[] = [];
+  const on = await start({ siteKey: "site-key", secret: "secret", verify: async (token) => (seen.push(token), token === "good") });
+  try {
+    const me = await on.call("/api/auth/me");
+    assert.equal(me.json.guest, null);
+    assert.equal(me.json.guestStart.turnstileSiteKey, "site-key");
+    assert.equal(me.cookie, "");
+    assert.match(me.csp, /script-src 'self' https:\/\/challenges\.cloudflare\.com/);
+    assert.match(me.csp, /frame-src https:\/\/challenges\.cloudflare\.com/);
+    const blocked = await on.call("/api/guardrails");
+    assert.equal(blocked.status, 401);
+    assert.equal(blocked.json.guestStart, true);
+    assert.equal((await on.call("/api/guest/start", { body: { token: "bad" } })).status, 403);
+    assert.equal((await on.call("/api/guest/start", { body: {} })).status, 403);
+    const ok = await on.call("/api/guest/start", { body: { token: "good" } });
+    assert.equal(ok.status, 200);
+    assert.ok(ok.cookie.startsWith("cloak_guest="));
+    assert.equal(ok.json.guest.budgetUsd, 15);
+    assert.deepEqual(seen, ["bad", "good"]); // an empty token never reaches Cloudflare
+    assert.equal((await on.call("/api/guardrails", { cookie: ok.cookie })).status, 200);
+    assert.equal((await on.call("/api/auth/me", { cookie: ok.cookie })).json.guestStart, null);
+  } finally {
+    on.server.close();
+  }
+
+  const off = await start(null);
+  try {
+    const me = await off.call("/api/auth/me");
+    assert.ok(me.json.guest, "without Turnstile the sandbox opens at once");
+    assert.equal(me.json.guestStart, null);
+    assert.doesNotMatch(me.csp, /cloudflare/);
+  } finally {
+    off.server.close();
+  }
+});

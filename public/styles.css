@@ -520,3 +520,6 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
 .guide-cta .btn { text-decoration: none; }
 body.guest #grTargetWrap { display: none !important; }
 body.guest #lfBadge, body.guest #lsBadge { display: none !important; }
+
+/* Turnstile human check before a guest session (only shown if Cloudflare asks the visitor to click) */
+.turnstile-box { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; }

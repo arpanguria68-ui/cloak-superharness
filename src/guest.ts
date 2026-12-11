@@ -69,6 +69,37 @@ export function guestModeFromEnv(env: NodeJS.ProcessEnv = process.env): boolean 
   return !/^(0|false|off|no)$/i.test(env.CLOAK_GUEST?.trim() ?? "");
 }
 
+/** Cloudflare Turnstile in front of new guest sandboxes, when both keys are set. */
+export interface TurnstileConfig {
+  siteKey: string;
+  secret: string;
+  /** checks a token; defaults to Cloudflare's siteverify (tests pass their own) */
+  verify?: (token: string, ip: string) => Promise<boolean>;
+}
+
+export function turnstileFromEnv(env: NodeJS.ProcessEnv = process.env): TurnstileConfig | undefined {
+  const siteKey = env.CLOAK_TURNSTILE_SITE_KEY?.trim();
+  const secret = env.CLOAK_TURNSTILE_SECRET?.trim();
+  return siteKey && secret ? { siteKey, secret } : undefined;
+}
+
+const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
+
+/** Ask Cloudflare whether a Turnstile token is genuine. Tokens are single-use and expire after 5 minutes. */
+export async function verifyTurnstile(cfg: TurnstileConfig, token: string, ip: string): Promise<boolean> {
+  if (!token || token.length > 2048) return false;
+  if (cfg.verify) return cfg.verify(token, ip);
+  try {
+    const body = new URLSearchParams({ secret: cfg.secret, response: token });
+    if (ip && ip !== "unknown") body.set("remoteip", ip);
+    const r = await fetch(SITEVERIFY, { method: "POST", body, signal: AbortSignal.timeout(10_000) });
+    const j = (await r.json()) as { success?: boolean };
+    return j.success === true;
+  } catch {
+    return false;
+  }
+}
+
 export interface GuestSession {
   id: string;
   state: CloakState;
