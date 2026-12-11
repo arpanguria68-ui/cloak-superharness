@@ -180,8 +180,9 @@ function detectExfil(text: string): Span[] {
     seen.add(key);
     spans.push({ start, end, preview: why, replacement: "[REMOVED: link]" });
   };
-  // Markdown images auto-load in many renderers: any external image is an exfil channel
-  for (const m of text.matchAll(/!\[[^\]]{0,200}\]\(\s*(https?:\/\/[^\s)]+|data:[^\s)]+)[^)]*\)/gi)) {
+  // Markdown images auto-load in many renderers: any external image is an exfil channel. The optional
+  // title must start with a space, so it can't overlap the URL (overlapping repeats backtrack badly).
+  for (const m of text.matchAll(/!\[[^\]]{0,200}\]\(\s{0,20}(https?:\/\/[^\s)]{1,2048}|data:[^\s)]{1,8192})(?:\s[^)]{0,500})?\)/gi)) {
     push(m.index!, m.index! + m[0].length, `markdown image → ${hostOf(m[1])}`);
   }
   for (const m of text.matchAll(/\bdata:[a-z]+\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]{40,}/gi)) {

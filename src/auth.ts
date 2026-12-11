@@ -305,6 +305,25 @@ export function readCookie(header: string | undefined, name: string): string | u
 }
 
 /** Slows password guessing: after 5 failures a username is locked for a minute. */
+/** Requests per client per minute (fixed window), so one client can't flood the server. */
+export class RequestLimiter {
+  private hits = new Map<string, { count: number; window: number }>();
+  constructor(private readonly perMinute: number) {}
+
+  /** True when this request is allowed. */
+  allow(client: string, now = Date.now()): boolean {
+    const window = Math.floor(now / 60_000);
+    const h = this.hits.get(client);
+    if (!h || h.window !== window) {
+      if (this.hits.size > 50_000) for (const [k, v] of this.hits) if (v.window !== window) this.hits.delete(k);
+      this.hits.set(client, { count: 1, window });
+      return true;
+    }
+    h.count++;
+    return h.count <= this.perMinute;
+  }
+}
+
 export class LoginThrottle {
   private fails = new Map<string, { count: number; until: number }>();
 

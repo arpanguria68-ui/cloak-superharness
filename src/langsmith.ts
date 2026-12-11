@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import crypto from "node:crypto";
 import { LangSmithConfig, LangSmithSpanSummary, LangSmithTraceReport, WireTrace } from "./types.js";
+import { trimTrailingSlashes } from "./text-util.js";
 
 interface LangSmithRunPayload {
   id: string;
@@ -21,7 +22,7 @@ export function getLangSmithEnvStatus() {
   const apiKey = process.env.LANGSMITH_API_KEY || "";
   const enabled = process.env.LANGSMITH_TRACING === "true";
   const project = process.env.LANGSMITH_PROJECT || "cloak-superharness";
-  const endpoint = (process.env.LANGSMITH_ENDPOINT || "https://api.smith.langchain.com").replace(/\/+$/, "");
+  const endpoint = trimTrailingSlashes(process.env.LANGSMITH_ENDPOINT || "https://api.smith.langchain.com");
   return {
     enabled,
     hasEnvKey: Boolean(apiKey),
@@ -35,7 +36,7 @@ function resolveLangSmithConfig(cfg?: LangSmithConfig) {
   const apiKey = cfg?.apiKey?.trim() || process.env.LANGSMITH_API_KEY || "";
   const enabled = cfg?.enabled ?? env.enabled;
   const project = cfg?.project?.trim() || env.project;
-  const endpoint = (cfg?.endpoint?.trim() || env.endpoint).replace(/\/+$/, "");
+  const endpoint = trimTrailingSlashes(cfg?.endpoint?.trim() || env.endpoint);
   return { enabled, apiKey, project, endpoint };
 }
 

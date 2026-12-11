@@ -5,6 +5,7 @@ import path from "node:path";
 import express, { type Express, type Request, type Response } from "express";
 import { LoginThrottle } from "./auth.js";
 import type { GatewayStore } from "./gateway-store.js";
+import { trimTrailingSlashes } from "./text-util.js";
 
 /**
  * OAuth 2.1 authorization server for the remote MCP endpoint, so Cloak can be added as a custom
@@ -110,7 +111,7 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
   const throttle = new LoginThrottle();
   const form = express.urlencoded({ extended: false, limit: "20kb" });
 
-  const origin = (req: Request) => (deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+  const origin = (req: Request) => trimTrailingSlashes(deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
   const oauthError = (res: Response, status: number, error: string, description: string) => res.status(status).json({ error, error_description: description });
 
   // ------------------------------------------------------------- discovery

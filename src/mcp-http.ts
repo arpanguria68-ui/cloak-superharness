@@ -14,6 +14,7 @@ import type { GatewayStore, InternalKey } from "./gateway-store.js";
 import type { GuardRule } from "./guardrails.js";
 import { createCloakMcpServer, jsonlAudit, type AuditRecord, type CloakMcpOptions } from "./mcp.js";
 import type { SchemaStore } from "./schema-store.js";
+import { trimTrailingSlashes } from "./text-util.js";
 
 /**
  * Cloak's MCP server over HTTPS (Streamable HTTP) for remote agents, authenticated with the same
@@ -110,7 +111,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     // 401 tells OAuth-capable clients (Claude.ai, ChatGPT, ...) where to sign in
     if (err.status === 401 && res.req) {
       const req = res.req as Request;
-      const o = (deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+      const o = trimTrailingSlashes(deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
       res.setHeader("WWW-Authenticate", `Bearer realm="cloak", resource_metadata="${o}/.well-known/oauth-protected-resource"`);
     }
     return res.status(err.status).json({ jsonrpc: "2.0", error: { code: err.code, message: err.message }, id });

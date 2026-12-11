@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import crypto from "node:crypto";
 import { LangfuseConfig, LangfuseTraceReport, WireTrace } from "./types.js";
+import { trimTrailingSlashes } from "./text-util.js";
 
 type OtelAttrValue =
   | { stringValue: string }
@@ -32,7 +33,7 @@ export function getLangfuseEnvStatus() {
   const enabled =
     process.env.LANGFUSE_ENABLED === "true" ||
     (process.env.LANGFUSE_ENABLED !== "false" && hasEnvKeys);
-  const baseUrl = (process.env.LANGFUSE_BASE_URL || "https://cloud.langfuse.com").replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(process.env.LANGFUSE_BASE_URL || "https://cloud.langfuse.com");
   return {
     enabled,
     hasEnvKeys,
@@ -44,7 +45,7 @@ function resolveLangfuseConfig(cfg?: LangfuseConfig) {
   const env = getLangfuseEnvStatus();
   const publicKey = cfg?.publicKey?.trim() || process.env.LANGFUSE_PUBLIC_KEY || "";
   const secretKey = cfg?.secretKey?.trim() || process.env.LANGFUSE_SECRET_KEY || "";
-  const baseUrl = (cfg?.baseUrl?.trim() || env.baseUrl).replace(/\/+$/, "");
+  const baseUrl = trimTrailingSlashes(cfg?.baseUrl?.trim() || env.baseUrl);
   const enabled = cfg?.enabled ?? env.enabled;
   return { enabled, publicKey, secretKey, baseUrl };
 }
