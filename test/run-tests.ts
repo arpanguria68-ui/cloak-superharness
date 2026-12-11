@@ -6,7 +6,7 @@ import { CloakState } from "../src/cache.js";
 import { CloakEngine } from "../src/cloak.js";
 import { decodeAnswer, decodePayload, decodeText, decodeValue } from "../src/decoder.js";
 import { encodePayload, encodePrompt, encodeText, encodeTexts, encodeValue } from "../src/encoder.js";
-import { ingestAnyInput, parseDelimitedText, parseXlsxBuffer, writeXlsxBuffer } from "../src/formats.js";
+import { ingestAnyInput, parseDelimitedText, parseXlsxBuffer, parseXlsxStreaming, writeXlsxBuffer } from "../src/formats.js";
 import { excelSerialToIso, ibanMod97Check, luhnCheck } from "../src/regex.js";
 import { createApp, SAMPLE_CUSTOMERS_CSV, SAMPLE_ORDERS_CSV } from "../src/server.js";
 import { streamArrowChunks } from "../src/stream.js";
@@ -5406,4 +5406,16 @@ test("95. Guest mode: signed-out visitors get a sandbox of their own with a budg
   } finally {
     server.close();
   }
+});
+
+test("96. The streaming Excel reader used for large workbooks still reads what the writer wrote", async () => {
+  const headers = ["Name", "Phone", "City"];
+  const rows = Array.from({ length: 300 }, (_, i) => ({ Name: `Person ${i}`, Phone: `+91 98765 ${String(10000 + i)}`, City: i % 2 ? "Pune" : "Delhi" }));
+  const buf = await writeXlsxBuffer([{ sheetName: "People", headers, rows }, { sheetName: "Second", headers: ["Id"], rows: [{ Id: "A1" }] }]);
+  const tables = await parseXlsxStreaming(buf);
+  assert.equal(tables.length, 2);
+  assert.deepEqual(tables[0].headers, headers);
+  assert.equal(tables[0].rows.length, 300);
+  assert.equal(String(tables[0].rows[299].Phone), "+91 98765 10299");
+  assert.equal(String(tables[1].rows[0].Id), "A1");
 });
