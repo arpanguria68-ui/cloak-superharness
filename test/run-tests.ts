@@ -5419,3 +5419,71 @@ test("96. The streaming Excel reader used for large workbooks still reads what t
   assert.equal(String(tables[0].rows[299].Phone), "+91 98765 10299");
   assert.equal(String(tables[1].rows[0].Id), "A1");
 });
+
+test("97. Hardening: linear helpers, bounded patterns, no guest regex, per-client request limit", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { trimTrailingSlashes, stripXmlComments, parenGroups, logSafe } = await import("../src/text-util.js");
+  const { RequestLimiter } = await import("../src/auth.js");
+  const { DEFAULT_RULES, evaluateText } = await import("../src/guardrails.js");
+  const { parseUserRules } = await import("../src/user-rules.js");
+  const { parseXmlData, parseSqlInsertDump } = await import("../src/formats.js");
+
+  assert.equal(trimTrailingSlashes("https://a.example/v1///"), "https://a.example/v1");
+  assert.equal(trimTrailingSlashes("///"), "");
+  assert.equal(stripXmlComments("a<!-- x -->b<!-- open"), "ab");
+  assert.deepEqual(parenGroups("(1,'a'), (2,'b'),()"), ["1,'a'", "2,'b'"]);
+  assert.equal(logSafe("bad\nline\r\x1b[31m"), "bad line  [31m");
+
+  // inputs that made the old patterns quadratic now finish quickly
+  let t = Date.now();
+  trimTrailingSlashes("/".repeat(100_000) + "x");
+  evaluateText("![](http://x".repeat(15_000), "response", DEFAULT_RULES);
+  parseXmlData("<r>" + "<!--".repeat(50_000) + "</r>");
+  parseSqlInsertDump("INSERT INTO t (a) VALUES " + "(".repeat(50_000) + ";");
+  assert.ok(Date.now() - t < 3000, `took ${Date.now() - t} ms`);
+  assert.throws(() => parseUserRules("## Hide\n- " + "x".repeat(3000)), /too long/);
+  assert.throws(() => parseUserRules("x".repeat(200_001)), /too long/);
+
+  const lim = new RequestLimiter(3);
+  assert.deepEqual([1, 2, 3, 4].map(() => lim.allow("a", 60_000)), [true, true, true, false]);
+  assert.equal(lim.allow("b", 60_000), true);
+  assert.equal(lim.allow("a", 120_000), true);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-harden-"));
+  const { app } = createApp({ salt: "harden-salt", usersPath: path.join(dir, "users.json"), guardrailsPath: path.join(dir, "guardrails.json"), rulesPath: path.join(dir, "rules.md"), gatewayPath: null, mcpHttp: false, guest: true });
+  const server = app.listen(0);
+  const addr = server.address();
+  const base = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const call = async (url: string, opts: { method?: string; body?: unknown; cookie?: string } = {}) => {
+    const res = await fetch(`${base}${url}`, {
+      method: opts.method ?? (opts.body === undefined ? "GET" : "POST"),
+      headers: { "content-type": "application/json", ...(opts.cookie ? { cookie: opts.cookie } : {}) },
+      body: opts.body === undefined ? undefined : JSON.stringify(opts.body)
+    });
+    return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, any>, cookie: (res.headers.get("set-cookie") ?? "").split(";")[0] };
+  };
+  try {
+    const admin = (await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } })).cookie;
+    const guest = (await call("/api/auth/me")).cookie;
+    const regexRule = { id: "r1", name: "Codes", enabled: true, kind: "regex", pattern: "(a|aa)+b", scopes: ["query"], action: "block", severity: "high" };
+    for (const [m, u, body] of [
+      ["PUT", "/api/guardrails", { rules: [regexRule] }],
+      ["POST", "/api/guardrails/test", { text: "hi", rules: [regexRule] }],
+      ["POST", "/api/guardrails/test", { text: "hi", userRules: [regexRule] }],
+      ["PUT", "/api/rules", { hide: "/[A-Z]{3}\\d+/", keep: "", block: "", guidance: "" }],
+      ["PUT", "/api/rules", { hide: "", keep: "", block: "/secret\\d/", guidance: "" }],
+      ["POST", "/api/rules/try", { text: "hi", draft: { hide: "/x+y/", keep: "", block: "", guidance: "" } }]
+    ] as const) {
+      const r = await call(u, { method: m, cookie: guest, body });
+      assert.equal(r.status, 400, `${m} ${u}`);
+      assert.match(String(r.json.error), /need an account/);
+    }
+    // keywords still work for guests, and admins can still save patterns
+    assert.equal((await call("/api/rules", { method: "PUT", cookie: guest, body: { hide: "Orion Labs", keep: "", block: "", guidance: "" } })).status, 200);
+    assert.equal((await call("/api/guardrails", { method: "PUT", cookie: admin, body: { rules: [{ ...regexRule, pattern: "ORD-\\d{6}" }] } })).status, 200);
+  } finally {
+    server.close();
+  }
+});

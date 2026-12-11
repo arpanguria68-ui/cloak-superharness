@@ -3,6 +3,7 @@ import ExcelJS from "exceljs";
 import { Readable } from "node:stream";
 import { excelSerialToIso, isLikelyExcelSerialDate } from "./regex.js";
 import { CellValue, Row, SheetTable } from "./types.js";
+import { parenGroups, stripXmlComments } from "./text-util.js";
 
 /**
  * Normalize raw parsed cells using Excel-compatible rules:
@@ -214,7 +215,7 @@ export function parseJsonData(text: string, sheetName = "JsonTable"): SheetTable
  * Parse simple XML record collections (`<rows><row><Col>Val</Col></row></rows>`) into SheetTable.
  */
 export function parseXmlData(text: string, sheetName = "XmlTable"): SheetTable {
-  const clean = text.replace(/<\?xml[\s\S]*?\?>/gi, "").replace(/<!--[\s\S]*?-->/g, "").trim();
+  const clean = stripXmlComments(text.replace(/<\?xml[^?]{0,2000}\?>/gi, "")).trim();
   const rootMatch = clean.match(/^<([A-Za-z0-9_:-]+)[^>]*>([\s\S]*)<\/\1>$/);
   const inner = rootMatch ? rootMatch[2] : clean;
 
@@ -264,8 +265,8 @@ export function parseSqlInsertDump(text: string, sheetName = "SqlTable"): SheetT
     if (headers.length === 0) headers = cols;
 
     const valuesPart = m[3].trim();
-    const tuples = [...valuesPart.matchAll(/\(([^)]+)\)/g)];
-    for (const t of tuples) {
+    for (const group of parenGroups(valuesPart)) {
+      const t = [group, group];
       const rawVals = parseDelimitedText(t[1], "tmp", ",");
       // parseDelimitedText treats first line as header, so construct via single-line parse
       const parsedTuple = parseDelimitedText(`${cols.join(",")}\n${t[1].replace(/'/g, '"')}`, "tmp", ",");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ProviderConfig } from "./types.js";
+import { trimTrailingSlashes } from "./text-util.js";
 
 export interface OutboundModelRequest {
   provider: ProviderConfig["provider"];
@@ -83,7 +84,7 @@ export async function callLlmProvider(
   }
 
   if (config.provider === "anthropic") {
-    const base = (config.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
+    const base = trimTrailingSlashes(config.baseUrl || "https://api.anthropic.com");
     const endpoint = `${base}/v1/messages`;
     const apiKey = config.apiKey || process.env.ANTHROPIC_API_KEY || "";
     if (!apiKey) {
@@ -193,15 +194,15 @@ export function resolveLlmBaseUrl(provider: ProviderConfig["provider"], configBa
   const envLm = process.env.LMSTUDIO_BASE_URL || "http://localhost:1234/v1";
   if (provider === "lmstudio") {
     const trimmed = configBaseUrl?.trim();
-    if (!trimmed) return envLm.replace(/\/+$/, "");
+    if (!trimmed) return trimTrailingSlashes(envLm);
     // Inside Docker (LMSTUDIO_BASE_URL=http://host.docker.internal:...), rewrite browser-supplied localhost to host.docker.internal
     if (/host\.docker\.internal/i.test(envLm) && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(trimmed)) {
-      return trimmed.replace(/^(https?:\/\/)(?:localhost|127\.0\.0\.1)/i, "$1host.docker.internal").replace(/\/+$/, "");
+      return trimTrailingSlashes(trimmed.replace(/^(https?:\/\/)(?:localhost|127\.0\.0\.1)/i, "$1host.docker.internal"));
     }
-    return trimmed.replace(/\/+$/, "");
+    return trimTrailingSlashes(trimmed);
   }
   const defaultBase = process.env.OPENAI_BASE_URL || "https://api.openai.com/v1";
-  return (configBaseUrl || defaultBase).replace(/\/+$/, "");
+  return trimTrailingSlashes(configBaseUrl || defaultBase);
 }
 
 export async function callLmStudioEmbeddings(
@@ -258,7 +259,7 @@ export function pickPlaygroundModel(models: string[], env: NodeJS.ProcessEnv = p
 }
 
 export async function checkLmStudioHealth(baseUrl?: string): Promise<{ reachable: boolean; models: string[] }> {
-  const base = (baseUrl || process.env.LMSTUDIO_BASE_URL || "http://localhost:1234/v1").replace(/\/+$/, "");
+  const base = trimTrailingSlashes(baseUrl || process.env.LMSTUDIO_BASE_URL || "http://localhost:1234/v1");
   try {
     const res = await fetch(`${base}/models`, { signal: AbortSignal.timeout(1500) });
     if (!res.ok) return { reachable: false, models: [] };

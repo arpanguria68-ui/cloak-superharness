@@ -100,8 +100,12 @@ function finish(r: UserRules, allowEmpty = false): UserRules {
 }
 
 /** Reads rules from markdown or JSON text */
+export const MAX_RULES_CHARS = 200_000;
+const MAX_RULE_LINE = 2_000;
+
 export function parseUserRules(text: string, source = "rules", opts?: { allowEmpty?: boolean }): UserRules {
   const rules: UserRules = { hide: [], keep: [], block: [], guidance: "", source };
+  if (text.length > MAX_RULES_CHARS) throw new Error(`${source} is too long (over ${MAX_RULES_CHARS.toLocaleString("en")} characters)`);
   const trimmed = text.replace(/^﻿/, "").trim();
 
   if (trimmed.startsWith("{")) {
@@ -145,6 +149,7 @@ export function parseUserRules(text: string, source = "rules", opts?: { allowEmp
   let inFence = false;
   trimmed.split(/\r?\n/).forEach((line, i) => {
     const where = `${source} line ${i + 1}`;
+    if (line.length > MAX_RULE_LINE) throw new Error(`${where} is too long (over ${MAX_RULE_LINE.toLocaleString("en")} characters)`);
     if (/^\s*```/.test(line)) {
       inFence = !inFence;
       return;
@@ -275,8 +280,14 @@ export interface RuleFields {
 
 const BOX = { hide: "Always hide", keep: "Never hide", block: "Stop if a message contains", guidance: "Notes for the checker" } as const;
 
-const lines = (v: string | string[] | undefined): string[] =>
-  (Array.isArray(v) ? v.map(String) : String(v ?? "").split(/\r?\n/)).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim());
+const lines = (v: string | string[] | undefined): string[] => {
+  const all = Array.isArray(v) ? v.map(String) : String(v ?? "").split(/\r?\n/);
+  if (all.reduce((n, l) => n + l.length + 1, 0) > MAX_RULES_CHARS) throw new Error(`A box is too long (over ${MAX_RULES_CHARS.toLocaleString("en")} characters)`);
+  return all.map((l) => {
+    if (l.length > MAX_RULE_LINE) throw new Error(`A line is too long (over ${MAX_RULE_LINE.toLocaleString("en")} characters)`);
+    return l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim();
+  });
+};
 
 /**
  * Rules from the page's boxes. Errors name the box and line in plain words

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BatchJobManager, DatasetStore } from "./batch.js";
-import { LoginThrottle, SESSION_COOKIE, SessionStore, UserStore, clearedSessionCookie, readCookie, sessionCookie, type SessionUser } from "./auth.js";
+import { LoginThrottle, RequestLimiter, SESSION_COOKIE, SessionStore, UserStore, clearedSessionCookie, readCookie, sessionCookie, type SessionUser } from "./auth.js";
 import { CloakState, hmacKey } from "./cache.js";
 import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
 import { mountMcpHttp } from "./mcp-http.js";
@@ -141,6 +141,16 @@ export function createApp(opts?: {
     app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.CLOAK_TRUST_PROXY);
   } else if (codespacesHost()) {
     app.set("trust proxy", 1); // GitHub Codespaces port forwarding: one HTTPS proxy in front
+  }
+  // Per-client request limit for everything (pages, API, gateway, OAuth, MCP). CLOAK_RATE_LIMIT_PER_MIN=0 turns it off.
+  const perMinute = Number(process.env.CLOAK_RATE_LIMIT_PER_MIN ?? 600);
+  if (Number.isFinite(perMinute) && perMinute > 0) {
+    const limiter = new RequestLimiter(perMinute);
+    app.use((req, res, next) => {
+      if (limiter.allow(req.ip || "unknown")) return next();
+      res.setHeader("Retry-After", "60");
+      res.status(429).json({ error: "Too many requests. Wait a minute and try again." });
+    });
   }
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
@@ -358,6 +368,11 @@ export function createApp(opts?: {
     return g ? [...g.guardRules, ...blockGuardRules(g.words)] : rulesFor(userOf(res).id);
   };
   const docPolicyOf = (res: Response) => guestOf(res)?.docPolicy ?? guardStore.getDocumentPolicy();
+  // Guests can't run their own regular expressions: patterns execute on the shared server, and one that
+  // backtracks badly would stall it for everyone. Keywords and plain hidden words are fine.
+  const GUEST_NO_PATTERNS = "Patterns (/like this/) and regex rules need an account: they run on the shared server. Use keywords or plain words, or sign in.";
+  const guardRulesHavePattern = (rules: GuardRule[]) => rules.some((r) => r.kind === "regex");
+  const wordsHavePattern = (r: UserRules) => r.hide.some((h) => h.pattern) || r.block.some((b) => b.pattern);
   const guestCookie = (id: string, secure: boolean) => `${GUEST_COOKIE}=${id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400${secure ? "; Secure" : ""}`;
   /** routes a guest may use; everything else under /api still needs an account */
   const GUEST_ROUTES: Array<[string, RegExp]> = [
@@ -1259,7 +1274,7 @@ export function createApp(opts?: {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // Message only (no request body): enough to see failures in `docker logs` without logging data
-      console.error(`[${variant}/chat] failed: ${message.slice(0, 300)}`);
+      console.error(`[${variant}/chat] failed: ${message.slice(0, 300).replace(/[\r\n]+/g, " ")}`);
       res.status(500).json({ error: message });
     }
   };
@@ -1731,6 +1746,10 @@ export function createApp(opts?: {
       return;
     }
     const g = guestOf(res);
+    if (g && wordsHavePattern(r)) {
+      res.status(400).json({ error: GUEST_NO_PATTERNS });
+      return;
+    }
     if (g) {
       g.words = r;
       g.seeder = undefined; // rebuilt with the new words on the next message
@@ -1754,6 +1773,10 @@ export function createApp(opts?: {
         r = rulesFromFields(body.draft);
       } catch (e) {
         res.status(400).json({ error: (e as Error).message });
+        return;
+      }
+      if (guestOf(res) && wordsHavePattern(r)) {
+        res.status(400).json({ error: GUEST_NO_PATTERNS });
         return;
       }
     }
@@ -1794,6 +1817,10 @@ export function createApp(opts?: {
       const { rules, errors } = validateRules((req.body as { rules?: unknown })?.rules);
       if (errors.length > 0) {
         res.status(400).json({ error: "Invalid guardrail rules", errors });
+        return;
+      }
+      if (guardRulesHavePattern(rules)) {
+        res.status(400).json({ error: GUEST_NO_PATTERNS });
         return;
       }
       g.guardRules = rules;
@@ -1839,6 +1866,10 @@ export function createApp(opts?: {
         res.status(400).json({ error: "Invalid guardrail rules", errors: draft.errors });
         return;
       }
+      if (g && guardRulesHavePattern(draft.rules)) {
+        res.status(400).json({ error: GUEST_NO_PATTERNS });
+        return;
+      }
       orgRules = draft.rules;
     }
     let mine = g ? [] : guardStore.getUserRules(me.id);
@@ -1846,6 +1877,10 @@ export function createApp(opts?: {
       const draft = validateUserRules(body.userRules);
       if (draft.errors.length > 0) {
         res.status(400).json({ error: "Invalid guardrail rules", errors: draft.errors });
+        return;
+      }
+      if (g && guardRulesHavePattern(draft.rules)) {
+        res.status(400).json({ error: GUEST_NO_PATTERNS });
         return;
       }
       mine = draft.rules;
