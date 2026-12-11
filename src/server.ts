@@ -217,11 +217,11 @@ export function createApp(opts?: {
 
   // Accounts: admins manage users and organisation guardrails; users add personal rules on top
   const authOff = opts?.auth === "off";
-  const userStore = new UserStore(
+  const usersPath =
     opts?.usersPath === null
       ? undefined
-      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined)
-  );
+      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined);
+  const userStore = new UserStore(usersPath);
   // Headless first run: create the admin from the environment instead of the setup screen
   if (!authOff && userStore.count() === 0 && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
     userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
@@ -293,7 +293,8 @@ export function createApp(opts?: {
       ? openAiColumnClassifier({ baseUrl: process.env.CLOAK_CLASSIFIER_URL, model: process.env.CLOAK_CLASSIFIER_MODEL || DEFAULT_GUARD_MODEL, apiKey: process.env.CLOAK_CLASSIFIER_KEY })
       : undefined);
 
-  const sessions = new SessionStore();
+  // Sign-ins live next to the accounts file, so a restart or deploy does not sign everyone out
+  const sessions = new SessionStore(usersPath ? path.join(path.dirname(usersPath), "sessions.json") : undefined);
   const throttle = new LoginThrottle();
   const LOCAL_ADMIN: SessionUser = { id: "local", username: "local", role: "admin" };
   const userOf = (res: Response): SessionUser => res.locals.user as SessionUser;

@@ -4673,3 +4673,65 @@ test("82. Chat endpoints refuse a missing-shape or unknown provider instead of c
     server.close();
   }
 });
+
+test("83. Sign-ins survive a restart: sessions persist as hashes, logout and expiry stick", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SessionStore } = await import("../src/auth.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-sessions-"));
+  const file = path.join(dir, "sessions.json");
+
+  // Store level: reload, hashed at rest, revoke and revokeUser persist, damaged file is harmless
+  const a = new SessionStore(file);
+  const t1 = a.create("u1");
+  const t2 = a.create("u1");
+  const t3 = a.create("u2");
+  const raw = fs.readFileSync(file, "utf8");
+  for (const t of [t1, t2, t3]) assert.ok(!raw.includes(t), "cookie values never written to disk");
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const b = new SessionStore(file);
+  assert.equal(b.userId(t1), "u1", "survives a restart");
+  b.revoke(t1);
+  b.revokeUser("u2");
+  const c = new SessionStore(file);
+  assert.equal(c.userId(t1), undefined, "logout sticks after restart");
+  assert.equal(c.userId(t3), undefined, "revokeUser sticks after restart");
+  assert.equal(c.userId(t2), "u1");
+  const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const v of Object.values(stored.sessions) as { expires: number }[]) v.expires = Date.now() - 1;
+  fs.writeFileSync(file, JSON.stringify(stored));
+  assert.equal(new SessionStore(file).userId(t2), undefined, "expired sessions are dropped on load");
+  fs.writeFileSync(file, "{not json");
+  assert.equal(new SessionStore(file).userId(t2), undefined, "damaged file does not stop start-up");
+  assert.equal(new SessionStore(undefined).userId("x"), undefined, "memory-only still works");
+
+  // App level: two instances on the same data dir, like a deploy
+  const usersFile = path.join(dir, "users.json");
+  const opts = { salt: "restart-salt", usersPath: usersFile, guardrailsPath: path.join(dir, "guardrails.json"), gatewayPath: null };
+  const start = (o: typeof opts) => {
+    const { app } = createApp(o);
+    const server = app.listen(0);
+    const addr = server.address();
+    return { server, base: `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}` };
+  };
+  const one = start(opts);
+  let cookie = "";
+  try {
+    const r = await fetch(`${one.base}/api/auth/setup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin-pass-123" }) });
+    assert.equal(r.status, 200);
+    cookie = (r.headers.get("set-cookie") ?? "").split(";")[0];
+  } finally {
+    one.server.close();
+  }
+  const two = start(opts);
+  try {
+    const me = await (await fetch(`${two.base}/api/auth/me`, { headers: { cookie } })).json();
+    assert.equal(me.user?.username, "admin", "still signed in after the restart");
+    await fetch(`${two.base}/api/auth/logout`, { method: "POST", headers: { cookie } });
+    const after = await (await fetch(`${two.base}/api/auth/me`, { headers: { cookie } })).json();
+    assert.ok(!after.user, "logout ends it");
+  } finally {
+    two.server.close();
+  }
+});

@@ -210,39 +210,80 @@ export class UserStore {
 export const SESSION_COOKIE = "cloak_sid";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
+/**
+ * Browser sign-in sessions. With a file path they survive restarts and deploys: the file holds only a
+ * SHA-256 of each cookie value (never the value itself), so a copy of it cannot be replayed as a cookie.
+ */
 export class SessionStore {
   private sessions = new Map<string, { userId: string; expires: number }>();
 
+  constructor(private filePath?: string) {
+    if (!filePath || !fs.existsSync(filePath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { sessions?: Record<string, { userId: string; expires: number }> };
+      const now = Date.now();
+      for (const [h, v] of Object.entries(parsed.sessions ?? {})) {
+        if (typeof v?.userId === "string" && typeof v.expires === "number" && v.expires > now) this.sessions.set(h, v);
+      }
+    } catch {
+      // A damaged file only signs people out; never block start-up on it
+    }
+  }
+
+  private static key(token: string): string {
+    return crypto.createHash("sha256").update(token).digest("base64url");
+  }
+
   create(userId: string): string {
     const token = crypto.randomBytes(32).toString("base64url");
-    this.sessions.set(token, { userId, expires: Date.now() + SESSION_TTL_MS });
+    this.sessions.set(SessionStore.key(token), { userId, expires: Date.now() + SESSION_TTL_MS });
     if (this.sessions.size > 5000) this.sweep();
+    this.persist();
     return token;
   }
 
   userId(token: string | undefined): string | undefined {
     if (!token) return undefined;
-    const s = this.sessions.get(token);
+    const k = SessionStore.key(token);
+    const s = this.sessions.get(k);
     if (!s) return undefined;
     if (s.expires < Date.now()) {
-      this.sessions.delete(token);
+      this.sessions.delete(k);
+      this.persist();
       return undefined;
     }
     return s.userId;
   }
 
   revoke(token: string | undefined): void {
-    if (token) this.sessions.delete(token);
+    if (token && this.sessions.delete(SessionStore.key(token))) this.persist();
   }
 
   /** Log a user out everywhere, optionally keeping one session (the one changing its own password). */
   revokeUser(userId: string, keep?: string): void {
-    for (const [t, s] of this.sessions) if (s.userId === userId && t !== keep) this.sessions.delete(t);
+    const keepKey = keep ? SessionStore.key(keep) : undefined;
+    let changed = false;
+    for (const [k, s] of this.sessions) {
+      if (s.userId === userId && k !== keepKey) {
+        this.sessions.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
   }
 
   private sweep() {
     const now = Date.now();
-    for (const [t, s] of this.sessions) if (s.expires < now) this.sessions.delete(t);
+    for (const [k, s] of this.sessions) if (s.expires < now) this.sessions.delete(k);
+  }
+
+  private persist() {
+    if (!this.filePath) return;
+    this.sweep();
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, sessions: Object.fromEntries(this.sessions) }), { mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
   }
 }
 
