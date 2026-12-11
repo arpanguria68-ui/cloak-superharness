@@ -43,7 +43,6 @@ import { runVariant1 } from "./variants/variant1.js";
 import { GUEST_COOKIE, GuestStore, guestEndpointError, guestModeFromEnv, guestPricesFromEnv, runWithGuestService, type GuestSession } from "./guest.js";
 import { runVariant2 } from "./variants/variant2.js";
 import { runVariant3 } from "./variants/variant3.js";
-import { logSafe } from "./text-util.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, "..", "public");
@@ -1275,7 +1274,7 @@ export function createApp(opts?: {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // Message only (no request body): enough to see failures in `docker logs` without logging data
-      console.error(`[${variant}/chat] failed: ${logSafe(message)}`);
+      console.error(`[${variant}/chat] failed: ${message.slice(0, 300).replace(/[\r\n]+/g, " ")}`);
       res.status(500).json({ error: message });
     }
   };
