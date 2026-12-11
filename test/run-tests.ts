@@ -5201,3 +5201,84 @@ test("92. Scanned lines with two fields: the name before the next field's label 
   const other = await classifyDocument("Team lunch moved to Friday 1pm.", { model: async () => ({ type: "other", confidence: 0.9 }) });
   assert.equal(other.confidence, 0.9);
 });
+
+
+test("93. Documents worldwide: identity, tax, bank, payroll, health and invoice documents from many countries and languages; prose that only mentions one is not sure", async () => {
+  const { classifyByRules, DOC_TYPES, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const CASES: [string, string, string][] = [
+ // [expected, name, text]   all values invented
+ ["passport", "UK passport MRZ", "UNITED KINGDOM OF GREAT BRITAIN\nPASSPORT\nType P  Code GBR\nP<GBRHARRIS<<OLIVIA<JANE<<<<<<<<<<<<<<<<<<<<\n5480126723GBR8905124F3108229<<<<<<<<<<<<<<04"],
+ ["passport", "German Reisepass", "BUNDESREPUBLIK DEUTSCHLAND\nREISEPASS / PASSPORT\nName: MÜLLER\nStaatsangehörigkeit: DEUTSCH\nGeburtsort: BERLIN"],
+ ["passport", "Chinese passport", "中华人民共和国\n护照 PASSPORT\n姓名 WANG LI\nP<CHNWANG<<LI<<<<<<<<<<<<<<<<<<<<<<<<<<<<<"],
+ ["passport", "Indian passport", "REPUBLIC OF INDIA\nPASSPORT\nPlace of Birth MUMBAI\nP<INDMALHOTRA<<ROHAN<<<<<<<<<<<<<<<<<<<<<<"],
+ ["national_id", "Spanish DNI", "ESPAÑA\nDOCUMENTO NACIONAL DE IDENTIDAD\nDNI 48291736K\nNOMBRE LUCÍA\nVÁLIDO HASTA 12 03 2031"],
+ ["national_id", "French CNI", "RÉPUBLIQUE FRANÇAISE\nCARTE NATIONALE D'IDENTITÉ\nNom: DUBOIS\nSexe: F\nIDFRADUBOIS<<<<<<<<<<<<<<<<<<<<"],
+ ["national_id", "German Personalausweis", "BUNDESREPUBLIK DEUTSCHLAND\nPERSONALAUSWEIS\nIDENTITY CARD\nName: SCHMIDT\nGültig bis 01.04.2032"],
+ ["national_id", "EU ID TD1 MRZ", "IDNLDSPECI20214999999990<<<<<<\n6503101F3108020NLD<<<<<<<<<<<6\nDE<BRUIJN<<WILLEKE<LISELOTTE<<"],
+ ["national_id", "Singapore NRIC", "REPUBLIC OF SINGAPORE\nIDENTITY CARD NO. S8217465D\nName TAN WEI MING\nRace CHINESE\nDate of birth 12-05-1982"],
+ ["national_id", "Malaysia MyKad", "KAD PENGENALAN MALAYSIA\nMyKad\n820512-14-5521\nNURUL AISYAH BINTI AHMAD"],
+ ["national_id", "Emirates ID", "UNITED ARAB EMIRATES\nResident Identity Card\nEmirates ID 784-1985-4721936-2\nName: Omar Khalid"],
+ ["national_id", "Pakistan CNIC", "ISLAMIC REPUBLIC OF PAKISTAN\nNational Identity Card\nCNIC 35202-4417992-1\nName Ayesha Siddiqui"],
+ ["national_id", "China resident ID", "居民身份证\n姓名 王丽\n公民身份号码 110105198907124526"],
+ ["national_id", "Indonesia KTP", "PROVINSI DKI JAKARTA\nKARTU TANDA PENDUDUK\nNIK 3171234567890001\nNama: SITI RAHAYU"],
+ ["aadhaar", "Aadhaar", "Government of India\nKabir Sethi\nDOB: 14/08/1991\n6302 4417 9925\nVID : 9137 2264 8810 4475"],
+ ["pan", "PAN", "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nPermanent Account Number Card\nKTRPS7719Q"],
+ ["driving_licence", "US driver license", "CALIFORNIA\nDRIVER LICENSE\nDL I8823561\nCLASS C\nEXP 08/14/2029\nRESTRICTIONS: NONE"],
+ ["driving_licence", "UK DVLA", "DRIVING LICENCE\nUK\n1. HARRIS\n2. OLIVIA JANE\n4a. 12.03.2019\n4b. 11.03.2029\n4c. DVLA"],
+ ["driving_licence", "French permis", "RÉPUBLIQUE FRANÇAISE\nPERMIS DE CONDUIRE\n1. DUBOIS\n2. CLAIRE"],
+ ["driving_licence", "Brazil CNH", "REPÚBLICA FEDERATIVA DO BRASIL\nCARTEIRA NACIONAL DE HABILITAÇÃO\nNOME JOÃO SILVA"],
+ ["residence_permit", "US green card", "UNITED STATES OF AMERICA\nPERMANENT RESIDENT\nUSCIS# 012-345-678\nResident Since 03/11/2015"],
+ ["residence_permit", "UK BRP", "RESIDENCE PERMIT\nBiometric Residence Permit\nRemarks: WORK"],
+ ["residence_permit", "Schengen visa MRZ", "VISA\nType of visa C  Number of entries MULT\nVCFRAKOWALSKI<<ANNA<<<<<<<<<<<<<<<<<<<<<<<<"],
+ ["social_security", "US SSN card", "SOCIAL SECURITY\n123-45-6789\nTHIS NUMBER HAS BEEN ESTABLISHED FOR\nJOHN A SAMPLE"],
+ ["social_security", "UK NI letter", "Your National Insurance number\nQQ 12 34 56 C\nKeep this number safe"],
+ ["social_security", "Italian codice fiscale", "TESSERA SANITARIA\nCodice Fiscale RSSMRA85T10A562S\nROSSI MARIO"],
+ ["health_insurance", "US health insurance card", "Blue Health Plan\nMember ID XHP123456789\nGroup No 004512\nRxBIN 610014  RxPCN 9999\nPCP Copay $25"],
+ ["health_insurance", "EHIC", "EUROPEAN HEALTH INSURANCE CARD\n3. Name SCHMIDT\n6. Personal identification number 1234567890"],
+ ["cheque", "US check", "PAY TO THE ORDER OF Jane Smith  $ 250.00\nTwo hundred fifty and 00/100 DOLLARS\nMEMO: rent\n⑆021000021⑆ 123456789⑈ 0101"],
+ ["cheque", "Indian cheque", "PAY Rohan Malhotra OR BEARER\nRUPEES Five thousand only\nA/C PAYEE\nValid for 3 months"],
+ ["medical", "French ordonnance", "Dr Martin\nORDONNANCE\nPatient: Claire Dubois\nAmoxicilline 500 mg 3 fois par jour"],
+ ["medical", "Discharge summary", "DISCHARGE SUMMARY\nAdmission date 02/11/2026\nDiagnosis: Community acquired pneumonia\nPatient: John Sample"],
+ ["tax_form", "US W-2", "Form W-2 Wage and Tax Statement 2025\nEmployer identification number (EIN) 12-3456789\n1 Wages, tips 85,000.00  2 Federal income tax withheld 9,800.00"],
+ ["tax_form", "UK P60", "P60 End of Year Certificate\nTax year to 5 April 2026\nHMRC\nNational Insurance number QQ123456C"],
+ ["tax_form", "Indian Form 16", "FORM NO. 16\nCertificate under section 203 of the Income-tax Act\nAssessment Year 2026-27\nTAN of the deductor"],
+ ["bank_statement", "German Kontoauszug", "Kontoauszug Nr. 11/2026\nIBAN DE89 3704 0044 0532 0130 00\nBuchungstag Wert Verwendungszweck Soll Haben\nAlter Kontostand 2.140,00"],
+ ["bank_statement", "US statement", "Account Summary\nBeginning Balance $4,210.11\nDeposits and other credits\nWithdrawals and other debits\nEnding Balance $3,980.42\nRouting number 021000021"],
+ ["bank_statement", "Indian statement", "Statement of Account\nIFSC: HDFC0004412\nOpening Balance 18,250.00\nDate Narration Withdrawal Deposit"],
+ ["payslip", "US pay stub", "EARNINGS STATEMENT\nPay period 11/01/2026 - 11/15/2026\nGross Pay 3,200.00\nFederal Withholding 410.00  FICA 198.40  Medicare Tax 46.40\nNet Pay 2,545.20  YTD 61,240.00"],
+ ["payslip", "French bulletin de paie", "BULLETIN DE PAIE\nSalaire brut 3 100,00\nCotisations salariales 680,00\nNet à payer 2 420,00"],
+ ["payslip", "German Lohnabrechnung", "Gehaltsabrechnung November 2026\nBrutto 4.500,00\nLohnsteuer 610,00  Sozialversicherung 920,00\nNetto 2.970,00"],
+ ["invoice", "UK VAT invoice", "INVOICE No. 2026-118\nBill to: Northwind Ltd\nVAT Reg No GB123456789\nSubtotal 1,000.00  VAT 200.00  Total due 1,200.00"],
+ ["invoice", "German Rechnung", "RECHNUNG Nr. 4471\nRechnungsempfänger: Muster GmbH\nUSt-IdNr. DE123456789\nGesamtbetrag 1.190,00 EUR"],
+ ["form", "KYC form", "CUSTOMER KYC FORM - Branch 114\nName: Rohan Malhotra\nPAN: BQKPM4821L\nEmail: rohan.malhotra@gmail.com"],
+ ["form", "German Antrag", "Antrag auf Kindergeld\nName: Schmidt\nVorname: Anna\nUnterschrift ________"],
+ ["other", "Chat screenshot", "Ok see you at 6\nCan you bring the charger?\nSure 👍"],
+ ["other", "Meeting note", "Team lunch moved to Friday 1pm.\nKabir will book the table at Olive."],
+ ["other", "Code screenshot", "function add(a, b) {\n  return a + b;\n}\nconsole.log(add(2, 3));"]
+];
+  const wrong: string[] = [];
+  for (const [exp, name, text] of CASES) {
+    const c = classifyByRules(text);
+    const sure = c.confidence >= DEFAULT_DOC_POLICY.minConfidence;
+    const ok = exp === "other" ? c.type === "other" || !sure : c.type === exp && sure;
+    if (!ok) wrong.push(`${name}: ${c.type} ${c.confidence} [${c.signals.join(", ")}]`);
+  }
+  assert.deepEqual(wrong, []);
+  // everyday text that names a document is never sure enough to take that document's action
+  const prose = [
+ "Reminder: renew your passport before the Tokyo trip next month.",
+ "Visa applications for the conference close on Friday. Ask HR if you need a letter.",
+ "Q3 revenue 4.2M, up 12%. Churn down to 3.1%. Next steps: hire two AEs.",
+ "Social Security reform was debated in the Senate today, with senators split on the payroll cap.",
+ "Can you send me the invoice for last month when you get a chance?",
+ "Meeting notes\n- Patient portal launch moved to Jan\n- Dr. Rao to review the UX",
+ "Error: connection refused at db-prod-07:5432\nRetrying in 5s",
+ "Sprint 42 board\nTODO: fix login form validation\nDONE: dark mode",
+];
+  const prose2 = ["Please bring your driving licence and the residence permit to the appointment on Monday.", "The Election Commission announced the dates for the state polls this morning.", "I filed my tax return yesterday and the refund should arrive in two weeks."];
+  for (const t of [...prose, ...prose2]) assert.ok(classifyByRules(t).confidence < DEFAULT_DOC_POLICY.minConfidence, t);
+  // every type has a label, a hint and a default; identity documents are blocked by default
+  for (const t of DOC_TYPES) assert.ok(t.label && t.hint && DEFAULT_DOC_POLICY.actions[t.id], t.id);
+  for (const id of ["passport", "national_id", "driving_licence", "residence_permit", "social_security", "health_insurance"]) assert.equal(DEFAULT_DOC_POLICY.actions[id], "block", id);
+  assert.equal(DEFAULT_DOC_POLICY.actions.tax_form, "text");
+});

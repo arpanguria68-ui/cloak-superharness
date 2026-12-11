@@ -5,8 +5,11 @@
  * Cloaking an image replaces the text it can read. It can't touch a face photo, a signature, an
  * Aadhaar QR code (which holds the card's details) or a passport's machine-readable lines, so for an
  * identity card "cloaked" still leaks the person. The text the OCR read decides the type: clear
- * signs first (a card's issuing authority, a 4-4-4 Aadhaar number, P<IND passport lines, "Statement of
- * account"), then a local model when the signs are weak or point two ways. The admin picks, per type:
+ * signs first, for documents worldwide and in their own languages (an issuing authority, a document's
+ * own name, ICAO machine-readable lines, national number formats such as an SSN, NRIC, CNIC or
+ * codice fiscale, "Kontoauszug", "bulletin de paie"), then a local model when the signs are weak or
+ * point two ways. Text that reads as sentences only mentions documents, so its signs count less.
+ * The admin picks, per type:
  *
  *  - cloak: replace the personal values in the image and send it (what every image got before)
  *  - text:  send only the cloaked text the OCR read; the picture itself never leaves
@@ -30,17 +33,24 @@ export interface DocType {
 }
 
 export const DOC_TYPES: DocType[] = [
+  // identity documents: a photo, signature, chip or machine-readable lines that text replacement can't touch
+  { id: "passport", label: "Passport", hint: "Any country: P< machine-readable lines, passport / passeport / Reisepass / pasaporte / 护照", defaultAction: "block", why: "Photo and machine-readable lines can't be cloaked" },
+  { id: "national_id", label: "National identity card", hint: "ID card, DNI, carte d'identité, Personalausweis, NRIC, MyKad, Emirates ID, CNIC, 身份证, KTP, ID machine-readable lines", defaultAction: "block", why: "Photo, chip and machine-readable lines can't be cloaked" },
   { id: "aadhaar", label: "Aadhaar card", hint: "UIDAI, 12-digit number in 4-4-4 groups, VID", defaultAction: "block", why: "Photo and QR code (which holds the card's details) can't be cloaked" },
   { id: "pan", label: "PAN card", hint: "Income Tax Department, Permanent Account Number", defaultAction: "block", why: "Photo and signature can't be cloaked" },
-  { id: "passport", label: "Passport", hint: "Republic of India passport, P<IND machine-readable lines", defaultAction: "block", why: "Photo and machine-readable lines can't be cloaked" },
-  { id: "voter_id", label: "Voter ID", hint: "Election Commission of India, EPIC number", defaultAction: "block", why: "Photo can't be cloaked" },
-  { id: "driving_licence", label: "Driving licence", hint: "Driving licence, transport department, licence number", defaultAction: "block", why: "Photo and signature can't be cloaked" },
-  { id: "cheque", label: "Cheque", hint: "Pay ... or bearer, A/C payee, rupees, MICR", defaultAction: "block", why: "Signature and MICR line can't be cloaked" },
-  { id: "medical", label: "Medical report or prescription", hint: "Patient, diagnosis, Rx, lab results, hospital", defaultAction: "block", why: "Health data is sensitive personal data" },
-  { id: "bank_statement", label: "Bank statement", hint: "Statement of account, opening/closing balance, IFSC", defaultAction: "cloak", why: "Mostly text: names and account numbers are swapped" },
-  { id: "payslip", label: "Payslip", hint: "Salary slip, basic, HRA, net pay, deductions", defaultAction: "cloak", why: "Mostly text: names and IDs are swapped" },
-  { id: "invoice", label: "Invoice or receipt", hint: "Tax invoice, bill to, GSTIN, amount due", defaultAction: "cloak", why: "Mostly text, which is swapped" },
-  { id: "form", label: "Form", hint: "Application or KYC form, signature of applicant", defaultAction: "cloak", why: "Typed text is swapped; choose Text only to keep signatures out" },
+  { id: "voter_id", label: "Voter ID", hint: "Election Commission, elector's photo identity card, voter registration card", defaultAction: "block", why: "Photo can't be cloaked" },
+  { id: "driving_licence", label: "Driving licence", hint: "Driver's license, permis de conduire, Führerschein, licencia de conducir, DVLA, DMV, 運転免許証", defaultAction: "block", why: "Photo and signature can't be cloaked" },
+  { id: "residence_permit", label: "Residence permit or visa", hint: "Residence permit, green card, BRP, titre de séjour, Aufenthaltstitel, visa machine-readable lines, work permit", defaultAction: "block", why: "Photo and machine-readable lines can't be cloaked" },
+  { id: "social_security", label: "Social security or tax number card", hint: "SSN card, National Insurance, SIN, TFN, Steuer-ID, codice fiscale, CPF, BSN, carte Vitale", defaultAction: "block", why: "The card exists to carry one lifelong number" },
+  { id: "health_insurance", label: "Health insurance card", hint: "Member ID, group number, RxBIN, Medicare, EHIC, Gesundheitskarte, NHS number", defaultAction: "block", why: "Health data and a member number on a card" },
+  // financial and medical documents
+  { id: "cheque", label: "Cheque", hint: "Pay ... or bearer, pay to the order of, A/C payee, MICR line", defaultAction: "block", why: "Signature and MICR line can't be cloaked" },
+  { id: "medical", label: "Medical report or prescription", hint: "Patient, diagnosis, Rx, lab results, hospital; ordonnance, Rezept, receta", defaultAction: "block", why: "Health data is sensitive personal data" },
+  { id: "tax_form", label: "Tax form or return", hint: "W-2, 1099, 1040, P60, Form 16, notice of assessment, Lohnsteuerbescheinigung, avis d'imposition", defaultAction: "text", why: "Mostly text, but often signed: only its cloaked text is sent" },
+  { id: "bank_statement", label: "Bank statement", hint: "Statement of account, balances, IBAN, SWIFT, sort code; Kontoauszug, relevé de compte, extracto", defaultAction: "cloak", why: "Mostly text: names and account numbers are swapped" },
+  { id: "payslip", label: "Payslip", hint: "Payslip, pay stub, earnings statement, net pay; Lohnabrechnung, bulletin de paie, nómina, holerite", defaultAction: "cloak", why: "Mostly text: names and IDs are swapped" },
+  { id: "invoice", label: "Invoice or receipt", hint: "Invoice, receipt, bill to, VAT / GSTIN / ABN; facture, Rechnung, factura, fattura", defaultAction: "cloak", why: "Mostly text, which is swapped" },
+  { id: "form", label: "Form", hint: "Application, KYC or registration form, signature of applicant; formulaire, Antrag, solicitud", defaultAction: "cloak", why: "Typed text is swapped; choose Text only to keep signatures out" },
   { id: "other", label: "Screenshot or other document", hint: "Text that matches none of the above", defaultAction: "cloak", why: "Mostly text, which is swapped" },
   { id: "photo", label: "Photo (no text)", hint: "The OCR found no text", defaultAction: "cloak", why: "Nothing to read, so nothing is replaced; block to keep photos of people out" }
 ];
@@ -105,9 +115,29 @@ export interface DocClass {
 }
 
 type Sign = { name: string; rx: RegExp; w: number };
-// weights add up per type; one strong sign (an issuing authority) is enough, a weak one (a bare
-// number shape that a form also has) needs company
+// weights add up per type; one strong sign (an issuing authority, a document's own name, its
+// machine-readable lines) is enough, a weak one (a number shape a form also has) needs company.
+// Words in other scripts have no \b (it only knows ASCII letters).
 const SIGNS: Record<string, Sign[]> = {
+  passport: [
+    { name: "Passport MRZ", rx: /^P[A-Z<][A-Z<]{3}[A-Z]+<<[A-Z<]{3,}/m, w: 0.8 },
+    { name: "Passport word", rx: /\bpass(?:port|eport|aporte|aporto)\b|\breisepass\b|\bpasaporte\b|\bpaspoort\b|\bpaszport\b|паспорт|护照|護照|旅券|여권|جواز\s*سفر|पासपोर्ट/i, w: 0.4 },
+    { name: "Issuing state", rx: /code\s+of\s+issuing\s+state|issuing\s+(?:state|country|authority)|autorité|ausstellende/i, w: 0.2 },
+    { name: "Republic of", rx: /republic\s+of\s+\p{Lu}|république|bundesrepublik|repubblica|república|भारत\s+गणराज्य/iu, w: 0.15 },
+    { name: "Nationality", rx: /\bnationalit(?:y|é|ät|à)\b|nacionalidad|staatsangehörigkeit/i, w: 0.15 },
+    { name: "Place of birth/issue", rx: /place\s+of\s+(?:issue|birth)|lieu\s+de\s+naissance|geburtsort|lugar\s+de\s+nacimiento/i, w: 0.15 }
+  ],
+  national_id: [
+    { name: "ID card MRZ", rx: /^(?:I[A-Z<]|ID|A[A-Z<]|C[A-Z<])[A-Z<]{3}[A-Z0-9<]{9}[0-9<][A-Z0-9<]{15}/m, w: 0.7 },
+    { name: "Identity card name", rx: /\b(?:national\s+)?identity\s+card\b|\bnational\s+id(?:entity)?\b|\bid\s+card\b|carte\s+(?:nationale\s+)?d['’]identit[ée]|personalausweis|identit(?:ä|a)tskarte|documento\s+nacional\s+de\s+identidad|\bDNI\b|carta\s+d['’]identit[àa]|cart[ãa]o\s+de\s+cidad[ãa]o|bilhete\s+de\s+identidade|registro\s+geral|c[ée]dula\s+de\s+(?:identidad|ciudadan[íi]a)|identiteitskaart|dowód\s+osobisty|kimlik\s+kart|kartu\s+tanda\s+penduduk|\bKTP\b|\bNRIC\b|\bMyKad\b|kad\s+pengenalan|emirates\s+id|\bCNIC\b|\bNADRA\b|\bPhilSys\b|\bUMID\b|ghana\s*card|national\s+identification\s+number|credencial\s+para\s+votar|instituto\s+nacional\s+electoral|居民身份证|公民身份号码|身分證|マイナンバー|個人番号カード|주민등록증|بطاقة\s*(?:الهوية|هوية)|удостоверение\s+личности/i, w: 0.6 },
+    { name: "Emirates ID number", rx: /\b784-?\d{4}-?\d{7}-?\d\b/, w: 0.5 },
+    { name: "CNIC number", rx: /\b\d{5}-\d{7}-\d\b/, w: 0.4 },
+    { name: "MyKad number", rx: /\b\d{6}-\d{2}-\d{4}\b/, w: 0.35 },
+    { name: "NRIC number", rx: /\b[STFGM]\d{7}[A-Z]\b/, w: 0.3 },
+    { name: "China ID number", rx: /(?<!\d)\d{6}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/, w: 0.3 },
+    { name: "Card expiry", rx: /date\s+of\s+expiry|expiry\s+date|valid\s+(?:until|thru)|g[üu]ltig\s+bis|date\s+d['’]expiration|fecha\s+de\s+(?:caducidad|vencimiento)/i, w: 0.15 },
+    { name: "Sex field", rx: /^\s*(?:sex|gender|sexe|geschlecht|sexo)\s*[:/]/im, w: 0.1 }
+  ],
   aadhaar: [
     { name: "UIDAI", rx: /unique\s+identification\s+authority|\buidai\b/i, w: 0.7 },
     { name: "Aadhaar word", rx: /\baadh?aa?r\b|आधार/i, w: 0.3 },
@@ -121,73 +151,114 @@ const SIGNS: Record<string, Sign[]> = {
     { name: "Permanent Account Number", rx: /permanent\s+account\s+number/i, w: 0.6 },
     { name: "PAN shape", rx: /\b[A-Z]{3}[PCHFATBLJG][A-Z]\d{4}[A-Z]\b/, w: 0.2 }
   ],
-  passport: [
-    { name: "MRZ line", rx: /P<[A-Z]{3}[A-Z<]{5,}/, w: 0.8 },
-    { name: "Passport word", rx: /\bpassport\b|पासपोर्ट/i, w: 0.35 },
-    { name: "Republic of India", rx: /republic\s+of\s+india|भारत\s+गणराज्य/i, w: 0.25 },
-    { name: "Place of issue", rx: /place\s+of\s+(issue|birth)/i, w: 0.2 }
-  ],
   voter_id: [
     { name: "Election Commission", rx: /election\s+commission/i, w: 0.7 },
-    { name: "Elector", rx: /\belector'?s?\b|electoral/i, w: 0.35 },
+    { name: "Elector", rx: /\belector'?s?\b|electoral\s+(?:card|roll|photo)|voter\s+(?:registration|information)\s+card/i, w: 0.45 },
     { name: "EPIC", rx: /\bEPIC\b|\b[A-Z]{3}\d{7}\b/, w: 0.2 }
   ],
   driving_licence: [
-    { name: "Driving licence", rx: /driving\s+licen[cs]e|licen[cs]e\s+to\s+drive/i, w: 0.7 },
-    { name: "Transport department", rx: /transport\s+department|motor\s+vehicles?/i, w: 0.3 },
-    { name: "DL number", rx: /\bDL\s*(no|number)\b|\b[A-Z]{2}[- ]?\d{2}[- ]?(19|20)\d{2}\d{7}\b/i, w: 0.3 },
-    { name: "Vehicle class", rx: /\b(COV|LMV|MCWG)\b/, w: 0.2 }
+    { name: "Driving licence", rx: /driving\s+licen[cs]e|driver'?s?\s+licen[cs]e|licen[cs]e\s+to\s+drive|driving\s+permit|permis\s+de\s+conduire|f[üu]hrerschein|permiso\s+de\s+conduc(?:ción|cion|ir)|licencia\s+de\s+conduc(?:ir|ción)|patente\s+di\s+guida|carteira\s+nacional\s+de\s+habilita[çc][ãa]o|\bCNH\b|rijbewijs|prawo\s+jazdy|körkort|運転免許証|驾驶证|駕駛執照|운전면허증|رخصة\s*(?:القيادة|قيادة)|ड्राइविंग\s+लाइसेंस/i, w: 0.7 },
+    { name: "Licensing authority", rx: /transport\s+department|motor\s+vehicles?|\bDVLA\b|\bDMV\b|\bRTO\b|road\s+transport\s+authority/i, w: 0.3 },
+    { name: "Licence number", rx: /\bDL\s*(?:no|number|#)\b|licen[cs]e\s+(?:no|number|#)|\b[A-Z]{2}[- ]?\d{2}[- ]?(?:19|20)\d{2}\d{7}\b/i, w: 0.3 },
+    { name: "Vehicle class", rx: /\b(?:COV|LMV|MCWG)\b|\bclass\s*[:/]?\s*(?:A|B|C|D|CDL)\b|\bendorsements?\b|\brestrictions?\s*[:/]/i, w: 0.2 },
+    { name: "EU licence fields", rx: /^\s*4[abc]\.\s/m, w: 0.2 }
+  ],
+  residence_permit: [
+    { name: "Visa MRZ", rx: /^V[A-Z<][A-Z<]{3}[A-Z]+<<[A-Z<]{3,}/m, w: 0.7 },
+    { name: "Permit name", rx: /residen(?:ce|t)\s+(?:permit|card)|permanent\s+resident|green\s+card|biometric\s+residence|\bBRP\b|titre\s+de\s+s[ée]jour|aufenthalts(?:titel|erlaubnis)|permiso\s+de\s+residencia|tarjeta\s+de\s+residencia|permesso\s+di\s+soggiorno|autoriza[çc][ãa]o\s+de\s+resid[êe]ncia|verblijfsvergunning|work\s+permit|employment\s+pass|\bS\s+pass\b|overseas\s+citizen(?:ship)?\s+of\s+india|\bOCI\b|居留|在留カード/i, w: 0.65 },
+    { name: "Visa fields", rx: /\bvisa\b.*\b(?:type|category|class|no\.?|number)\b|\bentries\b|no\s+of\s+entries|duration\s+of\s+stay|\bvalid\s+from\b/i, w: 0.35 }
+  ],
+  social_security: [
+    { name: "Social security name", rx: /social\s+security|social\s+insurance\s+number|national\s+insurance\s+(?:number|no)|tax\s+file\s+number|steuer-?identifikationsnummer|\bsteuer-?id\b|codice\s+fiscale|num[ée]ro\s+de\s+s[ée]curit[ée]\s+sociale|n[úu]mero\s+de\s+(?:la\s+)?seguridad\s+social|burgerservicenummer|\bBSN\b|personnummer|henkilötunnus|\bPESEL\b|cadastro\s+de\s+pessoas\s+f[íi]sicas|\bCPF\b|\bTIN\s+card\b|\bNIE\b/i, w: 0.6 },
+    { name: "SSN shape", rx: /(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/, w: 0.35 },
+    { name: "UK NI shape", rx: /\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-D]\b/, w: 0.3 },
+    { name: "CPF shape", rx: /\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/, w: 0.35 },
+    { name: "Codice fiscale shape", rx: /\b[A-Z]{6}\d{2}[A-EHLMPR-T]\d{2}[A-Z]\d{3}[A-Z]\b/, w: 0.35 }
+  ],
+  health_insurance: [
+    { name: "Health insurance name", rx: /health\s+(?:insurance|plan|card)|\bmedicare\b|\bmedicaid\b|european\s+health\s+insurance|\bEHIC\b|\bGHIC\b|krankenversicherung|versichertenkarte|gesundheitskarte|carte\s+vitale|tarjeta\s+sanitaria|tessera\s+sanitaria|cart[ãa]o\s+(?:do\s+)?SUS|zorgverzekering|ayushman|\bCGHS\b|\bECHS\b|mediclaim/i, w: 0.6 },
+    { name: "Member/group number", rx: /member\s+(?:id|no|number)|personal\s+identification\s+number|card\s+identification\s+number|subscriber\s+(?:id|no)|group\s+(?:no|number|#)|policy\s+(?:holder|no|number)|versichertennummer/i, w: 0.3 },
+    { name: "Pharmacy codes", rx: /\bRx\s?(?:BIN|PCN|GRP)\b/i, w: 0.4 },
+    { name: "NHS number", rx: /\bNHS\s+(?:no|number)\b|\b\d{3}\s\d{3}\s\d{4}\b.*\bNHS\b/i, w: 0.5 },
+    { name: "Copay", rx: /\bco-?pay\b|\bdeductible\b|\bPCP\b|in-network/i, w: 0.2 }
   ],
   cheque: [
     { name: "Or bearer", rx: /or\s+bearer/i, w: 0.5 },
+    { name: "Order of", rx: /pay\s+to\s+the\s+order\s+of|\bor\s+order\b/i, w: 0.5 },
     { name: "A/C payee", rx: /a\/?c\.?\s+payee|account\s+payee/i, w: 0.4 },
     { name: "Pay", rx: /^\s*pay\b/im, w: 0.2 },
-    { name: "Rupees", rx: /\brupees\b/i, w: 0.15 },
-    { name: "Valid for 3 months", rx: /valid\s+for\s+(3|three)\s+months/i, w: 0.4 },
-    { name: "MICR", rx: /[⑆⑇⑈⑉]|\bMICR\b/, w: 0.3 }
+    { name: "Amount in words", rx: /\brupees\b|\bdollars\b|\bpounds\b|\beuros?\b.*\bonly\b/i, w: 0.15 },
+    { name: "Memo", rx: /^\s*(?:memo|for)\s*[:_]/im, w: 0.15 },
+    { name: "Valid for", rx: /valid\s+for\s+(?:3|three|6|six)\s+months|void\s+after\s+\d+\s+days/i, w: 0.4 },
+    { name: "MICR", rx: /[⑆⑇⑈⑉]|\bMICR\b/, w: 0.3 },
+    { name: "Cheque word", rx: /\bcheque\b|\bchèque\b|\bscheck\b|\bcheque\s+no\b|\bcheck\s+(?:no|number)\b/i, w: 0.2 }
   ],
   medical: [
-    { name: "Patient", rx: /\bpatient\b/i, w: 0.35 },
-    { name: "Diagnosis", rx: /\bdiagnosis\b|\bdiagnosed\b|\bimpression\b/i, w: 0.3 },
-    { name: "Prescription", rx: /\bprescription\b|^\s*rx\b|℞/im, w: 0.4 },
-    { name: "Dosage", rx: /\b\d+\s?mg\b|\btab(let)?s?\b|\bcap(sule)?s?\b|\b(od|bd|tds)\b/i, w: 0.2 },
-    { name: "Hospital", rx: /\bhospital\b|\bclinic\b|\bdiagnostics?\b|\bpathology\b/i, w: 0.25 },
-    { name: "Lab result", rx: /reference\s+(range|interval)|haemoglobin|hemoglobin|\bhba1c\b|blood\s+(sugar|group)/i, w: 0.35 },
-    { name: "Doctor", rx: /\bdr\.?\s+[A-Z]|\bMBBS\b|\bM\.?D\.?\b|consultant/i, w: 0.15 }
+    { name: "Patient", rx: /\bpatient(?:e|in)?\b|\bpaciente\b|\bpaziente\b/i, w: 0.35 },
+    { name: "Diagnosis", rx: /\bdiagnos(?:is|ed|e|tic|tico|i)\b|\bdiagnóstico\b|\bimpression\b|\bICD-?(?:9|10|11)\b/i, w: 0.3 },
+    { name: "Prescription", rx: /\bprescription\b|^\s*rx\b|℞|\bordonnance\b|\brezept\b|\breceta\s+m[ée]dica\b|\bricetta\b|\breceita\b|处方|処方/im, w: 0.4 },
+    { name: "Dosage", rx: /\b\d+\s?(?:mg|mcg|ml)\b|\btab(?:let)?s?\b|\bcap(?:sule)?s?\b|\b(?:od|bd|tds|bid|tid|qid|prn|sos)\b/i, w: 0.2 },
+    { name: "Hospital", rx: /\bhospital\b|\bclinic\b|\bdiagnostics?\b|\bpathology\b|\bkrankenhaus\b|\bklinik\b|\bhôpital\b|\bclínica\b|\bospedale\b|医院|病院/i, w: 0.25 },
+    { name: "Lab result", rx: /reference\s+(?:range|interval)|haemoglobin|hemoglobin|\bhba1c\b|blood\s+(?:sugar|group|pressure)|\bcholesterol\b|\bcreatinine\b|laborwerte|\bbilan\s+sanguin\b/i, w: 0.35 },
+    { name: "Discharge", rx: /discharge\s+summary|admission\s+date|\bward\b|\bOPD\b|\bIPD\b|medical\s+(?:report|certificate|record)/i, w: 0.35 },
+    { name: "Doctor", rx: /\bdr\.?\s+\p{Lu}|\bMBBS\b|\bM\.?D\.?\b|\bconsultant\b|\bphysician\b|\bArzt\b|\bmédecin\b|\bmédico\b/u, w: 0.15 }
+  ],
+  tax_form: [
+    { name: "Tax form name", rx: /\bform\s+(?:W-?2|W-?4|W-?9|1099(?:-[A-Z]+)?|1040|1040-?SR|16|16A|26AS)\b|wage\s+and\s+tax\s+statement|\bP60\b|\bP45\b|\bP11D\b|self\s+assessment|tax\s+return|income\s+tax\s+return|\bITR-?\d?\b|notice\s+of\s+assessment|lohnsteuerbescheinigung|einkommensteuerbescheid|avis\s+d['’]imp[ôo]t|avis\s+d['’]imposition|declaraci[óo]n\s+de\s+la\s+renta|dichiarazione\s+dei\s+redditi|declara[çc][ãa]o\s+de\s+imposto|\bT4\b\s+(?:slip|statement)|\bIRS\b|\bHMRC\b|\bform\s+no\.?\s*16A?\b|income-?\s?tax\s+act/i, w: 0.65 },
+    { name: "Tax fields", rx: /taxable\s+income|tax\s+(?:withheld|deducted|payable|year)|federal\s+income\s+tax|employer\s+identification\s+number|\bEIN\b|\bTDS\b.*\bcertificate\b|assessment\s+year|gross\s+total\s+income/i, w: 0.35 },
+    { name: "EIN shape", rx: /(?<!\d)\d{2}-\d{7}(?!\d)/, w: 0.15 }
   ],
   bank_statement: [
-    { name: "Statement of account", rx: /statement\s+of\s+account|account\s+statement|bank\s+statement/i, w: 0.6 },
-    { name: "Balances", rx: /(opening|closing|available)\s+balance/i, w: 0.35 },
-    { name: "Debit/credit", rx: /\bwithdrawals?\b|\bdeposits?\b|\bdebit\b.*\bcredit\b|\bdr\b.*\bcr\b/i, w: 0.2 },
-    { name: "IFSC", rx: /\bIFSC\b|\b[A-Z]{4}0[A-Z0-9]{6}\b/, w: 0.15 },
-    { name: "Transactions", rx: /\bnarration\b|\btxn\b|transaction\s+(date|details)|value\s+date|chq\.?\s*no/i, w: 0.3 }
+    { name: "Statement name", rx: /statement\s+of\s+account|account\s+statement|bank\s+statement|kontoauszug|relev[ée]\s+(?:de\s+compte|bancaire)|extracto\s+(?:bancario|de\s+cuenta)|estratto\s+conto|extrato\s+(?:banc[áa]rio|de\s+conta)|rekeningafschrift|对账单|取引明細/i, w: 0.6 },
+    { name: "Balances", rx: /(?:opening|closing|available|beginning|ending|previous|new)\s+balance|\bsaldo\b|\bsolde\b|\bKontostand\b/i, w: 0.35 },
+    { name: "Debit/credit", rx: /\bwithdrawals?\b|\bdeposits?\b|\bdebits?\b.*\bcredits?\b|\bdr\b.*\bcr\b|\bsoll\b.*\bhaben\b|\bd[ée]bit\b.*\bcr[ée]dit\b/i, w: 0.2 },
+    { name: "IBAN", rx: /\bIBAN\b|\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b/, w: 0.25 },
+    { name: "Bank codes", rx: /\bIFSC\b|\bSWIFT\b|\bBIC\b|\bBSB\b|\b[A-Z]{4}0[A-Z0-9]{6}\b|routing\s+(?:no|number)|sort\s+code|\b[Rr]outing\b/, w: 0.15 },
+    { name: "Statement period", rx: /statement\s+(?:period|date)|account\s+summary|summary\s+of\s+account|period\s+covered/i, w: 0.3 },
+    { name: "Transactions", rx: /\bnarration\b|\btxn\b|transaction\s+(?:date|details|description)|value\s+date|chq\.?\s*no|\bbuchungstag\b|\bvaleur\b|\bdate\s+op[ée]ration\b/i, w: 0.3 }
   ],
   payslip: [
-    { name: "Payslip", rx: /pay\s?slip|salary\s+slip|pay\s+statement/i, w: 0.6 },
-    { name: "Net pay", rx: /net\s+(pay|salary)|take\s+home/i, w: 0.35 },
-    { name: "Earnings/deductions", rx: /gross\s+(earnings|salary)|total\s+deductions|\bdeductions\b/i, w: 0.25 },
-    { name: "Salary parts", rx: /\bbasic\b|\bHRA\b|provident\s+fund|\bPF\b|professional\s+tax|\bTDS\b/, w: 0.2 }
+    { name: "Payslip name", rx: /pay\s?slip|salary\s+slip|pay\s+(?:stub|statement|advice)|earnings\s+statement|lohnabrechnung|gehaltsabrechnung|bulletin\s+de\s+(?:paie|salaire)|fiche\s+de\s+paie|recibo\s+de\s+(?:n[óo]mina|sueldo)|\bn[óo]mina\b|busta\s+paga|cedolino|holerite|contracheque|loonstrook|給与明細|工资条/i, w: 0.6 },
+    { name: "Net pay", rx: /net\s+(?:pay|salary|amount\s+payable)|take\s+home|nettolohn|netto|net\s+[àa]\s+payer|l[íi]quido\s+a\s+(?:pagar|receber)/i, w: 0.35 },
+    { name: "Earnings/deductions", rx: /gross\s+(?:earnings|salary|pay)|total\s+deductions|\bdeductions\b|\bYTD\b|year\s+to\s+date|\bbrutto\b|\bcotisations\b/i, w: 0.25 },
+    { name: "Payroll taxes", rx: /\bbasic\b|\bHRA\b|provident\s+fund|\bPF\b|professional\s+tax|\bTDS\b|\bFICA\b|federal\s+withholding|medicare\s+tax|\bPAYE\b|national\s+insurance|\bCPF\s+contribution|\bEPF\b|\bSOCSO\b|lohnsteuer|sozialversicherung/i, w: 0.2 }
   ],
   invoice: [
-    { name: "Invoice", rx: /\binvoice\b|\breceipt\b|\bbill\s+(no|number)\b/i, w: 0.5 },
-    { name: "Bill to", rx: /bill(ed)?\s+to|ship\s+to|sold\s+to/i, w: 0.3 },
-    { name: "GSTIN", rx: /\bGSTIN\b|\bHSN\b|\bCGST\b|\bSGST\b|\bIGST\b/, w: 0.3 },
-    { name: "Totals", rx: /sub\s?total|grand\s+total|amount\s+due|total\s+amount/i, w: 0.25 }
+    { name: "Invoice word", rx: /\binvoice\b|\breceipt\b|\bbill\s+(?:no|number)\b|\bfacture\b|\brechnung\b|\bfactura\b|\bfattura\b|\bnota\s+fiscal\b|\bfaktura\b|\bfactuur\b|发票|請求書|領収書/i, w: 0.5 },
+    { name: "Bill to", rx: /bill(?:ed)?\s+to|ship\s+to|sold\s+to|remit\s+to|factur[ée]\s+[àa]|rechnungsempf[äa]nger/i, w: 0.3 },
+    { name: "Tax registration", rx: /\bGSTIN\b|\bHSN\b|\b[CSI]GST\b|\bVAT\b|\bTVA\b|\bIVA\b|\bMwSt\b|\bUSt\b|\bABN\b|\bGST\s+(?:no|reg)|\bTRN\b|\bNIF\b|\bP\.?\s?IVA\b/, w: 0.3 },
+    { name: "Totals", rx: /sub\s?total|grand\s+total|amount\s+due|total\s+(?:amount|due)|balance\s+due|\bmontant\s+total\b|\bgesamtbetrag\b|\bimporte\s+total\b|\btotale\b/i, w: 0.25 },
+    { name: "Order refs", rx: /\bP\.?O\.?\s*(?:no|number|#)|purchase\s+order|due\s+date|payment\s+terms/i, w: 0.15 }
   ],
   form: [
-    { name: "Form title", rx: /\b(application|kyc|registration|enrol?ment|customer\s+information|account\s+opening)\s+form\b|\bform\s+no\.?\b/i, w: 0.7 },
+    { name: "Form number", rx: /\bform\s+no\.?\b/i, w: 0.35 },
+    { name: "Form title", rx: /\b(?:application|kyc|registration|enrol?ment|customer\s+information|account\s+opening|consent|claim|admission|onboarding)\s+form\b|\bformulaire\b|\bformular\b|\bantrag\b|\bsolicitud\b|\bformulario\b|\bmodulo\b|\bformulário\b|申请表|申込書/i, w: 0.7 },
     { name: "Form word", rx: /\bform\b/i, w: 0.2 },
-    { name: "Signature line", rx: /signature\s+of|applicant'?s?\s+signature|\bsign(ed)?\s+here\b/i, w: 0.3 },
-    { name: "Declaration", rx: /\bi\s+hereby\s+declare\b|\bdeclaration\b/i, w: 0.2 },
-    { name: "Label: value", rx: /^(name|phone|email|address|date\s+of\s+birth|dob)\s*:/im, w: 0.15 }
+    { name: "Signature line", rx: /signature\s+of|applicant'?s?\s+signature|\bsign(?:ed)?\s+here\b|\bunterschrift\b|\bfirma\b|\bsignature\s*:/i, w: 0.3 },
+    { name: "Declaration", rx: /\bi\s+hereby\s+(?:declare|certify)\b|\bdeclaration\b|\bfor\s+office\s+use\s+only\b|please\s+(?:print|tick|fill)/i, w: 0.25 },
+    { name: "Label: value", rx: /^(?:name|phone|email|address|date\s+of\s+birth|dob|nom|vorname|nombre)\s*:/im, w: 0.15 }
   ]
 };
 
+/**
+ * How much of the text is running sentences rather than a document's short fields. A card or form is
+ * labels and values; a chat, an email or an article that only mentions "social security" or "driving
+ * licence" is prose, and its signs count for less.
+ */
+export function proseShare(text: string): number {
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const total = lines.reduce((a, l) => a + l.length, 0);
+  if (!total) return 0;
+  const prose = lines.filter((l) => l.split(/\s+/).length >= 8 && /[.?!]["')\]]?$/.test(l) && !/:\s*\S/.test(l.slice(0, 30)));
+  return prose.reduce((a, l) => a + l.length, 0) / total;
+}
+
 function scoreAll(text: string): { id: string; score: number; signals: string[] }[] {
+  const damp = proseShare(text) >= 0.5 ? 0.6 : 1;
   return Object.entries(SIGNS)
     .map(([id, signs]) => {
       const hit = signs.filter((s) => s.rx.test(text));
-      return { id, score: Math.min(1, hit.reduce((a, s) => a + s.w, 0)), signals: hit.map((s) => s.name) };
+      return { id, score: Math.round(Math.min(1, hit.reduce((a, s) => a + s.w, 0)) * damp * 100) / 100, signals: hit.map((s) => s.name) };
     })
     .sort((a, b) => b.score - a.score);
 }
