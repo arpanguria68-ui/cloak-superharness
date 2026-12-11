@@ -2,7 +2,7 @@
 
 Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, XML, SQL dumps, and chat workflows — supporting OpenAI-compatible APIs, Anthropic, and LM Studio.
 
-**Live test service:** https://cloak.arpan-guria.in (sign in with Google or GitHub; a metered allowance per person).
+**Live test service:** https://cloak.arpan-guria.in (accounts are created by the admin; sign in on the home page, where admins also get the admin view).
 
 ## Architecture
 
