@@ -4639,3 +4639,37 @@ test("81. Directory readiness: loopback redirects match on any port (RFC 8252), 
   }
   assert.match(src.slice(src.indexOf('name: "reveal_to_file"'), src.indexOf('name: "reveal_to_file"') + 2500), /destructiveHint: true/, "overwriting a file is destructive");
 });
+
+test("82. Chat endpoints refuse a missing-shape or unknown provider instead of calling OpenAI without a key", async () => {
+  const { providerConfigError, callLlmProvider } = await import("../src/providers.js");
+  assert.equal(providerConfigError(undefined), null, "absent: the route's mock default applies");
+  assert.equal(providerConfigError({ provider: "mock" }), null);
+  assert.equal(providerConfigError({ provider: "lmstudio", model: "x" }), null);
+  assert.match(providerConfigError("mock") ?? "", /must be an object/);
+  assert.match(providerConfigError({}) ?? "", /must be one of/);
+  assert.match(providerConfigError({ provider: "gemini" }) ?? "", /must be one of/);
+  await assert.rejects(callLlmProvider({ provider: "nope" } as never, "s", "u"), /must be one of/, "no outbound call");
+
+  const { app } = createApp({ auth: "off", salt: "provider-salt" });
+  const server = app.listen(0);
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  const post = (variant: string, body: unknown) =>
+    fetch(`${base}/api/${variant}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    for (const v of ["v1", "v2", "v3"]) {
+      for (const provider of ["mock", { provider: "openia" }, {}]) {
+        const r = await post(v, { query: "Summarize urgent issues", rawText: SAMPLE_CUSTOMERS_CSV, provider });
+        assert.equal(r.status, 400, `${v} ${JSON.stringify(provider)}`);
+        assert.match((await r.json()).error, /provider/);
+      }
+      const ok = await post(v, { query: "Summarize urgent issues", rawText: SAMPLE_CUSTOMERS_CSV, provider: { provider: "mock" } });
+      assert.equal(ok.status, 200, `${v} mock works`);
+    }
+    const noQuery = await post("v2", { query: 42 });
+    assert.equal(noQuery.status, 400, "non-string query");
+  } finally {
+    server.close();
+  }
+});

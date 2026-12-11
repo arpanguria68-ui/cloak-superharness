@@ -26,12 +26,33 @@ function redactHeadersForTrace(headers: Record<string, string>): Record<string, 
   return safe;
 }
 
+const PROVIDER_KINDS: ReadonlyArray<ProviderConfig["provider"]> = ["mock", "openai", "anthropic", "lmstudio"];
+
+/**
+ * Checks a provider config from a request body. Returns an error message, or null when it is usable.
+ * Without this, a missing or unknown `provider` fell through to the OpenAI-compatible branch and the
+ * server made an outbound call with no key.
+ */
+export function providerConfigError(cfg: unknown): string | null {
+  if (cfg === undefined || cfg === null) return null; // caller applies its default
+  if (typeof cfg !== "object" || Array.isArray(cfg)) {
+    return 'provider must be an object such as { "provider": "mock" }';
+  }
+  const kind = (cfg as { provider?: unknown }).provider;
+  if (typeof kind !== "string" || !PROVIDER_KINDS.includes(kind as ProviderConfig["provider"])) {
+    return `provider.provider must be one of: ${PROVIDER_KINDS.join(", ")}`;
+  }
+  return null;
+}
+
 export async function callLlmProvider(
   config: ProviderConfig,
   systemPrompt: string,
   userPrompt: string,
   opts?: { enableAnthropicPromptCache?: boolean }
 ): Promise<ModelCallResult> {
+  const configError = providerConfigError(config ?? {});
+  if (configError) throw new Error(configError);
   const temperature = config.temperature ?? 0.2;
   const maxTokens = config.maxTokens ?? 2048;
 

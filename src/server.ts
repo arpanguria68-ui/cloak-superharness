@@ -36,7 +36,7 @@ import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
-import { checkLmStudioHealth } from "./providers.js";
+import { checkLmStudioHealth, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
 import { runVariant2 } from "./variants/variant2.js";
@@ -977,8 +977,13 @@ export function createApp(opts?: {
         topK?: number;
       };
 
-      if (!query || !query.trim()) {
+      if (typeof query !== "string" || !query.trim()) {
         res.status(400).json({ error: "query is required" });
+        return;
+      }
+      const providerError = providerConfigError(provider);
+      if (providerError) {
+        res.status(400).json({ error: providerError });
         return;
       }
 
@@ -1054,7 +1059,10 @@ export function createApp(opts?: {
         vaultEpoch: state.vault.epoch
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      const message = err instanceof Error ? err.message : String(err);
+      // Message only (no request body): enough to see failures in `docker logs` without logging data
+      console.error(`[${variant}/chat] failed: ${message.slice(0, 300)}`);
+      res.status(500).json({ error: message });
     }
   };
 
