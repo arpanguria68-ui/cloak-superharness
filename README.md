@@ -2,6 +2,8 @@
 
 Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, XML, SQL dumps, and chat workflows — supporting OpenAI-compatible APIs, Anthropic, and LM Studio.
 
+**Live test service:** https://cloak.arpan-guria.in (sign in with Google or GitHub; a metered allowance per person).
+
 ## Architecture
 
 - **Variant 1 (`/v1`):** Local Arrow retrieval (BM25 + column pruning) + pre-retrieval prompt cloaking
@@ -53,8 +55,35 @@ How requests are handled:
 - **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
   Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. PDF and Word files and uploaded
   file ids are refused.
-- **Images and audio:** refused unless an admin creates a key that allows them, because they
-  can't be cloaked.
+- **Images and audio:** refused unless an admin creates a key that allows them. On a key that
+  allows images and a server with the OCR sidecar (`OCR_URL`), inline images are read, classified
+  as a document type and then cloaked, sent as text only, or blocked (see
+  [Images and scanned documents](#images-and-scanned-documents)). Audio is never cloaked.
+
+### Images and scanned documents
+
+With the OCR sidecar running, Cloak reads the text in every inline image before it is sent:
+
+- **Text in images is cloaked.** Personal values found in the OCR text get the same stand-ins as
+  in typed text, and the stand-ins are painted over the original values in the picture.
+- **Each image is classified first.** Weighted signs in the OCR text (titles, field labels,
+  machine-readable lines, number formats) recognise 18 types from many countries: passports,
+  national ID cards (CNI, DNI, Personalausweis, NRIC, Emirates ID...), Aadhaar, PAN, voter IDs,
+  driving licences, residence permits, social security and tax numbers, health insurance cards,
+  cheques, medical reports, tax forms (W-2, Form 16, P60...), bank statements, payslips, invoices,
+  forms, other screenshots and photos. Signs tolerate OCR quirks: words run together, missing
+  apostrophes and lost accents. Prose that only mentions a document is never a sure match.
+- **Unclear images go to a local model.** Below the confidence threshold, a local model
+  (`CLOAK_DOCUMENT_MODEL`, else `CLOAK_PLAYGROUND_MODEL`) is asked to pick a type; a type the text
+  shows no sign of counts half.
+- **The admin chooses what happens per type:** cloak and send, text only (the picture is
+  replaced by its cloaked text), or block with a message. By default identity, health and cheque
+  images are blocked, tax forms go as text only, and statements, payslips, invoices, forms and
+  screenshots are cloaked. Settings live in **Guardrails → Documents in images**, with a try box
+  that classifies pasted text or an uploaded image without saving or sending anything.
+- A blocked image returns HTTP 422 `document_blocked` on the OpenAI and Anthropic routes.
+
+Not covered yet: images sent as remote URLs, and images or PDFs through MCP tools.
 
 ### The gateway in your terminal: cloak-gateway
 
