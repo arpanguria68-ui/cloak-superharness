@@ -45,7 +45,6 @@ export class OwnerGate {
           if (i >= 0) l.waiting.splice(i, 1);
           reject(new GateBusyError(`Your earlier requests are still being checked; this one waited ${Math.round(this.waitMs / 1000)} s. Try again shortly.`));
         }, this.waitMs);
-        timer.unref?.();
         l.waiting.push(go);
       });
     }
