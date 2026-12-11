@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { mountLegal } from "./legal.js";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
@@ -389,6 +390,25 @@ export function createApp(opts?: {
     app.use(cors({ origin: allowedOrigins }));
   }
   app.use(express.json({ limit: "100mb" }));
+  // Pages load scripts and data only from this origin. Inline styles stay allowed (the UI sets
+  // style attributes from templates); inline scripts, plugins and framing by other sites do not.
+  app.use((_req, res, next) => {
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
+        "connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    );
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+    next();
+  });
+  mountLegal(app, publicDir);
+  // liveness for uptime monitors: no details, no sign-in
+  const startedAt = Date.now();
+  app.get("/healthz", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ok: true, uptimeS: Math.round((Date.now() - startedAt) / 1000) });
+  });
   app.use(express.static(publicDir));
 
   // OpenAI-compatible endpoint for any app: /v1/chat/completions, /v1/models (internal key auth)

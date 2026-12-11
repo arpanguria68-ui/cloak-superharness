@@ -467,3 +467,6 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
 .usage-bar-fill.bad { background: var(--danger, #d1242f); }
 .row-off td { opacity: 0.55; }
 .text-bad { color: var(--danger, #d1242f); }
+
+.auth-legal { margin: 14px 0 0; text-align: center; font-size: 12px; color: var(--muted, #6b7280); }
+.auth-legal a { color: inherit; }

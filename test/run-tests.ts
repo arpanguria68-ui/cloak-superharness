@@ -13,6 +13,7 @@ import { streamArrowChunks } from "../src/stream.js";
 import { runVariant1 } from "../src/variants/variant1.js";
 import { runVariant2 } from "../src/variants/variant2.js";
 import { runVariant3 } from "../src/variants/variant3.js";
+import { legalInfoFromEnv, renderLegal } from "../src/legal.js";
 
 /**
  * Stand-in decision model for the typed-prompt detector: judge(word) gives the kind ("" = not
@@ -4570,4 +4571,47 @@ test("79. Google / GitHub sign-in for a metered demo: several providers, sign-up
     delete process.env.CLOAK_SSO_MONTHLY_LIMIT;
     delete process.env.CLOAK_SSO_ADMIN_EMAILS;
   }
+});
+
+test("80. Launch basics: security headers, public /healthz, legal pages filled from the environment", async () => {
+  const { app } = createApp({ auth: "on", salt: "legal-salt" });
+  const server = app.listen(0);
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const home = await fetch(`${base}/`);
+    const csp = home.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /script-src 'self'(;|$)/, "no inline scripts");
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(home.headers.get("x-frame-options"), "DENY");
+
+    // liveness without signing in, and without details
+    const hz = await fetch(`${base}/healthz`);
+    assert.equal(hz.status, 200);
+    const body = await hz.json();
+    assert.equal(body.ok, true);
+    assert.deepEqual(Object.keys(body).sort(), ["ok", "uptimeS"]);
+
+    // the connector sign-in page uses a script file, not an inline script
+    const js = await fetch(`${base}/oauth-login.js`);
+    assert.equal(js.status, 200);
+    assert.match(await js.text(), /\/api\/auth\/login/);
+
+    for (const p of ["privacy", "terms", "dpa"]) {
+      const r = await fetch(`${base}/${p}`);
+      assert.equal(r.status, 200, p);
+      const html = await r.text();
+      assert.doesNotMatch(html, /\{\{[A-Z_]+\}\}/, `${p}: every placeholder filled`);
+      assert.match(html, /class="draft"/, `${p}: draft notice while the operator is unset`);
+      const raw = await fetch(`${base}/legal/${p}.html`, { redirect: "manual" });
+      assert.equal(raw.status, 301);
+    }
+  } finally {
+    server.close();
+  }
+
+  const info = legalInfoFromEnv({ CLOAK_LEGAL_OPERATOR: "Acme <Labs>", CLOAK_LEGAL_CONTACT: "dpo@acme.test", CLOAK_REVIEW_TTL_DAYS: "7" });
+  const html = renderLegal("{{DRAFT}}<p>{{OPERATOR}} {{CONTACT}} {{REVIEW_DAYS}} {{UNKNOWN}}</p>", info);
+  assert.equal(html, "<p>Acme &lt;Labs&gt; dpo@acme.test 7 {{UNKNOWN}}</p>", "escaped, no draft notice once set");
 });

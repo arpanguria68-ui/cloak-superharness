@@ -617,11 +617,12 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 **Known limits before real customer data**
 - **Single VM.** Login sessions and MCP sessions live in memory, so a restart signs users out and clients reconnect. Stores are JSON files, fine for a pilot with tens of users, but there is no high availability or horizontal scaling.
-- **Backups are manual.** Copy `deploy/oracle/data/vault` and `.env` regularly; vaults cannot be opened without `CLOAK_VAULT_PASSPHRASE`.
+- **Backups:** `deploy/oracle/backup.sh` makes a daily archive encrypted to your own GnuPG key; `scripts/pull-backup.sh` copies it off the server and tests the restore. Setup in [deploy/oracle/README-backups.md](deploy/oracle/README-backups.md).
 - **Pin `OLLAMA_IMAGE`** to a specific version for reproducible deploys. `latest` is the default.
 - **CPU models are slow.** Replies take seconds and a 3B model is weak at judging columns in short files; unsure columns are flagged for the user. Use a provider key or a GPU for real workloads.
 - **Admin sign-in is password-only.** There is no SSO or two-factor authentication.
-- **No external monitoring or alerting.** The container healthcheck and `/api/health` are the hooks to wire into one.
+- **Monitoring:** `.github/workflows/uptime.yml` checks `/healthz` (public, no details), the home page, the MCP sign-in metadata and the certificate every 15 minutes; a failed run emails you. Set the `CLOAK_URL` repository variable.
+- **Legal pages:** `/privacy`, `/terms` and `/dpa` are drafts filled from `CLOAK_LEGAL_*`; they show a Draft notice until the operator and contact are set. Have them reviewed by a lawyer.
 - **Tested on x86.** The ARM64 image was only built and started under emulation, so run `scripts/post-deploy-check.mjs` on the real A1 VM after the first deploy.
 - **A forgotten admin password** is recovered with `CLOAK_ADMIN_RESET=true` for one restart (see `.env.example`).
 

@@ -167,7 +167,7 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
 h1{font-size:18px;margin:0 0 12px}p{color:#9da7b3;margin:8px 0}label{display:block;margin:12px 0 4px;font-size:13px}
 input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}
 .row{display:flex;gap:8px;margin-top:18px}button,.btn{flex:1;padding:10px;border-radius:8px;border:1px solid #30363d;background:#21262d;color:#e6edf3;font:inherit;cursor:pointer}
-button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-height:1.4em}code{color:#e6edf3}</style></head><body><div class="card">${body}</div></body></html>`;
+button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-height:1.4em}code{color:#e6edf3}.legal{margin-top:16px;font-size:12px;text-align:center}.legal a{color:#9da7b3}</style></head><body><div class="card">${body}<p class="legal"><a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p></div></body></html>`;
 
   const authorizeParams = (q: Record<string, unknown>) => {
     const client = clients[String(q.client_id ?? "")];
@@ -197,7 +197,7 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
 ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloak password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
 <p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
-<script>document.getElementById("f").addEventListener("submit",async(ev)=>{ev.preventDefault();const r=await fetch("/api/auth/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:document.getElementById("u").value,password:document.getElementById("p").value})});if(r.ok){location.reload()}else{const j=await r.json().catch(()=>({}));document.getElementById("e").textContent=j.error||"Sign-in failed."}});</script>`));
+<script src="/oauth-login.js"></script>`));
       return;
     }
     const connections = deps.store.usableConnections(user.id);

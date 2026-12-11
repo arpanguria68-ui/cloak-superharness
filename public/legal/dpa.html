@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data processing terms · {{SERVICE}}</title>
+<link rel="stylesheet" href="/legal/legal.css">
+</head>
+<body>
+<main>
+{{DRAFT}}
+<p class="nav"><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/dpa">Data processing</a></p>
+<h1>Data processing terms</h1>
+<p class="meta">{{SERVICE}}, operated by {{OPERATOR}} · Last updated {{UPDATED}}</p>
+
+<p>These terms apply when a business customer ("you") uses {{SERVICE}} to process personal data on its
+behalf. You are the controller (data fiduciary); {{OPERATOR}} is the processor. They are part of your
+agreement with us and follow the requirements of the GDPR (Art. 28) and India's Digital Personal Data
+Protection Act, 2023.</p>
+
+<h2>1. Scope</h2>
+<table>
+<tr><th>Purpose</th><td>Detecting personal data in requests to AI models, replacing it with stand-ins,
+and restoring it in replies.</td></tr>
+<tr><th>Data</th><td>Whatever your users send through the service: typically names, contact details,
+account, card and ID numbers, and credentials.</td></tr>
+<tr><th>People</th><td>Your users, and anyone named in what they send.</td></tr>
+<tr><th>Duration</th><td>For as long as you use the service, then deletion as in section 7.</td></tr>
+</table>
+
+<h2>2. Instructions</h2>
+<p>We process personal data only on your documented instructions (your agreement, these terms and your
+settings), unless the law requires otherwise, in which case we tell you first where allowed.</p>
+
+<h2>3. Confidentiality</h2>
+<p>Everyone we authorise to process the data is bound to confidentiality.</p>
+
+<h2>4. Security</h2>
+<ul>
+<li>TLS for all traffic; only web ports exposed.</li>
+<li>Vaults (real value ↔ stand-in maps) and review items encrypted at rest with AES-256-GCM.</li>
+<li>Stand-ins derived with a keyed hash; credentials removed, never restored.</li>
+<li>Per-user separation of vaults and keys; per-person allowances and concurrency limits.</li>
+<li>Encrypted backups, kept {{BACKUP_DAYS}} days.</li>
+<li>Administrator access limited to named people; accounts can be turned off at once.</li>
+</ul>
+
+<h2>5. Sub-processors</h2>
+<table>
+<tr><th>{{HOSTING}}</th><td>Hosting of the service and encrypted data</td></tr>
+<tr><th>AI model providers you choose</th><td>Receive cloaked requests only</td></tr>
+<tr><th>Google, GitHub</th><td>Sign-in, if your users use them</td></tr>
+</table>
+<p>We will tell you at least 30 days before adding or replacing a sub-processor; you may object, and if
+we cannot resolve it you may end the service.</p>
+
+<h2>6. Help with rights and incidents</h2>
+<p>We help you answer requests from people to access, correct or delete their data. We tell you without
+undue delay, and within 48 hours of becoming aware, of a personal data breach affecting your data, with
+what we know and what we are doing about it.</p>
+
+<h2>7. Deletion</h2>
+<p>When the service ends, we delete your vaults and account data within 30 days; backups age out within
+{{BACKUP_DAYS}} days after that. On request we confirm deletion in writing.</p>
+
+<h2>8. Audits</h2>
+<p>We make available the information needed to show compliance with these terms, and allow reasonable
+audits, with 30 days' notice and no more than once a year unless a regulator requires it.</p>
+
+<h2>9. International transfers</h2>
+<p>Where data leaves the country where it was collected, we rely on a lawful transfer mechanism (for the
+EU, the Standard Contractual Clauses) and tell you where the data is hosted: {{HOSTING_REGION}}.</p>
+
+<h2>Contact</h2>
+<p>{{OPERATOR}} · <a href="mailto:{{CONTACT}}">{{CONTACT}}</a></p>
+</main>
+</body>
+</html>
