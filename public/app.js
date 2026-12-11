@@ -217,6 +217,7 @@ document.querySelectorAll(".tab").forEach((btn) => {
 let providerChosenByUser = false;
 let providerAutoSwitching = false;
 let playgroundModel = null;
+let mockRemovedWhileSelected = false;
 providerSelect.addEventListener("input", () => {
   if (!providerAutoSwitching) providerChosenByUser = true;
 });
@@ -249,6 +250,17 @@ async function refreshHealth() {
     const data = await res.json();
     document.getElementById("vaultBadge").textContent = `Vault: ${data.vaultSize} keys (epoch ${data.vaultEpoch.slice(0, 6)})`;
     const lmBadge = document.getElementById("lmBadge");
+    // Servers with the mock model turned off never offer it, so every answer comes from a real model
+    const mockOption = providerSelect.querySelector('option[value="mock"]');
+    if (data.mockAllowed === false && mockOption) {
+      const wasMock = providerSelect.value === "mock";
+      mockOption.remove(); // the browser moves the selection without firing "change"
+      if (wasMock) {
+        mockRemovedWhileSelected = true;
+        providerSelect.value = "lmstudio";
+        if (modelInput.value === "cloak-echo-sim-v1") modelInput.value = "";
+      }
+    }
     if (data.lmStudio?.reachable) {
       detectedLmModels = Array.isArray(data.lmStudio.models) ? data.lmStudio.models : [];
       const lmList = document.getElementById("lmModelsList");
@@ -272,7 +284,8 @@ async function refreshHealth() {
       lmBadge.textContent = `Local models: online (${detectedLmModels.length})`;
       lmBadge.className = "badge ok";
       playgroundModel = data.lmStudio.playgroundModel || null;
-      if (!providerChosenByUser && providerSelect.value === "mock" && playgroundModel) {
+      if (!providerChosenByUser && (providerSelect.value === "mock" || mockRemovedWhileSelected) && playgroundModel) {
+        mockRemovedWhileSelected = false;
         providerAutoSwitching = true;
         providerSelect.value = "lmstudio";
         providerSelect.dispatchEvent(new Event("change"));
@@ -280,7 +293,7 @@ async function refreshHealth() {
       }
     } else {
       detectedLmModels = [];
-      lmBadge.textContent = "Local models: offline (using the mock model)";
+      lmBadge.textContent = data.mockAllowed === false ? "Local models: offline" : "Local models: offline (using the mock model)";
       lmBadge.className = "badge muted";
     }
     const lsBadge = document.getElementById("lsBadge");

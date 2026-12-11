@@ -33,6 +33,14 @@ const PROVIDER_KINDS: ReadonlyArray<ProviderConfig["provider"]> = ["mock", "open
  * Without this, a missing or unknown `provider` fell through to the OpenAI-compatible branch and the
  * server made an outbound call with no key.
  */
+/**
+ * Whether the built-in mock model (canned answers, no real model) may be used. Showcase and
+ * production servers set CLOAK_ALLOW_MOCK=0 so every answer comes from a real model.
+ */
+export function mockAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !/^(0|false|no|off)$/i.test((env.CLOAK_ALLOW_MOCK ?? "").trim());
+}
+
 export function providerConfigError(cfg: unknown): string | null {
   if (cfg === undefined || cfg === null) return null; // caller applies its default
   if (typeof cfg !== "object" || Array.isArray(cfg)) {
@@ -41,6 +49,9 @@ export function providerConfigError(cfg: unknown): string | null {
   const kind = (cfg as { provider?: unknown }).provider;
   if (typeof kind !== "string" || !PROVIDER_KINDS.includes(kind as ProviderConfig["provider"])) {
     return `provider.provider must be one of: ${PROVIDER_KINDS.join(", ")}`;
+  }
+  if (kind === "mock" && !mockAllowed()) {
+    return "the mock model is turned off on this server (CLOAK_ALLOW_MOCK=0); choose a real provider";
   }
   return null;
 }

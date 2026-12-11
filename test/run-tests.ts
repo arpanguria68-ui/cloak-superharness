@@ -4841,3 +4841,59 @@ test("85. Custom rules: invalid patterns refused even with whole-word on; redact
   assert.throws(() => parseUserRules(`## Block\n- /${"a".repeat(301)}/`, "x.md"), /longer than 300/);
   assert.equal(parseUserRules("## Hide\n- /EMP-\\d{5}/ (id)", "x.md").hide.length, 1, "ordinary patterns still fine");
 });
+
+test("86. CLOAK_ALLOW_MOCK=0 turns the mock model off everywhere; guardrail markers never count as wire leaks", async () => {
+  const { mockAllowed, providerConfigError } = await import("../src/providers.js");
+  assert.equal(mockAllowed({}), true, "on by default (tests, local dev)");
+  for (const v of ["0", "false", "off", "No"]) assert.equal(mockAllowed({ CLOAK_ALLOW_MOCK: v }), false, v);
+
+  const post = (url: string, body: unknown) =>
+    fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  // leak check: a vault entry made from a rule name (the old bug) must not count when the marker is on the wire
+  {
+    const { app, state } = createApp({ auth: "off", salt: "leak-marker", usersPath: null, gatewayPath: null, guardrailsPath: null } as never);
+    state.vault.put("t1-codenames", "Pooja Das", "PersonName", "replace");
+    const server = app.listen(0);
+    const addr = server.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      const current = await (await fetch(`${url}/api/guardrails`)).json();
+      const rules = [...current.rules, { name: "T1 codenames", kind: "keyword", keywords: ["Project Bluebird"], action: "redact", scopes: ["query"], severity: "medium", enabled: true }];
+      assert.equal((await fetch(`${url}/api/guardrails`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ rules }) })).status, 200);
+      const r = await post(`${url}/api/v2/chat`, { query: "One sentence about Project Bluebird.", rawText: "Id,Notes\n1,Sync", provider: { provider: "mock" } });
+      assert.equal(r.status, 200);
+      assert.match((await r.json()).trace.cloakedQuery, /\[REDACTED:t1-codenames\]/);
+      const m = await (await fetch(`${url}/api/metrics`)).json();
+      assert.equal(m.summary.realValuesOnWire, 0, "the marker is not a leak");
+    } finally {
+      server.close();
+    }
+  }
+
+  const before = process.env.CLOAK_ALLOW_MOCK;
+  process.env.CLOAK_ALLOW_MOCK = "0";
+  try {
+    assert.match(String(providerConfigError({ provider: "mock" })), /turned off/);
+    assert.equal(providerConfigError({ provider: "lmstudio" }), null);
+    const { app } = createApp({ auth: "off", salt: "no-mock", usersPath: null, gatewayPath: null, guardrailsPath: null } as never);
+    const server = app.listen(0);
+    const addr = server.address();
+    const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+    try {
+      assert.equal((await (await fetch(`${url}/api/health`)).json()).mockAllowed, false, "UI is told to hide it");
+      for (const v of ["v1", "v2", "v3"]) {
+        const asked = await post(`${url}/api/${v}/chat`, { query: "hi", rawText: "Id,Name\n1,Aarav Sharma", provider: { provider: "mock" } });
+        assert.equal(asked.status, 400, `${v} refuses the mock model`);
+        const omitted = await post(`${url}/api/${v}/chat`, { query: "hi", rawText: "Id,Name\n1,Aarav Sharma" });
+        assert.equal(omitted.status, 400, `${v} no longer falls back to it`);
+        assert.match((await omitted.json()).error, /provider is required/);
+      }
+    } finally {
+      server.close();
+    }
+  } finally {
+    if (before === undefined) delete process.env.CLOAK_ALLOW_MOCK;
+    else process.env.CLOAK_ALLOW_MOCK = before;
+  }
+});

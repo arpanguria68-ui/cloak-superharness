@@ -36,7 +36,7 @@ import crypto from "node:crypto";
 import { MetricsStore } from "./metrics.js";
 import { GatewayStore } from "./gateway-store.js";
 import { mountGateway } from "./gateway.js";
-import { checkLmStudioHealth, pickPlaygroundModel, providerConfigError } from "./providers.js";
+import { checkLmStudioHealth, mockAllowed, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
 import { runVariant2 } from "./variants/variant2.js";
@@ -829,6 +829,7 @@ export function createApp(opts?: {
       promptCacheSize: state.promptCache.size(),
       answerCacheSize: state.answerCache.size(),
       lmStudio: { ...lm, playgroundModel: lm.reachable ? pickPlaygroundModel(lm.models) : null },
+      mockAllowed: mockAllowed(),
       langsmith: getLangSmithEnvStatus(),
       langfuse: getLangfuseEnvStatus()
     });
@@ -1010,6 +1011,10 @@ export function createApp(opts?: {
         return;
       }
 
+      if (!provider && !mockAllowed()) {
+        res.status(400).json({ error: "provider is required: the mock model is turned off on this server" });
+        return;
+      }
       const providerCfg: ProviderConfig = provider ?? {
         provider: "mock",
         model: "cloak-echo-sim-v1"

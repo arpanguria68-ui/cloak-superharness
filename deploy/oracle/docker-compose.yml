@@ -76,6 +76,7 @@ services:
       - LMSTUDIO_GUARD_TIMEOUT_MS=${GUARD_TIMEOUT_MS:-20000}
       # the Playground starts on this model when the bundled models are reachable (falls back to the first chat model)
       - CLOAK_PLAYGROUND_MODEL=${PLAYGROUND_MODEL:-llama3.2:3b}
+      - CLOAK_ALLOW_MOCK=${ALLOW_MOCK:-0}
       - LMSTUDIO_EMBED_MODEL=${EMBED_MODEL:-nomic-embed-text}
       - CLOAK_CLASSIFIER_URL=http://ollama:11434/v1
       # Column judgments need more than 1.5B parameters: the 3B chat model by default (measured, see README)
