@@ -315,6 +315,11 @@ export async function ingestAnyInput(
 
   const text = Buffer.isBuffer(input) ? input.toString("utf8") : input;
   const trimmed = text.trim();
+  // Prose files: one line per row, before any content sniffing. Read as CSV, every line lost what came
+  // after its first comma; a Markdown file opening with "[link](...)" or "<div>" isn't JSON or XML either
+  if (/\.(txt|md|markdown|log)$/.test(lower)) {
+    return [parsePlainTextData(text, filename.replace(/\.[^.]+$/, "") || "TextData")];
+  }
 
   if (lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") || (!lower.endsWith(".csv") && !lower.endsWith(".tsv") && (trimmed.startsWith("[") || trimmed.startsWith("{")))) {
     return [parseJsonData(text, filename.replace(/\.[^.]+$/, "") || "JsonData")];
@@ -329,7 +334,7 @@ export async function ingestAnyInput(
   if (lower.endsWith(".tsv")) {
     return [parseDelimitedText(text, filename.replace(/\.[^.]+$/, "") || "Sheet1", "\t")];
   }
-  if (lower.endsWith(".txt") || (!trimmed.includes(",") && !trimmed.includes("\t") && !trimmed.includes(";"))) {
+  if (!trimmed.includes(",") && !trimmed.includes("\t") && !trimmed.includes(";")) {
     return [parsePlainTextData(text, filename.replace(/\.[^.]+$/, "") || "TextData")];
   }
   return [parseDelimitedText(text, filename.replace(/\.[^.]+$/, "") || "Sheet1")];

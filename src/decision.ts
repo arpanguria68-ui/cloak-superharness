@@ -308,12 +308,13 @@ export function candidateSpans(input: string, max = 15): string[] {
     if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
     if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
     if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
-    if (!/\s/.test(t) && /^\p{Lu}/u.test(t) && isCommonWord(t, text)) return;
+    if (!/\s/.test(t) && (isNameStopword(t) || (/^\p{Lu}/u.test(t) && isCommonWord(t, text)))) return;
     out.push(t);
     rank.set(t, r);
   };
   // capitalised runs (not just a sentence's first word when it is a stopword)
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+)([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+){0,3}/gu)) {
+  // each word ends at a word boundary: "AHTPK" in "AHTPK9931M" is part of an ID, not a word ("PAN AHTPK")
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])(\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_]))([^\S\r\n]+\p{Lu}[\p{L}\p{M}'’-]+(?![\p{L}\p{M}\p{N}_])){0,3}/gu)) {
     if (isFieldLabel(m[0], text.slice(m.index! + m[0].length))) continue;
     const words = m[0].split(/\s+/).filter((w) => !STOP.has(w.toLowerCase()));
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
@@ -330,6 +331,9 @@ export function candidateSpans(input: string, max = 15): string[] {
     for (const w of run.split(/\s+/)) {
       if (!w || STOP.has(w.toLowerCase().replace(/[.,]$/, ""))) break;
       words.push(w);
+      // a full stop after a word of 4+ letters ends the sentence ("for verification. Sneha"); initials and
+      // short titles ("R.", "Dr.", "Mrs.") carry on into the name
+      if (/^[\p{L}\p{M}'’-]{4,}\.$/u.test(w)) break;
     }
     if (words.length) add(words.join(" "), 3);
   }

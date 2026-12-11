@@ -4904,3 +4904,71 @@ test("87. Form status words are never sent to the decision model as possible nam
   for (const w of ["Active", "Verified", "Pending", "Paid", "Yes"]) assert.ok(!c.includes(w), `${w} not a candidate: ${JSON.stringify(c)}`);
   assert.ok(c.some((x) => x.includes("Rohan Malhotra")), "the real name still is");
 });
+
+test("88. Prose files stay whole; a sentence with an email is free text; model candidates stop at IDs and sentence ends", async () => {
+  const { ingestAnyInput } = await import("../src/formats.js");
+  const { candidateSpans } = await import("../src/decision.js");
+  const { isNameStopword, detectPersonNames } = await import("../src/names.js");
+
+  // 1. .md / .txt / .log: one row per line, nothing cut at commas, no JSON/XML sniffing
+  const md = "[Board notes](https://x.test)\n**Attendees:** Meera Iyer, Rohan Malhotra, Arjun Menon\n| A | B |\n<div>end, really</div>";
+  for (const name of ["notes.md", "notes.markdown", "notes.txt", "server.log"]) {
+    const [t] = await ingestAnyInput(md, name);
+    assert.deepEqual(t.headers, ["LineNo", "Notes"], name);
+    assert.equal(t.rows.length, 4, name);
+    assert.equal(t.rows[1].Notes, "**Attendees:** Meera Iyer, Rohan Malhotra, Arjun Menon", `${name}: whole line kept`);
+  }
+
+  // 2. a one-line note holding an email is free text: the names and email inside are swapped, the text stays
+  const st = new CloakState({ salt: "prose-email" });
+  const [note] = await ingestAnyInput("Call with Sneha Kulkarni on 2 Dec. Follow up with Imran Qureshi at imran.q@outlook.com about the refund.", "call.txt");
+  const out = await new CloakEngine(st).cloakTable(note);
+  const cell = String(out.cloakedRows[0].Notes);
+  assert.equal(out.columns.find((c) => c.name === "Notes")?.concept, "FreeText");
+  assert.match(cell, /^Call with .+ on 2 Dec\. Follow up with .+ about the refund\.$/, cell);
+  assert.doesNotMatch(cell, /Sneha|Kulkarni|imran\.q@outlook\.com/, cell);
+  // a column that is all emails is still an email column
+  const [emails] = await ingestAnyInput("Id,Contact\n1,sneha.k@yahoo.in\n2,imran.q@outlook.com\n", "c.csv");
+  assert.equal((await new CloakEngine(new CloakState({ salt: "e" })).cloakTable(emails)).columns.find((x) => x.name === "Contact")?.concept, "Email");
+
+  // 3. candidates: no half IDs, no runs across a full stop, no document acronyms
+  const c = candidateSpans("Aadhaar 4821 7765 3392 shared for verification. Sneha Kulkarni, PAN AHTPK9931M, KYC verified; reply to Dr. Meera Iyer.");
+  assert.ok(!c.some((x) => /AHTPK$|^PAN|KYC|Aadhaar|verification/.test(x)), JSON.stringify(c));
+  assert.ok(c.includes("Sneha Kulkarni"), JSON.stringify(c));
+  assert.ok(c.some((x) => x.includes("Meera Iyer")), JSON.stringify(c));
+  // acronyms only in capitals: Pan and Tan are surnames
+  assert.equal(isNameStopword("PAN"), true);
+  assert.equal(isNameStopword("Pan"), false);
+  assert.equal(isNameStopword("Tan"), false);
+  assert.ok(detectPersonNames("Meeting with Pan Wei and Tan Mei Ling tomorrow").length >= 1);
+});
+
+test("89. Playground text files: lines go through the local models too, spreadsheet columns don't", async () => {
+  const seen: string[] = [];
+  const { app } = createApp({
+    auth: "off", salt: "prose-model", usersPath: null, gatewayPath: null, guardrailsPath: null,
+    textDetector: async (t: string) => {
+      seen.push(t);
+      return t.includes("7 FC Road") ? [{ text: "7 FC Road", label: "ADDRESS" }] : [];
+    }
+  } as never);
+  const server = app.listen(0);
+  const addr = server.address();
+  const url = `http://127.0.0.1:${typeof addr === "object" && addr ? addr.port : 0}`;
+  const cloak = (rawText: string, filename: string) =>
+    fetch(`${url}/api/cloak`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rawText, filename }) })
+      .then((r) => r.json())
+      .then((j) => JSON.stringify(j.results.map((x: { cloakedRows: unknown }) => x.cloakedRows)));
+  try {
+    const note = "Please update her address to 7 FC Road, Pune 411004 before Friday.";
+    const out = await cloak(note, "call.txt");
+    assert.doesNotMatch(out, /7 FC Road/, "the model's find is swapped");
+    assert.match(out, /before Friday/, "the rest of the sentence stays");
+    assert.ok(seen.some((t) => t.includes("7 FC Road")), "the line was read by the model");
+    seen.length = 0;
+    await cloak("Id,Note\n1,Visit 7 FC Road soon\n", "sheet.csv");
+    assert.ok(!seen.some((t) => t.includes("Visit 7 FC Road")), "spreadsheet cells keep their column rules");
+  } finally {
+    server.close();
+  }
+});

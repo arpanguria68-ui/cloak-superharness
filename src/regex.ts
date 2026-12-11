@@ -258,7 +258,9 @@ export function detectPrimaryConceptForValue(val: string): RegexHit | null {
   const full = hits.find((h) => h.match === trimmed);
   if (full) return full;
   // A keyword-gated hit inside a longer cell ("DOB 03/15/1934 seen on ...") marks free text, not the column type
-  const partial = hits.filter((h) => !h.contextual);
+  // and so does a value that is only a small part of a sentence ("Call with ... at imran@x.com."): typing
+  // the column by it would swap the whole paragraph for one fake email
+  const partial = hits.filter((h) => !h.contextual && h.match.length >= trimmed.length * 0.5);
   if (partial.length === 0) return null;
   hits.length = 0;
   hits.push(...partial);

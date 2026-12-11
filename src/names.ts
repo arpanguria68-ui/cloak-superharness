@@ -78,6 +78,8 @@ const DENY = new Set(
     "completed", "complete", "cancelled", "canceled", "blocked", "suspended", "expired", "valid", "invalid", "dormant",
     "resolved", "escalated", "overdue", "paid", "unpaid", "due", "yes", "no", "male", "female", "married", "unmarried",
     "since", "balance", "amount", "total", "remarks", "signature", "details", "form",
+    // ID documents and banking words ("Aadhaar 4821...", "KYC verified"); acronyms are in ACRONYMS below
+    "aadhaar", "aadhar", "verification", "verified", "passport", "voter", "licence", "license", "card", "deposit", "cheque",
     "please", "thanks", "thank", "regards", "dear", "hello", "hi", "note", "notes", "the", "and", "for", "with"
   ]
 );
@@ -105,8 +107,18 @@ const RUN = new RegExp(String.raw`(?<![A-Za-z0-9_])${TOKEN}(?:\s+${TOKEN}){0,4}(
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z']/g, "");
 
 /** Words that are never a person name on their own (question words, verbs, places, org words...). */
+// Document, banking and tax acronyms. Common words only in capitals: "PAN" is the tax ID, "Pan" and
+// "Tan" are surnames, so the lower-case forms stay possible names.
+const ACRONYMS = new Set(
+  [
+    "kyc", "ekyc", "pan", "uidai", "ifsc", "micr", "upi", "vpa", "neft", "rtgs", "imps", "nach", "gst", "gstin",
+    "tan", "cin", "din", "uan", "epf", "esic", "otp", "cvv", "atm", "emi", "fd", "rd", "ppf", "nri", "pin", "id"
+  ]
+);
+
 export function isNameStopword(word: string): boolean {
   const n = norm(word);
+  if (ACRONYMS.has(n) && /^[A-Z]+$/.test(word.trim())) return true;
   return DENY.has(n) || LEAD_ONLY.has(n) || HONORIFICS.has(n) || isNonPiiTerm(word, "PERSON");
 }
 

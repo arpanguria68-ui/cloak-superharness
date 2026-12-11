@@ -331,7 +331,35 @@ export function createApp(opts?: {
     return !!u && !u.disabled;
   };
 
+  // Prose files (.txt, .md, .log) become one row per line. Their lines are free text like a chat message,
+  // so the local models read them too (the rules alone miss things like a street written in a sentence);
+  // spreadsheet columns keep their column rules. Bounded so a long log doesn't stall the request.
+  const PROSE_MODEL_LINES = 200;
+  const seedProse = async (tables: SheetTable[]): Promise<SheetTable[]> => {
+    if (!seeder) return tables;
+    const lines = tables
+      .filter((t) => t.headers.length === 2 && t.headers[0] === "LineNo" && t.headers[1] === "Notes")
+      .flatMap((t) => t.rows.map((r) => String(r.Notes ?? "")))
+      .filter((l) => /[\p{L}]{2,}/u.test(l))
+      .slice(0, PROSE_MODEL_LINES);
+    if (lines.length === 0) return tables;
+    try {
+      await seeder(lines, state);
+    } catch (err) {
+      console.warn(`[cloak] local models unavailable for a text file, rules only: ${(err as Error).message}`);
+    }
+    return tables;
+  };
+
   const resolveRequestTables = async (body: {
+    datasetId?: string;
+    tables?: SheetTable[];
+    rawText?: string;
+    secondaryRawText?: string;
+    filename?: string;
+  }): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body));
+
+  const resolveTablesOnly = async (body: {
     datasetId?: string;
     tables?: SheetTable[];
     rawText?: string;
