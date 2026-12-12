@@ -211,6 +211,8 @@ export function contextHint(text: string, span: string): string {
   const at = text.indexOf(span);
   if (at < 0) return "";
   const before = text.slice(Math.max(0, at - 40), at);
+  // typed in lower case the cue alone isn't enough ("lives in peace", "works at night"): ask the model
+  if (!/[\p{Lu}\p{Lo}]/u.test(span)) return "";
   if (HOME_CUE.test(before)) return "ADDRESS";
   if (ORG_CUE.test(before)) return "ORG";
   return "";
@@ -233,6 +235,38 @@ const STOP = new Set(
     "age dob gender sex male female").split(/\s+/)
 );
 const CUES = /(?<![\p{L}])(to|for|with|from|ask|call|email|tell|remind|contact|notify|inform|meet|message|text|thank|invite|cc|dear|hi|hello|regarding|attn|neighbour|neighbor|friend|colleague|boss|landlord|tenant|brother|sister|cousin|uncle|aunt|wife|husband|son|daughter|mother|father|mr\.?|mrs\.?|ms\.?|miss|dr\.?|named|called)\s+/giu;
+// People type chat messages in lower case, where a capital letter can't point at a name or a place.
+// What stands next to the word does: these pick it as a candidate, the model decides.
+const LOWER_WORD = "[\\p{L}\\p{M}\\p{N}'’-]+";
+// looked at, not consumed: "live in dombivli and work at cognizant" has two
+const LOWER_RUN = `(?=(${LOWER_WORD}(?:[^\\S\\r\\n]+${LOWER_WORD}){0,2}))`;
+/** "lives near X", "stays at X", "her flat in X", "works at X", "her employer, X" */
+const LOWER_PLACE = new RegExp(
+  `(?<!\\p{L})(?:(?:liv(?:e|es|ed|ing)|stay(?:s|ed|ing)?|moved|shifted|resid(?:e|es|ed|ing))[^\\S\\r\\n]+(?:in|at|to|near|around|close[^\\S\\r\\n]+to)|` +
+    `(?:flat|house|home|place|address|apartment)[^\\S\\r\\n]+(?:is[^\\S\\r\\n]+)?(?:in|at|near)|(?:address|name)[^\\S\\r\\n]+is|` +
+    `(?:work(?:s|ed|ing)?|employed|stud(?:y|ies|ied|ying)|bank(?:s|ing)|treated|enrolled)[^\\S\\r\\n]+(?:at|with|by|for)|` +
+    `(?:employer|school|college|clinic|hospital|doctor|landlord)(?:,|[^\\S\\r\\n]+(?:at|is)))[^\\S\\r\\n]+${LOWER_RUN}`,
+  "giu"
+);
+/** "asha lives ...", "tanmay asked ...", "raju's documents": someone doing or owning something */
+const LOWER_SUBJECT = /(?<![\p{L}\p{M}\p{N}'’_-])(\p{Ll}[\p{Ll}\p{M}]{2,})(?=['’]s\s|[^\S\r\n]+(?:lives?|lived|stays?|stayed|moved|works?|worked|studies|banks|said|says|told|asked|wants|wanted|called|needs|sent|paid|bought|lost|left|joined|died|got|came|goes|went|thinks|likes|loves|hates)(?![\p{L}\p{M}]))/gu;
+/** a username: "@meera_k", "message pooja_k21", "arjun_dev on telegram" (not any snake_case word: "set max_tokens") */
+const HANDLE =
+  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]+is)?:?[^\S\r\n]+)[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]+on[^\S\r\n]+(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
+/** snake_case that names a field, not a person ("ask user_id for each row") */
+const FIELD_NAME = /_(?:ids?|names?|keys?|counts?|types?|dates?|at|urls?|tokens?|tables?|data|codes?|numbers?|values?|status)$/i;
+/** lower-case words that fit those places but are nobody and nowhere; they also end a run of words */
+const LOWER_PLAIN = new Set(
+  ("near close there here home work touch peace person bed school college office clinic hospital time times turn house flat apartment rent place town city village " +
+    "night day days hand hands care free people person everyone everybody someone somebody anyone anybody nobody one ones thing things " +
+    "aunt auntie uncle mother father mum mom dad parent parents brother sister son daughter wife husband cousin nephew niece grandmother grandfather " +
+    "grandma grandpa child children kid kids baby friend boss colleague neighbour neighbor landlord tenant doctor nurse teacher student employer employee " +
+    "man woman boy girl guy lady family user users company app system server website page file code model agent bot police court school's government " +
+    // ordinary words the first-name list also holds
+    "even else line lines come max deny constant success job jobs silly lies lovely tea handy king prince princess queen summer lucky candy christian alpha " +
+    "since because while till until unless although though not very really always never often still already alone together almost around " +
+    "needs need wants want has have had got gets went goes going came comes feels felt looks seems which where there's").split(/\s+/)
+);
 /** everyday hyphenated words: not worth asking about */
 const COMPOUNDS = new Set(
   ("e-mail follow-up check-in check-out sign-in sign-up log-in opt-in opt-out set-up year-end month-end real-time up-to-date well-known self-service " +
@@ -250,7 +284,8 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
 const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
 /** An email address: the rules cloak it whole, so none of its words is a candidate (asking about
  *  "sana-qureshi" or "priya" in an address cloaked the piece and broke the address apart) */
-export const EMAIL_IN_TEXT = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+// (starts only at the start of a run: trying every letter of one 60,000-letter "word" took seconds)
+export const EMAIL_IN_TEXT = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 export function maskTechnical(text: string): string {
   return text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length)).replace(TECHNICAL, (run) => {
     const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
@@ -262,7 +297,8 @@ export function maskTechnical(text: string): string {
 /**
  * Words and short phrases a person could be hiding in: capitalised runs ("Oluwaseun Adebayo-Okafor"),
  * words with letters beyond ASCII ("bjørn", "ångström-lindqvist"), the words after a cue ("ask
- * haruka", "for zoë ...") and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
+ * haruka", "for zoë ..."), lower-case words where a place, an employer or a person stands ("lives near
+ * koregaon park", "asha asked"), usernames and mixed letter-digit codes ("KX77AB"). Placeholders are skipped.
  */
 /**
  * A form's field label, not a value: "PAN:", "Mobile:", "Date of Birth:", "Bill to:", "Policy No:".
@@ -354,6 +390,22 @@ export function candidateSpans(input: string, max = 15): string[] {
     }
     if (words.length) add(words.join(" "), 3);
   }
+  // lower-case places, employers and people, by the words around them ("she lives near koregaon park")
+  const plain = (w: string) => STOP.has(w.toLowerCase()) || LOWER_PLAIN.has(w.toLowerCase());
+  for (const m of text.matchAll(LOWER_PLACE)) {
+    const words = m[1].split(/\s+/);
+    const end = words.findIndex((w) => plain(w) || /\p{Lu}/u.test(w)); // capitalised words are picked above
+    const run = end < 0 ? words : words.slice(0, end);
+    if (run.length && !/^\d+$/.test(run.join(""))) add(run.join(" "), 3);
+  }
+  const owners = new Set<string>(); // "sunil" in "neighbour hates sunil's dog": asked about by itself too
+  for (const m of text.matchAll(LOWER_SUBJECT)) {
+    if (plain(m[1])) continue;
+    add(m[1], 1);
+    if (/^['’]s/.test(text.slice(m.index! + m[1].length))) owners.add(m[1]);
+  }
+  for (const m of text.matchAll(/(?<![\p{L}\p{M}\p{N}'’_@.-])\p{Ll}{3,}(?![\p{L}\p{M}\p{N}_-])/gu)) if (!plain(m[0]) && nameGender(m[0])) add(m[0], 1);
+  for (const m of text.matchAll(HANDLE)) if (!FIELD_NAME.test(m[0])) add(m[0].replace(/^@/, ""), 3);
   // lower-case hyphenated words ("watanabe-sato"), with the word before when it isn't a common one ("haruka watanabe-sato")
   for (const m of text.matchAll(/(?<![\p{L}\p{M}'’-])(?:([\p{Ll}\p{M}'’]{2,})\s+)?(\p{Ll}[\p{Ll}\p{M}]+(?:-\p{Ll}[\p{Ll}\p{M}]+)+)(?![\p{L}\p{M}-])/gu)) {
     const word = m[2];
@@ -363,7 +415,7 @@ export function candidateSpans(input: string, max = 15): string[] {
   // letter-digit codes
   for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
   // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
-  const whole = out.filter((c) => !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
+  const whole = out.filter((c) => owners.has(c) || !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
   if (whole.length <= max) return whole;
   // too many: keep the likeliest, in the order they appear
   const keep = new Set([...whole].sort((x, y) => rank.get(y)! - rank.get(x)!).slice(0, max));

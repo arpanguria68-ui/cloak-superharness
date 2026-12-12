@@ -5692,3 +5692,29 @@ test("101. Decision model busy, not down: words it has no time for are cloaked, 
   const down = async () => { throw new Error("fetch failed"); };
   await assert.rejects(textModelSeeder(decisionTextDetector(down, { budgetMs: 5000 }), { required: true })(lines, new CloakState({ salt: "down" })), ModelUnavailableError);
 });
+
+test("102. Lower-case chat: places, employers, people and usernames are asked about; ordinary sentences aren't; the model decides, not the cue", async () => {
+  const { candidateSpans, contextHint, decisionTextDetector } = await import("../src/decision.js");
+  const asked = (t: string) => candidateSpans(t).sort();
+  assert.deepEqual(asked("please remind asha about the dentist, she lives near koregaon park"), ["asha", "koregaon park"]);
+  assert.deepEqual(asked("i live in dombivli and work at cognizant"), ["cognizant", "dombivli"]);
+  assert.deepEqual(asked("her flat is in besant nagar"), ["besant nagar"]);
+  assert.deepEqual(asked("tanmay asked whether raju's documents arrived"), ["raju", "tanmay"]);
+  assert.ok(asked("my neighbour hates sunil's dog").includes("sunil"));
+  assert.deepEqual(asked("message pooja_k21 on instagram"), ["pooja_k21"]);
+  assert.ok(asked("follow me, i am @rohan.p on insta").includes("rohan.p"));
+  for (const t of ["set max_tokens to 5", "ask user_id for each row", "someone said the school is on holiday", "my aunt lives alone", "our company's policy moved to the next line", "he lives in peace and works for free"]) assert.deepEqual(asked(t), [], t);
+
+  // a cue settles a capitalised word without the model; in lower case the model is asked
+  assert.equal(contextHint("she lives in Wakad", "Wakad"), "ADDRESS");
+  assert.equal(contextHint("she lives in wakad", "wakad"), "");
+  const decide = judgeBy((span) => (span === "wakad" ? "ADDRESS" : ""));
+  const detect = decisionTextDetector(decide as never);
+  assert.deepEqual(await detect("she lives in wakad now"), [{ text: "wakad", label: "ADDRESS" }]);
+  assert.deepEqual(await detect("the bug lives in parser code"), []);
+
+  // long hostile text can't stall it
+  const t0 = Date.now();
+  for (const s of ["lives in ", "a", "a_", "@a.", "lives" + " ".repeat(50), "asha's ", "user id is ", "x".repeat(40) + " "]) candidateSpans(s.repeat(Math.ceil(60_000 / s.length)));
+  assert.ok(Date.now() - t0 < 6000, `${Date.now() - t0} ms`);
+});
