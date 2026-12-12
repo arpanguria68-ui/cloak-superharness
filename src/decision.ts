@@ -344,6 +344,9 @@ export function candidateSpans(input: string, max = 15): string[] {
   // letters beyond ASCII or a code 2, one capitalised word 1. Only matters when there are more than max.
   const rank = new Map<string, number>();
   const add = (s: string, r = 2) => {
+    // nobody's name is this long; a rule of dashes may stand in front of one ("-----zoë")
+    if (s.length > 200) s = /[^\s'’-][^]*$/.exec(s)?.[0] ?? "";
+    if (s.length > 200) return;
     const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "").replace(/['’]s$/u, "");
     if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
     if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));

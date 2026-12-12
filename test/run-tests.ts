@@ -5734,6 +5734,8 @@ test("103. Long unbroken runs, number rows and one-line pastes can't hold up the
     assert.ok(Date.now() - t0 < 6000, `${JSON.stringify(unit)}: ${Date.now() - t0} ms`);
   }
 
+  assert.deepEqual(candidateSpans("X" + "x".repeat(50_000)), []); // too big for a pattern: used to crash
+
   // values sitting anywhere in a stretch that is looked at in pieces
   const values = ["+33 6 12 34 56 78", "4111 1111 1111 1111", "9811122233", "ravi.k@corp.in"];
   for (let shift = 0; shift < 130; shift += 13) {
