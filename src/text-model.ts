@@ -249,6 +249,13 @@ export interface TextModelRun {
  * that follows replaces those values with consistent fakes everywhere they appear. Results are
  * cached per text (a chat resends its whole history every turn).
  */
+/** A required model gave no answers, so the text was not sent. Shown to the person who sent it. */
+export class ModelUnavailableError extends Error {
+  constructor(reason: string) {
+    super(`Cloak could not check this for personal data, so it was not sent. Please try again in a minute. (${reason})`);
+  }
+}
+
 export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number; onError?: (e: Error) => void }) {
   const cache = new Map<string, TextSpan[]>();
   const max = opts?.cacheSize ?? 2000;
@@ -267,7 +274,7 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
           } catch (e) {
             run.failed++;
             opts?.onError?.(e as Error);
-            if (opts?.required) throw new Error(`The text model could not check this request (${(e as Error).message}); it was not sent.`);
+            if (opts?.required) throw new ModelUnavailableError((e as Error).message);
             return;
           }
           cache.set(k, spans);

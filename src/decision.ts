@@ -551,9 +551,10 @@ export function decisionTextDetector(
       clearTimeout(timer);
     }
     opts?.onTrace?.(traces, text);
-    // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse)
+    // every call failed: the model is down, not unsure. Report it (the caller decides: rules only, or refuse).
+    // Out of time is different: the model is busy (a long file, many people), and its words are cloaked above
     const asked = traces.filter((t) => t.method !== "hint");
-    if (asked.length > 0 && asked.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
+    if (!late && asked.length > 0 && asked.every((t) => t.method === "error")) throw firstError ?? new Error("the decision model gave no answers");
     return spans;
   };
 }

@@ -304,7 +304,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | `CLOAK_MODEL_SCOPE` | `user` | `user`: the decision and text models read only what the person typed (user messages). `all`: system prompts, tool output and attachments too (slower). Your rules and the built-in patterns always read everything |
 | `CLOAK_DECISION_KEY` | | API key for the decision server, if it needs one |
 | `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |
-| `CLOAK_DECISION_REQUIRED` | off | Refuse the request (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
+| `CLOAK_DECISION_REQUIRED` | off (on in `deploy/oracle`) | Refuse the request or text file (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
 
 Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
 remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
