@@ -522,4 +522,8 @@ body.guest #grTargetWrap { display: none !important; }
 body.guest #lfBadge, body.guest #lsBadge { display: none !important; }
 
 /* Turnstile human check before a guest session (only shown if Cloudflare asks the visitor to click) */
-.turnstile-box { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1000; }
+/* waiting: laid out so the widget can start, but not shown until Cloudflare asks for a tick or it is slow */
+.turnstile-overlay.waiting { visibility: hidden; }
+.turnstile-overlay .auth-card:focus { outline: none; }
+/* the widget needs 300px: on narrow phones the card gives up some padding */
+@media (max-width: 400px) { .turnstile-overlay { padding: 8px; } .turnstile-overlay .auth-card { padding: 20px 16px; } }

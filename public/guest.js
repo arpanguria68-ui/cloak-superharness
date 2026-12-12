@@ -17,46 +17,74 @@
     .then(async (me) => {
       // Turnstile on: pass Cloudflare's human check, then start the sandbox
       if (!me.user && !me.guest && me.guestStart && me.guestStart.turnstileSiteKey) {
-        const guest = await startWithTurnstile(me.guestStart.turnstileSiteKey).catch(() => null);
+        const { guest, note } = await startWithTurnstile(me.guestStart.turnstileSiteKey);
         if (guest) me.guest = guest;
+        else me.signInNote = note; // app.js shows it above the sign-in form
       }
       if (!me.user && me.guest) GUEST.on = true;
       return me;
     });
 
   // Load Turnstile, get a token (usually without the visitor doing anything), trade it for a sandbox.
-  // Resolves to the guest usage, or null if the check fails (the page then asks the visitor to sign in).
+  // The card stays hidden unless Cloudflare asks for a tick, or the check is slow: then it says what is
+  // going on and offers signing in instead. Resolves to { guest }, or { note } for the sign-in form.
   function startWithTurnstile(siteKey) {
+    const FAILED = "The human check didn't pass. Reload the page to try again, or sign in.";
     return new Promise((resolve) => {
-      const box = document.createElement("div");
-      box.className = "turnstile-box";
-      box.setAttribute("role", "dialog");
-      box.setAttribute("aria-label", "Quick check before your guest session");
-      const done = (v) => {
-        box.remove();
-        resolve(v);
+      const overlay = document.createElement("div");
+      overlay.className = "auth-overlay turnstile-overlay waiting";
+      overlay.innerHTML = `<div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="tsTitle" aria-describedby="tsText" tabindex="-1">
+        <div class="logo">CLOAK</div>
+        <h2 id="tsTitle">Quick check before you start</h2>
+        <p id="tsText" class="subtitle" role="status">Checking your browser. This usually takes a few seconds.</p>
+        <div class="turnstile-box"></div>
+        <button class="btn" type="button">Sign in instead</button>
+      </div>`;
+      const card = overlay.firstElementChild;
+      const show = () => {
+        if (!overlay.classList.contains("waiting")) return;
+        overlay.classList.remove("waiting");
+        card.focus();
       };
+      const slow = setTimeout(show, 3000);
+      let finished = false;
+      const done = (result) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(slow);
+        overlay.remove();
+        resolve(result);
+      };
+      const say = (text) => (overlay.querySelector("#tsText").textContent = text);
+      overlay.querySelector("button").addEventListener("click", () => done({ note: "" }));
+      document.body.appendChild(overlay);
+
       const script = document.createElement("script");
       script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
       script.async = true;
-      script.onerror = () => done(null);
+      script.onerror = () => done({ note: "The human check couldn't load. Reload the page to try again, or sign in." });
       script.onload = () => {
-        document.body.appendChild(box);
-        window.turnstile.render(box, {
+        if (finished) return;
+        window.turnstile.render(overlay.querySelector(".turnstile-box"), {
           sitekey: siteKey,
           action: "guest-start",
           appearance: "interaction-only",
+          size: "flexible",
+          "before-interactive-callback": () => {
+            say("Tick the box to show you're human. Then you can try Cloak as a guest, no account needed.");
+            show();
+          },
           callback: async (token) => {
+            say("Starting your guest session.");
             try {
               const r = await realFetch("/api/guest/start", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token }) });
               const j = await r.json();
-              done(r.ok && j.guest ? j.guest : null);
+              done(r.ok && j.guest ? { guest: j.guest } : { note: j.error || FAILED });
             } catch {
-              done(null);
+              done({ note: "Can't reach the server. Reload the page to try again." });
             }
           },
-          "error-callback": () => done(null),
-          "expired-callback": () => done(null)
+          "error-callback": () => done({ note: FAILED })
         });
       };
       document.head.appendChild(script);

@@ -2252,7 +2252,7 @@ async function initAuth() {
     }
     if (data.needsSetup) return showAuth("setup");
     if (!data.user && data.guest && typeof window.enterGuestMode === "function") return window.enterGuestMode(data);
-    if (!data.user) return showAuth("login");
+    if (!data.user) return showAuth("login", data.signInNote);
     AUTH.user = data.user;
     renderAccount(data.user);
     loadGateway();
