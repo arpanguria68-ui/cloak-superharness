@@ -5551,3 +5551,30 @@ test("98. Turnstile: with keys set, a guest sandbox starts only after a passed c
     off.server.close();
   }
 });
+
+test("99. Company names: a business word after \"to\" or \"at\" isn't a person; people named nearby or in the company stay hidden", async () => {
+  const { detectPersonNames } = await import("../src/names.js");
+  const names = (text: string) => detectPersonNames(text).map((h) => h.match);
+  for (const text of [
+    "Sunrise Logistics delivers fabric to Meridian Textiles.",
+    "Invoice from Northwind Analytics, paid by Elmwood Green Foods.",
+    "We met with Fernhill Pharma Traders about Meridian Textiles's order."
+  ]) assert.deepEqual(names(text), [], text);
+
+  assert.deepEqual(names("Send it to Rajesh Sharma Textiles."), ["Rajesh Sharma"]);
+  assert.deepEqual(names("Meridian Textiles wrote to Thandiwe Mokoena."), ["Thandiwe Mokoena"]);
+  assert.deepEqual(names("Forward it to Thandiwe Steel."), ["Thandiwe Steel"]); // Steel is also a surname
+
+  // end to end: the company reaches the model as written, the person doesn't, and nothing later is garbled
+  const { CloakState } = await import("../src/cache.js");
+  const { encodeText } = await import("../src/encoder.js");
+  const state = new CloakState({ salt: "company-names" });
+  const first = (await encodeText("Priya Nair works at Meridian Textiles. Sunrise Logistics delivers fabric to Meridian Textiles.", state)).cloaked;
+  assert.doesNotMatch(first, /Priya|Nair/);
+  assert.equal(first.match(/Meridian Textiles/g)?.length, 2, first);
+
+  // a vault that saved the company as a person before this rule no longer swaps the word on its own
+  const old = new CloakState({ salt: "company-names-old" });
+  old.vault.put("Denim Textiles", "Asha Rao", "PERSON", "fake");
+  assert.equal((await encodeText("Alder Textiles opened today.", old)).cloaked, "Alder Textiles opened today.");
+});
