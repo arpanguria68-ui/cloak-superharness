@@ -101,6 +101,9 @@ services:
       - CLOAK_DECISION_CONCURRENCY=${DECISION_CONCURRENCY:-}
       - CLOAK_DECISION_EXCERPT_CHARS=${DECISION_EXCERPT_CHARS:-}
       - CLOAK_DECISION_TIMEOUT_MS=${DECISION_TIMEOUT_MS:-60000}
+      # Refuse what the decision model can't check (it is down or far too busy) instead of sending it
+      # on with the rules alone. DECISION_REQUIRED=0 turns this off
+      - CLOAK_DECISION_REQUIRED=${DECISION_REQUIRED:-1}
       # Bearer key for the decision model server (vLLM's VLLM_API_KEY; blank for Ollama / llamacpp)
       - CLOAK_DECISION_KEY=${DECISION_KEY:-${VLLM_API_KEY:-}}
       # Image text reader (ocr profile): OCR_URL=http://ocr:8090. Blank = images a key allows pass unchanged

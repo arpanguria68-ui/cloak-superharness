@@ -3387,7 +3387,7 @@ test("60. Harness traffic: models read only typed text, ordinary words aren't as
   );
   const t0 = Date.now();
   const slow = decisionTextDetector(hangs as never, { budgetMs: 150, concurrency: 2 });
-  await assert.rejects(slow("ask bjørn and zoë and Oluwaseun Adebayo about KX77AB"), /more than 150 ms/);
+  assert.deepEqual((await slow("ask bjørn and zoë and Oluwaseun Adebayo about KX77AB")).map((s) => `${s.text}:${s.label}`).sort(), ["KX77AB:ID", "Oluwaseun Adebayo:PERSON", "bjørn:PERSON", "zoë:PERSON"]);
   assert.ok(Date.now() - t0 < 2000, "the time limit holds");
   assert.ok(most <= 2, `at most 2 questions at once, saw ${most}`);
   // one word answered, the rest timed out: those are cloaked as PERSON / ID, not as opaque codes
@@ -3492,7 +3492,7 @@ test("61. Decision model speed: short questions with the fixed part first, answe
     { currentMethod: () => "logprobs" as const }
   );
   const late = decisionTextDetector(slowThenDone as never, { budgetMs: 100, concurrency: 1 });
-  await assert.rejects(late("Ask about Zephyrine."), /more than 100 ms/);
+  assert.deepEqual(await late("Ask about Zephyrine."), [{ text: "Zephyrine", label: "PERSON" }]);
   release();
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(await late("Ask about Zephyrine."), [], "the late answer was kept: an ordinary word now");
@@ -5577,4 +5577,118 @@ test("99. Company names: a business word after \"to\" or \"at\" isn't a person; 
   const old = new CloakState({ salt: "company-names-old" });
   old.vault.put("Denim Textiles", "Asha Rao", "PERSON", "fake");
   assert.equal((await encodeText("Alder Textiles opened today.", old)).cloaked, "Alder Textiles opened today.");
+});
+
+test("100. CLOAK_DECISION_REQUIRED: while the decision model is down nothing goes out (chat, Anthropic API, workbench, text files); it resumes by itself", async () => {
+  let up = false;
+  const dec = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      if (!up) {
+        res.statusCode = 503; // what llama.cpp answers while it loads the model
+        res.end("{}");
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(decisionReply(JSON.parse(raw), (span) => (span === "bjørn" ? "PERSON" : "")));
+    });
+  });
+  const received: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      received.push(raw);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => dec.listen(0, "127.0.0.1", () => r()));
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const port = (s: http.Server) => (s.address() as { port: number }).port;
+  const KEYS = ["CLOAK_DECISION_URL", "CLOAK_DECISION_MODEL", "CLOAK_DECISION_REQUIRED", "CLOAK_TEXT_MODEL_URL"] as const;
+  const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+  delete process.env.CLOAK_TEXT_MODEL_URL;
+  process.env.CLOAK_DECISION_URL = `http://127.0.0.1:${port(dec)}/v1`;
+  process.env.CLOAK_DECISION_MODEL = "m";
+  const start = (required: string) => {
+    process.env.CLOAK_DECISION_REQUIRED = required;
+    const { app } = createApp({ auth: "off", salt: "dec-required", gatewayPath: null, guardrailsPath: null, usersPath: null });
+    return app.listen(0);
+  };
+  const strict = start("1");
+  const lenient = start("0");
+  const client = async (server: http.Server) => {
+    const post = (url: string, body: unknown, key?: string) =>
+      fetch(`http://127.0.0.1:${port(server)}${url}`, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${port(upstream)}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "t", connectionId: con.connection.id })).json()).secret;
+    return { post, key };
+  };
+  try {
+    const s = await client(strict);
+    const l = await client(lenient);
+    const messages = [{ role: "user", content: "please ask bjørn to join the call" }];
+    const calls: Array<[string, () => Promise<Response>]> = [
+      ["chat", () => s.post("/v1/chat/completions", { messages }, s.key)],
+      ["chat, streamed", () => s.post("/v1/chat/completions", { messages, stream: true }, s.key)],
+      ["Anthropic API", () => s.post("/v1/messages", { model: "m", max_tokens: 10, messages }, s.key)],
+      ["workbench question", () => s.post("/api/v1/chat", { query: messages[0].content, rawText: "City,Amount\nPune,12\n", filename: "c.csv" })],
+      ["text file", () => s.post("/api/v1/chat", { query: "Summarise", rawText: "please ask bjørn to join the call\nthen close the ticket\n", filename: "note.txt" })]
+    ];
+    for (const [name, call] of calls) {
+      const r = await call();
+      const body = await r.text();
+      assert.equal(r.status, 503, `${name}: ${r.status} ${body.slice(0, 300)}`);
+      assert.match(body, /was not sent/, name);
+      assert.doesNotMatch(body, /bjørn|127\.0\.0\.1/, name);
+    }
+    assert.equal(received.length, 0, "nothing reached the provider");
+
+    // a message with no word to ask about doesn't need the model
+    assert.equal((await s.post("/v1/chat/completions", { messages: [{ role: "user", content: "what is 2 + 2?" }] }, s.key)).status, 200);
+    // not required: goes on with the rules alone, as before
+    assert.equal((await l.post("/v1/chat/completions", { messages }, l.key)).status, 200);
+
+    // the model is back: no restart needed, and the name is hidden
+    up = true;
+    received.length = 0;
+    for (const [name, call] of calls) {
+      const r = await call();
+      assert.equal(r.status, 200, `${name}: ${(await r.text()).slice(0, 300)}`);
+    }
+    assert.ok(received.length >= 2);
+    assert.ok(received.every((b) => !b.includes("bjørn")), received.join("\n").slice(0, 400));
+  } finally {
+    for (const x of [strict, lenient, dec, upstream]) x.close();
+    for (const k of KEYS) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+  }
+});
+
+test("101. Decision model busy, not down: words it has no time for are cloaked, a long text file isn't refused", async () => {
+  const { decisionTextDetector } = await import("../src/decision.js");
+  const { textModelSeeder, ModelUnavailableError } = await import("../src/text-model.js");
+  const slow = () => new Promise<never>(() => {}).finally(() => {});
+  const answer = async (_s: string, _q: string, o: string[]) => {
+    await new Promise((r) => setTimeout(r, 40));
+    return { probs: o.map((_, i) => (i === 0 ? 1 : 0)), choice: 0, method: "logprobs" as const, ms: 40 };
+  };
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i}: please ask zorvan${String.fromCharCode(97 + (i % 26))}${i > 25 ? "x" : ""} to join`);
+
+  // one question at a time: the last lines get no answer in time
+  const st = new CloakState({ salt: "busy" });
+  const run = await textModelSeeder(decisionTextDetector(answer, { concurrency: 1, budgetMs: 300 }), { required: true })(lines, st);
+  assert.equal(run.failed, 0);
+  assert.doesNotMatch((await encodeText(lines[29], st)).cloaked, /zorvan/, "no time to ask: cloaked to be safe");
+  assert.match((await encodeText(lines[0], st)).cloaked, /zorvana/, "judged ordinary in time: kept");
+
+  // a model that hangs: hidden too, never sent as written
+  const st2 = new CloakState({ salt: "hung" });
+  await textModelSeeder(decisionTextDetector(slow, { budgetMs: 150 }), { required: true })([lines[3]], st2);
+  assert.doesNotMatch((await encodeText(lines[3], st2)).cloaked, /zorvan/);
+
+  // down (it answers with errors at once): refused
+  const down = async () => { throw new Error("fetch failed"); };
+  await assert.rejects(textModelSeeder(decisionTextDetector(down, { budgetMs: 5000 }), { required: true })(lines, new CloakState({ salt: "down" })), ModelUnavailableError);
 });

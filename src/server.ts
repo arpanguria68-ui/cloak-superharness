@@ -25,7 +25,7 @@ import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWith
 import { GatewayTraffic, overview, summarize, type GatewayCall } from "./gateway-traffic.js";
 import { DEFAULT_RULES, GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
-import { textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
+import { ModelUnavailableError, textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
@@ -406,11 +406,7 @@ export function createApp(opts?: {
       .filter((l) => /[\p{L}]{2,}/u.test(l))
       .slice(0, PROSE_MODEL_LINES);
     if (lines.length === 0) return tables;
-    try {
-      await sd(lines, st);
-    } catch (err) {
-      console.warn(`[cloak] local models unavailable for a text file, rules only: ${(err as Error).message}`);
-    }
+    await sd(lines, st); // throws only when the model is required: the file is refused, like a message
     return tables;
   };
 
@@ -1156,7 +1152,7 @@ export function createApp(opts?: {
         vaultEpoch: state.vault.epoch
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1313,7 +1309,7 @@ export function createApp(opts?: {
       const message = err instanceof Error ? err.message : String(err);
       // Message only (no request body): enough to see failures in `docker logs` without logging data
       console.error(`[${variant}/chat] failed: ${message.slice(0, 300).replace(/[\r\n]+/g, " ")}`);
-      res.status(500).json({ error: message });
+      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: message });
     }
   };
 
@@ -1607,7 +1603,7 @@ export function createApp(opts?: {
         sheets
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1653,7 +1649,7 @@ export function createApp(opts?: {
       });
       res.status(202).json(status);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
