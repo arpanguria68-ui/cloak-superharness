@@ -284,9 +284,12 @@ export function detectRegexHits(text: string): RegexHit[] {
   });
 
   const resolved: RegexHit[] = [];
+  // Taken characters, rather than comparing every hit with every other one (slow with thousands of them)
+  const taken = new Uint8Array(rawHits.length ? text.length : 0);
   for (const hit of rawHits) {
-    const overlaps = resolved.some((r) => !(hit.end <= r.start || hit.start >= r.end));
-    if (!overlaps) resolved.push(hit);
+    if (taken.subarray(hit.start, hit.end).includes(1)) continue;
+    taken.fill(1, hit.start, hit.end);
+    resolved.push(hit);
   }
   return resolved.sort((a, b) => a.start - b.start);
 }

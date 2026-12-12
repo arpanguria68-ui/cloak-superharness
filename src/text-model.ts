@@ -20,7 +20,9 @@ import { CloakState } from "./cache.js";
 import { isLocalEndpoint } from "./column-model.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
+import { EMAIL_IN_TEXT } from "./decision.js";
 import { encodeValue } from "./encoder.js";
+import { breathe } from "./limits.js";
 
 export interface TextSpan {
   text: string;
@@ -223,19 +225,21 @@ export function textModelFromEnv(env = process.env): TextModelConfig | undefined
 const STOP = new Set(["i", "me", "you", "we", "he", "she", "they", "it", "user", "customer", "client", "patient", "doctor", "sir", "madam", "team", "manager", "admin", "support", "assistant"]);
 
 /** A span worth cloaking: in the text verbatim, not a placeholder or an existing fake, not a common word */
-function usable(span: string, text: string, state: CloakState): boolean {
+function usable(span: string, outside: string, state: CloakState): boolean {
   const s = span.trim();
   if (s.length < 3 || s.length > 120) return false;
   if (!/[\p{L}\p{N}]/u.test(s)) return false;
   if (STOP.has(s.toLowerCase())) return false;
   if (/__CLK_|\[SUPPRESSED\]|^TOK-/.test(s)) return false;
   if (state.vault.hasFake(s)) return false; // already a stand-in (e.g. a fake echoed back in history)
-  if (!text.includes(s)) return false;
-  // a piece of an email address ("priya" in priya@corp.in): the rules cloak the address whole, and
-  // cloaking the piece first would break it apart ("Kiara Saxena@corp.in")
-  const outside = text.replace(/[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu, (m) => " ".repeat(m.length));
   return outside.includes(s);
 }
+
+/**
+ * The text with its email addresses blanked. The rules cloak an address whole; cloaking a piece of one
+ * ("priya" in priya@corp.in) first would break it apart ("Kiara Saxena@corp.in")
+ */
+const withoutEmails = (text: string) => text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length));
 
 export interface TextModelRun {
   /** values the model found that are now in the vault (cloaked by the next encodeText) */
@@ -259,7 +263,7 @@ export class ModelUnavailableError extends Error {
 export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number; onError?: (e: Error) => void }) {
   const cache = new Map<string, TextSpan[]>();
   const max = opts?.cacheSize ?? 2000;
-  return async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
+  const seed = async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
     const run: TextModelRun = { added: 0, failed: 0 };
     await Promise.all(
       texts.map(async (item) => {
@@ -282,9 +286,11 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
         }
         // every person the model found in this text: no one's stand-in reuses another one's name
         const nameWordsHere = spans.filter((sp) => conceptForLabel(sp.label) === "PersonName").flatMap((sp) => sp.text.toLowerCase().split(/\s+/));
-        for (const sp of spans) {
+        const outside = spans.length ? withoutEmails(text) : "";
+        for (const [i, sp] of spans.entries()) {
+          if (i % 25 === 24) await breathe();
           const s = sp.text.trim();
-          if (!usable(s, text, state)) continue;
+          if (!usable(s, outside, state)) continue;
           const concept = conceptForLabel(sp.label);
           if (state.vault.getByReal(concept, s)) continue;
           const fake = encodeValue(s, concept, state, concept === "PersonName" ? { avoidNameWords: nameWordsHere } : undefined);
@@ -293,6 +299,14 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
       })
     );
     return run;
+  };
+  return async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
+    state.vault.beginBatch(); // a saved vault is written once, not for every value found
+    try {
+      return await seed(texts, state);
+    } finally {
+      state.vault.endBatch(true);
+    }
   };
 }
 export type TextModelSeeder = ReturnType<typeof textModelSeeder>;

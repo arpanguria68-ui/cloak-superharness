@@ -301,6 +301,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits); questions already with the model finish and their answers are used next time |
 | `CLOAK_DECISION_CONCURRENCY` | `4` | Questions sent to the decision server at once |
 | `CLOAK_DECISION_EXCERPT_CHARS` | `160` | Characters of text shown each side of a word. Fewer is faster on a small CPU; more gives the model more to go on |
+| `CLOAK_MAX_TEXT_CHARS` | `2000000` | Most characters of text in one chat request, all messages together (images and attached spreadsheets don't count). More gets HTTP 413 and is not sent |
 | `CLOAK_MODEL_SCOPE` | `user` | `user`: the decision and text models read only what the person typed (user messages). `all`: system prompts, tool output and attachments too (slower). Your rules and the built-in patterns always read everything |
 | `CLOAK_DECISION_KEY` | | API key for the decision server, if it needs one |
 | `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |

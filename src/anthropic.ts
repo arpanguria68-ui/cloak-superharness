@@ -4,6 +4,7 @@ import type { Express, Request, Response } from "express";
 import type { CloakState } from "./cache.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
+import { tooMuchText } from "./limits.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
 import { callContext, markFirstToken } from "./gateway-traffic.js";
 import { addText, emptyMix } from "./content-profile.js";
@@ -326,6 +327,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
     const rules = ctx.rulesFor(key.owner);
     const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
+    const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0) + toolInputs.reduce((n, b) => n + (JSON.stringify(b.input) ?? "").length, 0));
+    if (tooMuch) throw makeError(413, tooMuch, "invalid_request_error", "text_too_long");
     const mix = emptyMix();
     for (const sl of slots) addText(mix, sl.get());
     mix.images = images.length;
