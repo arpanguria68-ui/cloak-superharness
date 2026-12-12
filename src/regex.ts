@@ -70,6 +70,13 @@ interface PatternSpec {
   group?: number;
   /** required keyword just before the match (see identifiers.ts) */
   context?: RegExp;
+  /**
+   * For "local part @ domain" patterns: what must follow an "@" (sticky). The scan then goes from one "@"
+   * to the next. Trying every letter of a long run that holds no address took seconds.
+   */
+  afterAt?: RegExp;
+  /** one character of the part in front of that "@" */
+  localChar?: RegExp;
   /** only active while one of these compliance profiles is on */
   profiles?: string[];
 }
@@ -102,6 +109,8 @@ const PATTERNS: PatternSpec[] = [
   {
     concept: "Email",
     regex: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    afterAt: /[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/y,
+    localChar: /[A-Za-z0-9._%+-]/,
     baseConfidence: 0.97
   },
   {
@@ -139,6 +148,15 @@ const PATTERNS: PatternSpec[] = [
     downgradeConfidence: 0.42
   },
   {
+    // the same, when digits stand right in front of it ("qty 1 4111 1111 1111 1111"): the pattern above
+    // would start at the "1" and miss the card
+    concept: "CardNumber",
+    regex: /\b(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{4})\b/g,
+    baseConfidence: 0.95,
+    validator: luhnCheck,
+    downgradeConfidence: 0.42
+  },
+  {
     concept: "Aadhaar",
     regex: /\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b/g,
     baseConfidence: 0.88
@@ -151,6 +169,8 @@ const PATTERNS: PatternSpec[] = [
   {
     concept: "UPI",
     regex: /\b[A-Za-z0-9._-]{2,}@(?:okicici|okaxis|oksbi|okhdfcbank|ybl|paytm|upi|ibl|axl)\b/gi,
+    afterAt: /(?:okicici|okaxis|oksbi|okhdfcbank|ybl|paytm|upi|ibl|axl)\b/iy,
+    localChar: /[A-Za-z0-9._-]/,
     baseConfidence: 0.95
   },
   {
@@ -193,6 +213,24 @@ const IDENTIFIER_SPECS = new Set(PATTERNS.slice(PATTERNS.length - IDENTIFIER_PAT
 /** localhost, 127.x or [::1], bare or as a URL */
 export const LOOPBACK = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/?#]|$)/i;
 
+/** The next match of a pattern; one with `afterAt` only looks at runs that end in an "@" with a domain after it */
+function nextMatch(spec: PatternSpec, text: string): RegExpExecArray | null {
+  if (!spec.afterAt || !spec.localChar) return spec.regex.exec(text);
+  const from = spec.regex.lastIndex;
+  for (let at = text.indexOf("@", from); at >= 0; at = text.indexOf("@", at + 1)) {
+    spec.afterAt.lastIndex = at + 1;
+    if (!spec.afterAt.test(text)) continue;
+    let start = at;
+    while (start > from && spec.localChar.test(text[start - 1])) start--;
+    if (start === at) continue;
+    spec.regex.lastIndex = start;
+    const m = spec.regex.exec(text.slice(0, spec.afterAt.lastIndex + 1)); // one more character, for the word boundary
+    if (m && m.index <= at) return m;
+  }
+  spec.regex.lastIndex = 0;
+  return null;
+}
+
 export function detectRegexHits(text: string): RegexHit[] {
   if (!text || typeof text !== "string") return [];
   const rawHits: RegexHit[] = [];
@@ -203,11 +241,14 @@ export function detectRegexHits(text: string): RegexHit[] {
     if (spec.context && !contextAnywhere(spec.context).test(text)) continue;
     spec.regex.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = spec.regex.exec(text)) !== null) {
+    while ((m = nextMatch(spec, text)) !== null) {
       const groupIdx = spec.group !== undefined ? (m as RegExpExecArray & { indices?: Array<[number, number] | undefined> }).indices?.[spec.group] : undefined;
       if (spec.group !== undefined && !groupIdx) continue;
       const matched = (groupIdx ? text.slice(groupIdx[0], groupIdx[1]) : m[0]).trim();
       if (!matched) continue;
+      // Part of it is already swapped for a placeholder ("https://x.in/?email=__CLK_TOK_0__&phone=..."): it isn't
+      // replaced as a whole, so it must not keep the phone number inside it from being found
+      if (matched.includes("__CLK_TOK_")) continue;
       if (spec.context) {
         const at = groupIdx ? groupIdx[0] : m.index;
         if (!spec.context.test(text.slice(Math.max(0, at - CONTEXT_WINDOW), at))) continue;

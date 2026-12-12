@@ -252,7 +252,7 @@ const LOWER_PLACE = new RegExp(
 const LOWER_SUBJECT = /(?<![\p{L}\p{M}\p{N}'’_-])(\p{Ll}[\p{Ll}\p{M}]{2,})(?=['’]s\s|[^\S\r\n]+(?:lives?|lived|stays?|stayed|moved|works?|worked|studies|banks|said|says|told|asked|wants|wanted|called|needs|sent|paid|bought|lost|left|joined|died|got|came|goes|went|thinks|likes|loves|hates)(?![\p{L}\p{M}]))/gu;
 /** a username: "@meera_k", "message pooja_k21", "arjun_dev on telegram" (not any snake_case word: "set max_tokens") */
 const HANDLE =
-  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]+is)?:?[^\S\r\n]+)[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]+on[^\S\r\n]+(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
+  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]{1,3}is)?:?[^\S\r\n]{1,3})[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]{1,3}on[^\S\r\n]{1,3}(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
 /** snake_case that names a field, not a person ("ask user_id for each row") */
 const FIELD_NAME = /_(?:ids?|names?|keys?|counts?|types?|dates?|at|urls?|tokens?|tables?|data|codes?|numbers?|values?|status)$/i;
 /** lower-case words that fit those places but are nobody and nowhere; they also end a run of words */
@@ -281,14 +281,16 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
  * someone. Blanked (same length) before looking for candidates, as are email addresses. A run
  * with a capital stays ("Ref:KX77AB", "Meera/Rohan").
  */
-const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
+const TECHNICAL = /(?<!\S)[^\s\p{Lu}]+(?!\S)/gu; // with a lower-case letter, checked below
 /** An email address: the rules cloak it whole, so none of its words is a candidate (asking about
  *  "sana-qureshi" or "priya" in an address cloaked the piece and broke the address apart) */
 // (starts only at the start of a run: trying every letter of one 60,000-letter "word" took seconds)
 export const EMAIL_IN_TEXT = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 export function maskTechnical(text: string): string {
   return text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length)).replace(TECHNICAL, (run) => {
-    const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    if (!/\p{Ll}/u.test(run)) return run;
+    // without the punctuation around it
+    const core = (/^.*[\p{L}\p{N}]/u.exec(run)?.[0] ?? "").slice(run.search(/[\p{L}\p{N}]/u));
     const technical = /\p{L}/u.test(core) && (/[^\s][/\\:][^\s]/u.test(core) || /\d\.\d|\p{L}\d*\.\d/u.test(core));
     return technical ? " ".repeat(run.length) : run;
   });
@@ -342,6 +344,9 @@ export function candidateSpans(input: string, max = 15): string[] {
   // letters beyond ASCII or a code 2, one capitalised word 1. Only matters when there are more than max.
   const rank = new Map<string, number>();
   const add = (s: string, r = 2) => {
+    // nobody's name is this long; a rule of dashes may stand in front of one ("-----zoë")
+    if (s.length > 200) s = /[^\s'’-][^]*$/.exec(s)?.[0] ?? "";
+    if (s.length > 200) return;
     const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "").replace(/['’]s$/u, "");
     if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
     if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
@@ -373,7 +378,7 @@ export function candidateSpans(input: string, max = 15): string[] {
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
-  for (const m of text.matchAll(/(?<![\p{L}])([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
+  for (const m of text.matchAll(/(?<![\p{L}])(?<![\p{M}'’-](?=[\p{L}\p{M}'’-]))([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
     const next = m[2]?.trim();
     add(next && !STOP.has(next.toLowerCase()) ? `${m[1]} ${next}` : m[1]);
   }
@@ -413,7 +418,7 @@ export function candidateSpans(input: string, max = 15): string[] {
     add(m[1] && !STOP.has(m[1]) ? `${m[1]} ${word}` : word);
   }
   // letter-digit codes
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]{0,80}\d)(?=[A-Za-z0-9-]{0,80}[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
   // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
   const whole = out.filter((c) => owners.has(c) || !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
   if (whole.length <= max) return whole;

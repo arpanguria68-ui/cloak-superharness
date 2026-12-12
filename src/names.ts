@@ -139,6 +139,9 @@ export function isNameStopword(word: string): boolean {
   return DENY.has(n) || BUSINESS.has(n) || LEAD_ONLY.has(n) || HONORIFICS.has(n) || isNonPiiTerm(word, "PERSON");
 }
 
+/** The text just before a position: a title or a cue is short, and rereading everything per name is slow in a long text */
+const before = (text: string, at: number) => text.slice(Math.max(0, at - 100), at);
+
 export function detectPersonNames(text: string): NameHit[] {
   if (!text || !/[A-Z][a-z]/.test(text)) return [];
   const hits: NameHit[] = [];
@@ -152,13 +155,13 @@ export function detectPersonNames(text: string): NameHit[] {
     while ((t = tokRx.exec(m[0])) !== null) tokens.push({ word: t[0], start: m.index + t.index });
 
     // Leading honorific inside the run ("Mr Rahul Mehta")
-    let honorific = HONORIFIC_BEFORE.test(text.slice(0, m.index));
+    let honorific = HONORIFIC_BEFORE.test(before(text, m.index));
     while (tokens.length > 0 && HONORIFICS.has(norm(tokens[0].word))) {
       honorific = true;
       tokens.shift();
     }
     // Leading generic words ("Customer Aarav Sharma", "Dear Priya Nair") are context, not name
-    let cue = CUE_BEFORE.test(text.slice(0, tokens[0]?.start ?? m.index));
+    let cue = CUE_BEFORE.test(before(text, tokens[0]?.start ?? m.index));
     while (tokens.length > 0 && (DENY.has(norm(tokens[0].word)) || LEAD_ONLY.has(norm(tokens[0].word)))) {
       if (CUE_BEFORE.test(`${tokens[0].word} `)) cue = true;
       tokens.shift();
