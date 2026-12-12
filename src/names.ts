@@ -84,6 +84,22 @@ const DENY = new Set(
   ]
 );
 
+// Words that end a company name and are nobody's surname: "delivers fabric to Meridian Textiles" is not a
+// person. Words that are also surnames (Steel, Mills, Banks, Glass) stay out, so those people stay hidden.
+const BUSINESS = new Set(
+  [
+    "textiles", "garments", "apparels", "fabrics", "foods", "beverages", "dairy", "farms", "agro", "logistics", "transport",
+    "transports", "couriers", "shipping", "airlines", "airways", "traders", "trading", "exports", "imports", "stores",
+    "retail", "supermarket", "distributors", "suppliers", "jewellers", "jewelers", "furniture", "furnitures", "analytics",
+    "software", "infotech", "telecom", "networks", "communications", "media", "publishers", "publications", "electronics",
+    "electricals", "engineering", "engineers", "motors", "automobiles", "automotive", "chemicals", "plastics", "polymers",
+    "packaging", "fertilizers", "fertilisers", "cements", "petroleum", "energy", "infrastructure", "constructions",
+    "construction", "builders", "developers", "properties", "realty", "pharma", "pharmaceuticals", "healthcare",
+    "diagnostics", "laboratories", "hotels", "restaurants", "consultancy", "consultants", "consulting", "associates",
+    "partners", "agencies", "ventures", "investments", "securities", "finance", "insurance"
+  ]
+);
+
 // Sentence-initial verbs / question words: trimmed from the front of a run ("Check Aarav Sharma",
 // "Did Priya Nair"), but not a reason to reject the rest of the run.
 const LEAD_ONLY = new Set(
@@ -120,7 +136,7 @@ const ACRONYMS = new Set(
 export function isNameStopword(word: string): boolean {
   const n = norm(word);
   if (ACRONYMS.has(n) && /^[A-Z]+$/.test(word.trim())) return true;
-  return DENY.has(n) || LEAD_ONLY.has(n) || HONORIFICS.has(n) || isNonPiiTerm(word, "PERSON");
+  return DENY.has(n) || BUSINESS.has(n) || LEAD_ONLY.has(n) || HONORIFICS.has(n) || isNonPiiTerm(word, "PERSON");
 }
 
 export function detectPersonNames(text: string): NameHit[] {
@@ -153,6 +169,13 @@ export function detectPersonNames(text: string): NameHit[] {
     const last = tokens[tokens.length - 1];
     if (/'s$/i.test(last.word) && last.word.length > 3) tokens[tokens.length - 1] = { word: last.word.slice(0, -2), start: last.start };
     if (tokens.some((tk) => DENY.has(norm(tk.word)))) continue;
+    // A company name: drop its business words. "to" or "by" in front then says nothing about a person,
+    // but an owner's name inside it ("Rajesh Sharma Textiles") is still one
+    while (tokens.length > 0 && BUSINESS.has(norm(tokens[tokens.length - 1].word))) {
+      tokens.pop();
+      cue = false;
+    }
+    if (tokens.length === 0) continue;
 
     const words = tokens.map((tk) => tk.word);
     const span = text.slice(tokens[0].start, tokens[tokens.length - 1].start + words[words.length - 1].length);
