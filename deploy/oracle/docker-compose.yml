@@ -255,6 +255,10 @@ services:
       # slots, each keeping its last prompt: the yes/no and the kind questions keep one each
       - -np
       - "${LLAMACPP_PARALLEL:-4}"
+      # MB of RAM for past prompts. llama.cpp's own default is 8192: each different question adds about
+      # 32 MB, so a busy server outgrew the memory limit below and was killed
+      - --cache-ram
+      - "${LLAMACPP_CACHE_MB:-256}"
       - --swa-full
       - --jinja
     deploy:
