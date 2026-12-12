@@ -103,6 +103,25 @@ function namePartMap(records: Iterable<VaultRecordLike>): Map<string, string> {
 }
 type VaultRecordLike = { concept: string; handling: string; fake: string; real: string };
 
+/** A reply over 20,000 characters in parts of up to 5,000, cut at a line, sentence or word end */
+function replySections(text: string): string[] {
+  if (text.length <= 20_000) return [text];
+  const out: string[] = [];
+  for (let from = 0; from < text.length; ) {
+    let to = Math.min(text.length, from + 5000);
+    if (to < text.length) {
+      const window = text.slice(from, to);
+      const at = ["\n", ". ", ", ", " "].map((s) => ({ s, i: window.lastIndexOf(s) })).find((x) => x.i > 2500);
+      if (at) to = from + at.i + at.s.length;
+      // no such place: at least not inside one of our own placeholders
+      else to = from + (/_*(?:D(?:E(?:C(?:_(?:T(?:O(?:K(?:_\d*)?)?)?)?)?)?)?)?_{0,2}$/.exec(window)?.index || window.length);
+    }
+    out.push(text.slice(from, to));
+    from = to;
+  }
+  return out;
+}
+
 export function decodeText(
   cloakedText: string,
   state: CloakState,
@@ -121,30 +140,34 @@ export function decodeText(
   // 1. Single-pass exact longest-first replacement from our Vault (prevents double-decoding)
   const records = state.vault.findCandidateFakesForText(out);
   const decClaimed: Array<{ start: number; end: number; real: string }> = [];
-  const overlapsDec = (s: number, e: number) => decClaimed.some((c) => s < c.end && e > c.start);
+  const taken = new Uint8Array(records.length ? out.length : 0); // characters already claimed
+  const overlapsDec = (s: number, e: number) => taken.subarray(s, e).includes(1);
+  const inWord = (c: string | undefined) => c !== undefined && /[A-Za-z0-9]/.test(c);
   for (const rec of records) {
     if (!rec.fake || rec.fake.startsWith("[")) continue;
-    if (!out.includes(rec.fake)) continue;
-    const rx = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rec.fake)}(?![A-Za-z0-9])`, "g");
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(out)) !== null) {
-      const start = m.index;
-      const end = start + m[0].length;
-      if (!overlapsDec(start, end)) {
+    for (let start = out.indexOf(rec.fake); start >= 0; ) {
+      const end = start + rec.fake.length;
+      const whole = !inWord(out[start - 1]) && !inWord(out[end]);
+      if (whole && !overlapsDec(start, end)) {
+        taken.fill(1, start, end);
         decClaimed.push({ start, end, real: rec.real });
         restoredCount++;
       }
+      start = out.indexOf(rec.fake, whole ? end : start + 1);
     }
   }
   const sentinelToReal = new Map<string, string>();
   if (decClaimed.length > 0) {
-    decClaimed.sort((a, b) => b.start - a.start);
-    for (let i = 0; i < decClaimed.length; i++) {
-      const { start, end, real } = decClaimed[i];
+    decClaimed.sort((a, b) => a.start - b.start);
+    const pieces: string[] = [];
+    let from = 0;
+    decClaimed.forEach(({ start, end, real }, i) => {
       const sentinel = `__DEC_TOK_${i}__`;
       sentinelToReal.set(sentinel, real);
-      out = out.slice(0, start) + sentinel + out.slice(end);
-    }
+      pieces.push(out.slice(from, start), sentinel);
+      from = end;
+    });
+    out = pieces.join("") + out.slice(from);
   }
 
   // 1b. Lone parts of a fake name ("Dear Pari,") back to the matching real part
@@ -161,10 +184,16 @@ export function decodeText(
 
   // 2. Run openmasq unredactReply for any openmasq-generated tokens
   if (records.length > 0) {
-    const omVault: OpenMasqVault = {};
-    for (const rec of records) omVault[rec.fake] = rec.real;
+    // it tries every value at every letter, so a long reply goes in sections, each with the values it may hold
+    const sections = replySections(out);
     try {
-      const unredacted = unredactReply(out, omVault);
+      const unredacted = sections
+        .map((s) => {
+          const omVault: OpenMasqVault = {};
+          for (const rec of sections.length > 1 ? state.vault.findCandidateFakesForText(s) : records) omVault[rec.fake] = rec.real;
+          return unredactReply(s, omVault);
+        })
+        .join("");
       if (unredacted !== out) {
         out = unredacted;
         restoredCount++;
@@ -208,9 +237,7 @@ export function decodeText(
     }
   }
 
-  for (const [sentinel, real] of sentinelToReal.entries()) {
-    out = out.split(sentinel).join(real);
-  }
+  if (sentinelToReal.size) out = out.replace(/__DEC_TOK_\d+__/g, (s) => sentinelToReal.get(s) ?? s);
 
   // 4. Post-decode residual fake check: an email stand-in that slipped through (one the vault knows, as
   //    a stand-in may keep a public domain like gmail.com) or one on a reserved domain (the model made

@@ -5,6 +5,7 @@ import { CloakState, hmacKey } from "./cache.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
+import { breathe } from "./limits.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { detectRegexHits, LOOPBACK } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
@@ -465,9 +466,14 @@ async function slowStretchCuts(text: string, state: CloakState): Promise<number[
   }
   if (!cuts.length) return cuts;
   cuts.sort((a, b) => a - b);
+  return clearOfFindings(text, cuts, state);
+}
+
+/** Move cuts so that none falls inside, or just in front of, something openmasq would hide */
+async function clearOfFindings(text: string, cuts: number[], state: CloakState): Promise<number[]> {
   // Look at the text around every cut in one go; where a finding lies across the cut or starts right after it
   // (its label is then in front of the cut), cut behind that finding instead
-  const around = cuts.map((c) => text.slice(c - PROBE, c + PROBE).replace(/[\r\n]/g, " "));
+  const around = cuts.map((c) => text.slice(Math.max(0, c - PROBE), c + PROBE).replace(/[\r\n]/g, " "));
   const found = await openMasqMatches(around.join(SEGMENT_SEP), state);
   const moved = cuts.map((c, i) => {
     let to = PROBE;
@@ -635,8 +641,102 @@ export async function encodeText(
   opts?: { identitySeed?: string }
 ): Promise<{ cloaked: string; matchCount: number }> {
   const shield = shieldMarkers(text);
-  const out = await encodeTextUnshielded(shield.text, state, opts);
-  return { cloaked: unshieldMarkers(out.cloaked, shield.markers), matchCount: out.matchCount };
+  // a saved vault is written once per text, not once per new value
+  state.vault.beginBatch();
+  try {
+    const out = shield.text.length > SECTION * 1.5 ? await encodeLongText(shield.text, state, opts) : await encodeTextUnshielded(shield.text, state, opts);
+    return { cloaked: unshieldMarkers(out.cloaked, shield.markers), matchCount: out.matchCount };
+  } finally {
+    state.vault.endBatch(true);
+  }
+}
+
+const SECTION = 20_000;
+
+/** Cut a long text into sections at a paragraph, line, sentence or word end, never inside a value */
+async function sectionsOf(text: string, state: CloakState): Promise<string[]> {
+  const cuts: number[] = [];
+  for (let from = 0; text.length - from > SECTION * 1.5; ) {
+    const window = text.slice(from, from + SECTION);
+    const at = ["\n\n", "\n", ". ", " "].map((s) => ({ s, i: window.lastIndexOf(s) })).find((x) => x.i > SECTION / 2);
+    let cut = from + (at ? at.i + at.s.length : SECTION);
+    if (/[\uDC00-\uDFFF]/.test(text[cut])) cut++;
+    cuts.push(cut);
+    from = cut;
+  }
+  // what our own detectors find may be long (a private key of many lines): look at a wide stretch around each cut
+  const REACH = 5000;
+  // a link can be longer than a whole section
+  const links = [...text.matchAll(LONG_URL)].map((m) => ({ start: m.index!, end: m.index! + m[0].length }));
+  const own: number[] = [];
+  for (const c of cuts) {
+    const from = Math.max(0, c - REACH);
+    const around = text.slice(from, c + REACH);
+    const spans = [
+      ...detectRegexHits(around),
+      ...detectPersonNames(around),
+      ...[...around.matchAll(EMAIL_SPAN)].map((m) => ({ start: m.index!, end: m.index! + m[0].length })),
+      ...links.map((l) => ({ start: l.start - from, end: l.end - from }))
+    ].sort((a, b) => a.start - b.start);
+    let cut = c - from;
+    for (const s of spans) if (s.start < cut && s.end > cut) cut = s.end;
+    own.push(from + cut);
+    await breathe();
+  }
+  const ends = await clearOfFindings(text, own, state);
+  return [0, ...ends].map((from, i) => text.slice(from, ends[i]));
+}
+
+/**
+ * A long text, section by section, with a pause after each so that other people's requests run in between.
+ * The result is as for the whole text: names and addresses of all sections are known before the first one is
+ * cloaked ("Fatima" early on, "Fatima Khan" later), and a value found later is also replaced in what came before.
+ */
+async function encodeLongText(text: string, state: CloakState, opts?: { identitySeed?: string }): Promise<{ cloaked: string; matchCount: number }> {
+  const sections = await sectionsOf(text, state);
+  for (const s of sections) {
+    const names = detectPersonNames(s);
+    const words = names.flatMap((d) => nameWords(d.match));
+    for (const d of names) {
+      if (!state.vault.getByReal("PersonName", d.match) && !knownAsOther(d.match, state)) encodeValue(d.match, "PersonName", state, { avoidNameWords: words });
+    }
+    await breathe();
+  }
+  const out: string[] = [];
+  const knownAfter: number[] = [];
+  let matchCount = 0;
+  for (const s of sections) {
+    const r = await encodeTextUnshielded(s, state, opts);
+    out.push(r.cloaked);
+    matchCount += r.matchCount;
+    knownAfter.push(state.vault.size());
+    await breathe();
+  }
+  const order = new Map(state.vault.allRecords().slice(knownAfter[0]).map((r, i) => [r, knownAfter[0] + i]));
+  for (let i = 0; order.size && i < out.length - 1; i++) {
+    for (const rec of state.vault.findCandidateRealsForText(out[i])) {
+      const n = order.get(rec);
+      if (n === undefined || n < knownAfter[i] || rec.handling !== "replace" || rec.real.length < 5 || rec.concept === "PersonName") continue;
+      if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real)) continue;
+      const parts = splitStandalone(out[i], rec.real);
+      matchCount += parts.length - 1;
+      out[i] = parts.join(rec.fake);
+    }
+    await breathe();
+  }
+  return { cloaked: out.join(""), matchCount };
+}
+
+/** Split at each occurrence of a value that isn't part of a longer word or number */
+function splitStandalone(text: string, value: string): string[] {
+  const parts: string[] = [];
+  let from = 0;
+  for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + value.length)) {
+    if (/[\p{L}\p{N}]/u.test(text[at - 1] ?? "") || /[\p{L}\p{N}]/u.test(text[at + value.length] ?? "")) continue;
+    parts.push(text.slice(from, at));
+    from = at + value.length;
+  }
+  return [...parts, text.slice(from)];
 }
 
 async function encodeTextUnshielded(
@@ -661,6 +761,8 @@ async function encodeTextUnshielded(
 // digits or punctuation a detector anchors on, so no detection can span two cells.
 const BATCH_SEP_CHAR = "␞";
 const BATCH_SEP = `\n${BATCH_SEP_CHAR}\n`;
+// A value found in one cell is also hidden in the others of its batch, so batches are large. Cells openmasq
+// is slow on (SLOW_STRETCH) count ten times, so that such a batch doesn't hold up other requests.
 const MAX_BATCH_CHARS = 200_000;
 
 /**
@@ -672,7 +774,13 @@ export async function encodeTexts(
   state: CloakState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const shields = items.map((it) => shieldMarkers(it.text));
-  const out = await encodeTextsUnshielded(items.map((it, i) => ({ ...it, text: shields[i].text })), state);
+  state.vault.beginBatch();
+  let out: Array<{ cloaked: string; matchCount: number }>;
+  try {
+    out = await encodeTextsUnshielded(items.map((it, i) => ({ ...it, text: shields[i].text })), state);
+  } finally {
+    state.vault.endBatch();
+  }
   return out.map((r, i) => ({ cloaked: unshieldMarkers(r.cloaked, shields[i].markers), matchCount: r.matchCount }));
 }
 
@@ -681,12 +789,22 @@ async function encodeTextsUnshielded(
   state: CloakState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const results: Array<{ cloaked: string; matchCount: number }> = new Array(items.length);
-  const preps: Array<PreparedText | null> = items.map((it) =>
-    !it.text || !it.text.trim() ? null : prepareText(it.text, state, { identitySeed: it.identitySeed })
-  );
+  const preps: Array<PreparedText | null> = [];
+  let since = 0;
+  for (const [i, it] of items.entries()) {
+    const long = it.text && it.text.length > SECTION * 1.5;
+    if (long) results[i] = await encodeLongText(it.text, state, { identitySeed: it.identitySeed });
+    preps.push(long || !it.text || !it.text.trim() ? null : prepareText(it.text, state, { identitySeed: it.identitySeed }));
+    since += it.text?.length ?? 0;
+    if (since > SECTION) {
+      since = 0;
+      await breathe();
+    }
+  }
 
   const pending: number[] = [];
   preps.forEach((p, i) => {
+    if (results[i]) return;
     if (!p) results[i] = { cloaked: items[i].text, matchCount: 0 };
     else if (!p.needsOpenMasq) results[i] = { cloaked: restoreSentinels(p.working, p.sentinelToFake), matchCount: p.matches };
     else pending.push(i);
@@ -714,14 +832,15 @@ async function encodeTextsUnshielded(
   while (groupStart < pending.length) {
     let groupEnd = groupStart;
     let chars = 0;
-    while (
-      groupEnd < pending.length &&
-      (groupEnd === groupStart || chars + preps[pending[groupEnd]]!.working.length < MAX_BATCH_CHARS)
-    ) {
-      chars += preps[pending[groupEnd]]!.working.length + BATCH_SEP.length;
+    while (groupEnd < pending.length) {
+      const cell = preps[pending[groupEnd]]!.working;
+      const weight = cell.length * (cell.search(SLOW_STRETCH) >= 0 ? 10 : 1);
+      if (groupEnd > groupStart && chars + weight >= MAX_BATCH_CHARS) break;
+      chars += weight + BATCH_SEP.length;
       groupEnd++;
     }
     const group = pending.slice(groupStart, groupEnd);
+    await breathe();
     groupStart = groupEnd;
 
     if (group.length === 1 || group.some((i) => preps[i]!.working.includes(BATCH_SEP_CHAR))) {

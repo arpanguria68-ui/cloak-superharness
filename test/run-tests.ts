@@ -5771,3 +5771,98 @@ test("104. A link with an email address in it still gets its other values cloake
   assert.deepEqual(cards("card 4111 1111 1111 1111 37"), ["4111 1111 1111 1111"]);
   assert.deepEqual(detectRegexHits("a.b+c@x.co.in, z@y.com;q@w.org").map((h) => h.match), ["a.b+c@x.co.in", "z@y.com", "q@w.org"]);
 });
+
+test("105. Long text is cloaked in sections: others aren't kept waiting, nothing at a cut or found late shows, a saved vault is written once", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { decodeText } = await import("../src/decoder.js");
+  const { decisionTextDetector } = await import("../src/decision.js");
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const filler = "the report was sent on time and the team met again to plan the launch. ";
+  const pem = `-----BEGIN PRIVATE KEY-----\n${Array.from({ length: 24 }, (_, i) => `K${i}xY`.padEnd(64, "aB3")).join("\n")}\n-----END PRIVATE KEY-----`;
+
+  // a value at every place around the cuts; the full name and the labelled number only come at the end
+  for (let shift = 0; shift < 400; shift += 57) {
+    const put = [pem, "ravi.k@corp.in", "4111 1111 1111 1111", "+33 6 12 34 56 78"];
+    let text = `Fatima asked about 50100234567812 today. ${"x ".repeat(shift)}`;
+    for (let i = 0; text.length < 70_000; i++) text += filler.repeat(3) + put[i % 4] + (i % 2 ? " " : "\n");
+    text += "Account number: 50100234567812. Spoke to Fatima Khan.";
+    const state = new CloakState({ salt: `s${shift}` });
+    const { cloaked } = await encodeText(text, state);
+    for (const v of ["Fatima", "50100234567812", "ravi.k", "4111 1111", "12 34 56", "BEGIN PRIVATE", "K5xY", "K20xY"]) assert.ok(!cloaked.includes(v), `${v} at ${shift}`);
+  }
+
+  // the longest time nothing else could run
+  let longest = 0;
+  let last = performance.now();
+  let on = true;
+  const watch = (async () => {
+    while (on) {
+      await new Promise((r) => setImmediate(r));
+      longest = Math.max(longest, performance.now() - last);
+      last = performance.now();
+    }
+  })();
+  const yes = async (_s: string, _q: string, o: string[]) => ({ probs: o.map((_, i) => (i === 1 ? 1 : 0)), choice: 1, method: "logprobs" as const, ms: 1 });
+  const big = (filler + "Asha Rao wrote to u7@corp.in. ").repeat(4000);
+  const state = new CloakState({ salt: "big" });
+  await textModelSeeder(decisionTextDetector(yes))([big], state);
+  const { cloaked } = await encodeText(big, state);
+  on = false;
+  await watch;
+  assert.ok(longest < 1500, `${Math.round(longest)} ms`); // a few hundred ms here; more on a busy CI machine
+  assert.ok(!/Asha Rao|u7@corp/.test(cloaked));
+  assert.equal(decodeText(cloaked, state, { context: "" }).restored, big);
+
+  // one save for a text with 40 new values
+  const file = path.join(os.tmpdir(), `cloak-batch-${process.pid}.enc`);
+  const saved = new CloakState({ salt: "disk", persistPath: file, persistPassphrase: "long test passphrase" });
+  let writes = 0;
+  const save = saved.vault.saveEncrypted.bind(saved.vault);
+  saved.vault.saveEncrypted = (f: string, p: string) => {
+    writes++;
+    save(f, p);
+  };
+  await encodeText(Array.from({ length: 40 }, (_, i) => `mail u${i}@corp.in`).join("\n"), saved);
+  assert.equal(writes, 1);
+  assert.equal(new CloakState({ persistPath: file, persistPassphrase: "long test passphrase" }).vault.size(), 40);
+  fs.rmSync(file, { force: true });
+});
+
+test("106. Too much text in one request is refused with a clear reason, and never sent on", async () => {
+  const http = await import("node:http");
+  let reached = 0;
+  const upstream = http.createServer((_req, res) => {
+    reached++;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: "c", choices: [{ index: 0, message: { role: "assistant", content: "ok" } }] }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "limit", gatewayPath: null, guardrailsPath: null });
+  const server = app.listen(0);
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key = "") =>
+    fetch(`${base}${url}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-api-key": key }, body: JSON.stringify(body) });
+  const before = process.env.CLOAK_MAX_TEXT_CHARS;
+  process.env.CLOAK_MAX_TEXT_CHARS = "5000";
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-x", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "t", connectionId: con.connection.id })).json()).secret;
+    const ask = (n: number) => ({ model: "m", max_tokens: 5, messages: [{ role: "user", content: "a ".repeat(n / 4) }, { role: "assistant", content: "b" }, { role: "user", content: "c ".repeat(n / 4) }] });
+    const atStart = reached;
+    for (const url of ["/v1/chat/completions", "/v1/messages"]) {
+      const r = await post(url, ask(6000), key);
+      assert.equal(r.status, 413, url);
+      assert.match(await r.text(), /6,001 characters.*limit is 5,000/);
+    }
+    assert.equal((await post("/api/v1/chat", { query: "a".repeat(6000) })).status, 413);
+    assert.equal(reached, atStart);
+    assert.equal((await post("/v1/chat/completions", ask(4000), key)).status, 200);
+  } finally {
+    if (before === undefined) delete process.env.CLOAK_MAX_TEXT_CHARS;
+    else process.env.CLOAK_MAX_TEXT_CHARS = before;
+    server.close();
+    upstream.close();
+  }
+});

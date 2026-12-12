@@ -7,6 +7,7 @@ import { CloakEngine } from "./cloak.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
+import { tooMuchText } from "./limits.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
 import { callContext, finishCall, markFirstToken, startCall, type GatewayCall } from "./gateway-traffic.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
@@ -446,6 +447,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
 
       // 1. Find every piece of text and attached sheet
       const { slots, files, images, fileNames } = await collect(messages, key);
+      const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0));
+      if (tooMuch) throw new GatewayError(413, tooMuch, "invalid_request_error", "text_too_long");
       // what this request holds (counts only, for the dashboard): text kinds, images, files
       const mix = emptyMix();
       for (const sl of slots) addText(mix, sl.get());

@@ -298,10 +298,13 @@ export class Vault {
     this.batchDepth++;
   }
 
-  /** Flush deferred encrypted persistence once the outermost batch completes. */
-  endBatch(): void {
+  /**
+   * Flush deferred encrypted persistence once the outermost batch completes; with `now`, also while another
+   * request's batch is still open (its own values must be on disk before a request is sent on).
+   */
+  endBatch(now = false): void {
     if (this.batchDepth > 0) this.batchDepth--;
-    if (this.batchDepth === 0 && this.dirtyPersist && this.persistPath && this.persistPassphrase) {
+    if ((now || this.batchDepth === 0) && this.dirtyPersist && this.persistPath && this.persistPassphrase) {
       this.dirtyPersist = false;
       this.saveEncrypted(this.persistPath, this.persistPassphrase);
     }

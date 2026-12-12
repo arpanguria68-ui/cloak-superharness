@@ -15,6 +15,7 @@
  * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
 import type { TextDetector, TextSpan } from "./text-model.js";
+import { breathe } from "./limits.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { nameGender } from "@openmasq/redact";
 
@@ -338,6 +339,39 @@ export function fullAddress(text: string, span: string): string {
 }
 
 export function candidateSpans(input: string, max = 15): string[] {
+  return likeliest(rankedSpans(input), max);
+}
+
+/** The same for a text of any length: a long one is read in sections, with a pause after each for other requests */
+async function candidatesIn(text: string, max: number): Promise<string[]> {
+  if (text.length <= LONG_TEXT) return candidateSpans(text, max);
+  const all = new Map<string, number>();
+  for (let from = 0; from < text.length; ) {
+    let to = Math.min(text.length, from + LONG_TEXT / 2);
+    if (to < text.length) {
+      const window = text.slice(from, to);
+      const at = ["\n", ". ", " "].map((s) => ({ s, i: window.lastIndexOf(s) })).find((x) => x.i > LONG_TEXT / 4);
+      if (at) to = from + at.i + at.s.length;
+    }
+    const found = rankedSpans(text.slice(from, to));
+    for (const c of likeliest(found, max)) all.set(c, Math.max(all.get(c) ?? 0, found.get(c)!));
+    from = to;
+    await breathe();
+  }
+  return likeliest(all, max);
+}
+const LONG_TEXT = 40_000;
+
+/** At most `max` of the spans: the likeliest, in the order they appear */
+function likeliest(spans: Map<string, number>, max: number): string[] {
+  const all = [...spans.keys()];
+  if (all.length <= max) return all;
+  const keep = new Set([...all].sort((x, y) => spans.get(y)! - spans.get(x)!).slice(0, max));
+  return all.filter((c) => keep.has(c));
+}
+
+/** Every candidate of a text with how likely it is to be someone, in the order they appear */
+function rankedSpans(input: string): Map<string, number> {
   const text = maskTechnical(input);
   const out: string[] = [];
   // how likely a candidate is to be someone: a word after a cue ("email Meera") 3, a run of names,
@@ -349,7 +383,7 @@ export function candidateSpans(input: string, max = 15): string[] {
     if (s.length > 200) return;
     const t = s.trim().replace(/[.,;:!?)"'’-]+$/, "").replace(/['’]s$/u, "");
     if (t.length < 2 || /__CLK_|\[SUPPRESSED\]/.test(t)) return;
-    if (out.includes(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
+    if (rank.has(t)) return void rank.set(t, Math.max(rank.get(t)!, r));
     if (t.split(/\s+/).every((w) => STOP.has(w.toLowerCase()))) return;
     if (!/\s/.test(t) && (isNameStopword(t) || (/^\p{Lu}/u.test(t) && isCommonWord(t, text)))) return;
     out.push(t);
@@ -421,10 +455,7 @@ export function candidateSpans(input: string, max = 15): string[] {
   for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]{0,80}\d)(?=[A-Za-z0-9-]{0,80}[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
   // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
   const whole = out.filter((c) => owners.has(c) || !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
-  if (whole.length <= max) return whole;
-  // too many: keep the likeliest, in the order they appear
-  const keep = new Set([...whole].sort((x, y) => rank.get(y)! - rank.get(x)!).slice(0, max));
-  return whole.filter((c) => keep.has(c));
+  return new Map(whole.map((c) => [c, rank.get(c)!]));
 }
 
 /**
@@ -436,8 +467,11 @@ function isCommonWord(word: string, text: string): boolean {
   if (isNameStopword(word)) return true;
   const lower = word.toLowerCase();
   if (lower === word) return false;
-  const esc = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{M}])${esc}(?![\\p{L}\\p{M}])`, "u").test(text);
+  // a plain search: a pattern built for every word of a long text is slow
+  for (let at = text.indexOf(lower); at >= 0; at = text.indexOf(lower, at + 1)) {
+    if (!/[\p{L}\p{M}]$/u.test(text.slice(Math.max(0, at - 2), at)) && !/^[\p{L}\p{M}]/u.test(text.slice(at + lower.length, at + lower.length + 2))) return true;
+  }
+  return false;
 }
 
 /** The text around the first place a word appears: enough to judge it, small enough to be quick */
@@ -542,7 +576,7 @@ export function decisionTextDetector(
   return async (text: string, info?: { kind?: string }): Promise<TextSpan[]> => {
     const most = opts?.maxCandidates ?? 15;
     const max = info?.kind === "code" || info?.kind === "log" ? Math.min(most, opts?.maxCandidatesCode ?? 6) : most;
-    const cands = candidateSpans(text, max).filter((c) => !opts?.skip?.(c));
+    const cands = (await candidatesIn(text, max)).filter((c) => !opts?.skip?.(c));
     const traces: DecisionTrace[] = [];
     const spans: TextSpan[] = [];
     let firstError: Error | undefined;

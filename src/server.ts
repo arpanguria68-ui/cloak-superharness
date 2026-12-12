@@ -23,6 +23,7 @@ import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
 import { getLangSmithEnvStatus, traceGatewayCallWithLangSmith, tracePipelineWithLangSmith, traceRoundtripWithLangSmith } from "./langsmith.js";
 import { GatewayTraffic, overview, summarize, type GatewayCall } from "./gateway-traffic.js";
+import { tooMuchText } from "./limits.js";
 import { DEFAULT_RULES, GuardrailStore, guardRequest, guardResponse, mergeReports, DETECTORS, evaluateText, validateRules, validateUserRules, applyModelGuards, modelCheckText, type GuardRule, type GuardScope } from "./guardrails.js";
 import { DEFAULT_GUARD_MODEL, classifyInjectionWithLmStudio, guardModelStatus, warmGuardModel, type InjectionClassifier } from "./guard-model.js";
 import { ModelUnavailableError, textModelSeeder, type TextDetector, type TextModelSeeder } from "./text-model.js";
@@ -1184,6 +1185,11 @@ export function createApp(opts?: {
 
       if (typeof query !== "string" || !query.trim()) {
         res.status(400).json({ error: "query is required" });
+        return;
+      }
+      const tooMuch = tooMuchText(query.length);
+      if (tooMuch) {
+        res.status(413).json({ error: tooMuch });
         return;
       }
       const providerError = providerConfigError(provider);
