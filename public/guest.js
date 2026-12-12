@@ -168,9 +168,7 @@
     $("guestSignIn").hidden = false;
     $("clearVaultBtn").hidden = false;
     // the mock model is for offline tests; guests use the server's local model or their own service
-    const sel = $("providerSelect");
-    sel?.querySelector('option[value="mock"]')?.remove();
-    if (sel && sel.value === "mock") sel.value = "lmstudio";
+    window.removeMockProvider();
     const base = $("baseUrlInput");
     if (base) base.placeholder = "Your service's https address (not needed for the local model)";
     // guardrails: a guest's rules are their own sandbox's, with no separate personal layer

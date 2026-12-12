@@ -244,6 +244,30 @@ providerSelect.addEventListener("change", () => {
   }
 });
 
+// Take the mock model out of the list. If it was selected, the local provider takes its place and its
+// model name is cleared; the server's playground model is filled in as soon as it is known.
+function removeMockProvider() {
+  const mockOption = providerSelect.querySelector('option[value="mock"]');
+  if (!mockOption) return;
+  const wasMock = providerSelect.value === "mock";
+  mockOption.remove(); // the browser moves the selection without firing "change"
+  if (!wasMock) return;
+  mockRemovedWhileSelected = true;
+  providerSelect.value = "lmstudio";
+  if (modelInput.value === "cloak-echo-sim-v1") modelInput.value = "";
+  selectPlaygroundModel();
+}
+
+// Start on the server's playground model, unless the user already picked a provider
+function selectPlaygroundModel() {
+  if (providerChosenByUser || !playgroundModel || !(providerSelect.value === "mock" || mockRemovedWhileSelected)) return;
+  mockRemovedWhileSelected = false;
+  providerAutoSwitching = true;
+  providerSelect.value = "lmstudio";
+  providerSelect.dispatchEvent(new Event("change"));
+  providerAutoSwitching = false;
+}
+
 async function refreshHealth() {
   try {
     const res = await fetch("/api/health");
@@ -251,16 +275,7 @@ async function refreshHealth() {
     document.getElementById("vaultBadge").textContent = `Vault: ${data.vaultSize} keys (epoch ${data.vaultEpoch.slice(0, 6)})`;
     const lmBadge = document.getElementById("lmBadge");
     // Servers with the mock model turned off never offer it, so every answer comes from a real model
-    const mockOption = providerSelect.querySelector('option[value="mock"]');
-    if (data.mockAllowed === false && mockOption) {
-      const wasMock = providerSelect.value === "mock";
-      mockOption.remove(); // the browser moves the selection without firing "change"
-      if (wasMock) {
-        mockRemovedWhileSelected = true;
-        providerSelect.value = "lmstudio";
-        if (modelInput.value === "cloak-echo-sim-v1") modelInput.value = "";
-      }
-    }
+    if (data.mockAllowed === false) removeMockProvider();
     if (data.lmStudio?.reachable) {
       detectedLmModels = Array.isArray(data.lmStudio.models) ? data.lmStudio.models : [];
       const lmList = document.getElementById("lmModelsList");
@@ -284,13 +299,7 @@ async function refreshHealth() {
       lmBadge.textContent = `Local models: online (${detectedLmModels.length})`;
       lmBadge.className = "badge ok";
       playgroundModel = data.lmStudio.playgroundModel || null;
-      if (!providerChosenByUser && (providerSelect.value === "mock" || mockRemovedWhileSelected) && playgroundModel) {
-        mockRemovedWhileSelected = false;
-        providerAutoSwitching = true;
-        providerSelect.value = "lmstudio";
-        providerSelect.dispatchEvent(new Event("change"));
-        providerAutoSwitching = false;
-      }
+      selectPlaygroundModel();
     } else {
       detectedLmModels = [];
       lmBadge.textContent = data.mockAllowed === false || window.GUEST?.on ? "Local models: offline" : "Local models: offline (using the mock model)";
