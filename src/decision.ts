@@ -252,7 +252,7 @@ const LOWER_PLACE = new RegExp(
 const LOWER_SUBJECT = /(?<![\p{L}\p{M}\p{N}'’_-])(\p{Ll}[\p{Ll}\p{M}]{2,})(?=['’]s\s|[^\S\r\n]+(?:lives?|lived|stays?|stayed|moved|works?|worked|studies|banks|said|says|told|asked|wants|wanted|called|needs|sent|paid|bought|lost|left|joined|died|got|came|goes|went|thinks|likes|loves|hates)(?![\p{L}\p{M}]))/gu;
 /** a username: "@meera_k", "message pooja_k21", "arjun_dev on telegram" (not any snake_case word: "set max_tokens") */
 const HANDLE =
-  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]+is)?:?[^\S\r\n]+)[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]+on[^\S\r\n]+(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
+  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]{1,3}is)?:?[^\S\r\n]{1,3})[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]{1,3}on[^\S\r\n]{1,3}(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
 /** snake_case that names a field, not a person ("ask user_id for each row") */
 const FIELD_NAME = /_(?:ids?|names?|keys?|counts?|types?|dates?|at|urls?|tokens?|tables?|data|codes?|numbers?|values?|status)$/i;
 /** lower-case words that fit those places but are nobody and nowhere; they also end a run of words */

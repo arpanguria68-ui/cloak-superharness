@@ -5726,7 +5726,7 @@ test("103. Long unbroken runs, number rows and one-line pastes can't hold up the
   const fresh = () => new CloakState({ salt: "long-text" });
 
   // each of these took 4 to 60+ seconds
-  for (const unit of ["a-", "a.", "1 ", "12 Main ", "-"]) {
+  for (const unit of ["a-", "a.", "1 ", "12 Main ", "-", "https://x.in/😀\t"]) {
     const text = unit.repeat(40_000 / unit.length);
     const t0 = Date.now();
     await encodeText(text, fresh());
