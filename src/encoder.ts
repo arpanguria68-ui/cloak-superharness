@@ -270,6 +270,8 @@ function knownAsOther(value: string, state: CloakState): boolean {
 // An email address in free text (a UPI id like name@okbank has no dot after the "@" and is not one)
 const EMAIL_SPAN = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}-])/gu;
 
+const LONG_URL = /\bhttps?:\/\/[^\s"'<>]{800,}/g;
+
 function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
@@ -281,7 +283,15 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
   // Email addresses are held back whole first: a name or a remembered value inside one ("priya" in
   // priya@corp.in) must not replace a piece of it ("Kiara Saxena@corp.in"). They are cloaked whole
   // after the names (1a2), so an address built from a name follows that name's stand-in.
-  const emails = [...working.matchAll(EMAIL_SPAN)].map((m) => ({ start: m.index!, end: m.index! + m[0].length, value: m[0] }));
+  // A very long web address goes first, and whole: later steps see a long run only in pieces
+  for (const m of working.matchAll(LONG_URL)) {
+    if (LOOPBACK.test(m[0])) continue;
+    claimed.push({ start: m.index!, end: m.index! + m[0].length, fake: encodeValue(m[0], "Url", state) });
+    matches++;
+  }
+  const emails = [...working.matchAll(EMAIL_SPAN)]
+    .map((m) => ({ start: m.index!, end: m.index! + m[0].length, value: m[0] }))
+    .filter((em) => !claimed.some((c) => em.start < c.end && em.end > c.start));
   const overlapsClaimed = (s: number, e: number) =>
     claimed.some((c) => s < c.end && e > c.start) || emails.some((c) => s < c.end && e > c.start);
 
@@ -331,6 +341,16 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
     if (rec.real.length < 3 || rec.handling !== "replace") continue;
     const realLower = rec.real.toLowerCase();
     if (!workingLower.includes(realLower)) continue;
+
+    // a value of thousands of characters (a whole long link) is too big for a pattern
+    if (rec.real.length > 1000) {
+      for (let at = working.indexOf(rec.real); at >= 0; at = working.indexOf(rec.real, at + rec.real.length)) {
+        if (overlapsClaimed(at, at + rec.real.length)) continue;
+        claimed.push({ start: at, end: at + rec.real.length, fake: rec.fake });
+        matches++;
+      }
+      continue;
+    }
 
     const rx = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(rec.real)}(?![A-Za-z0-9])`, "gi");
     let m: RegExpExecArray | null;
@@ -412,12 +432,77 @@ function restoreSentinels(txt: string, sentinelToFake: Map<string, string>): str
   return out;
 }
 
+// openmasq's patterns get slow on three kinds of text: one unbroken run of thousands of characters, a line of
+// bare numbers ("4 7 1 9 ..."), and a single line of many thousands of characters. Its time grows with the square of the length, so a pasted blob could
+// hold up the whole server. Such a stretch is given to it in pieces; all other text is left as it is.
+const SLOW_STRETCH = /[^\s]{1200,}|(?:\d[^\s\p{L}]{0,11}[^\S\r\n]+){40,}/gu;
+const LONG_LINE = /[^\r\n]{6000,}/g;
+const LINE_PIECE = 2500;
+const NUMBER_PIECE = 120;
+const RUN_PIECE = 800;
+const MAX_PIECE = 3200;
+const KEY_LIKE = /^(?=[^]*[G-Zg-z])(?=[^]*\d)/;
+const PROBE = 60; // characters looked at on each side of a cut
+
+/** Where to cut the slow stretches of a text: never inside, or just in front of, something openmasq would hide */
+async function slowStretchCuts(text: string, state: CloakState): Promise<number[]> {
+  const cuts: number[] = [];
+  const stretches = [
+    ...[...text.matchAll(SLOW_STRETCH)].map((m) => ({ m, spaced: /\s/.test(m[0]), size: /\s/.test(m[0]) ? NUMBER_PIECE : RUN_PIECE })),
+    ...[...text.matchAll(LONG_LINE)].map((m) => ({ m, spaced: true, size: LINE_PIECE }))
+  ];
+  for (const { m, spaced, size } of stretches) {
+    const end = m.index! + m[0].length;
+    for (let at = m.index! + size; at < end - PROBE; at += size) {
+      // after a space, or after the last character that separates things in JSON, code and addresses
+      const near = text.slice(at - PROBE, at);
+      const sep = spaced ? near.search(/\s\S*$/) : near.search(/[,;{}\[\]|<>"&?、。，][^,;{}\[\]|<>"&?、。，]*$/);
+      const loose = sep >= 0 ? sep : near.search(/[^\p{L}\p{N}@][\p{L}\p{N}@]*$/u);
+      let cut = loose >= 0 ? at - PROBE + loose + 1 : at;
+      if (/[\uDC00-\uDFFF]/.test(text[cut])) cut++; // not through the middle of one character
+      cuts.push(cut);
+    }
+  }
+  if (!cuts.length) return cuts;
+  cuts.sort((a, b) => a - b);
+  // Look at the text around every cut in one go; where a finding lies across the cut or starts right after it
+  // (its label is then in front of the cut), cut behind that finding instead
+  const around = cuts.map((c) => text.slice(c - PROBE, c + PROBE).replace(/[\r\n]/g, " "));
+  const found = await openMasqMatches(around.join(SEGMENT_SEP), state);
+  const moved = cuts.map((c, i) => {
+    let to = PROBE;
+    for (const v of found) {
+      for (let k = around[i].indexOf(v); k >= 0; k = around[i].indexOf(v, k + 1)) {
+        const stop = k + v.length;
+        if (k > 0 && k < to + 20 && stop > to && stop < around[i].length) to = stop;
+      }
+    }
+    return c - PROBE + to;
+  });
+  // A blob with digits and letters in it is hidden whole, as a key. Keep a cut inside one only where both
+  // sides still look like that, or the piece would get too long
+  const kept: number[] = [];
+  moved.forEach((c, i) => {
+    const from = kept[kept.length - 1] ?? 0;
+    if (c >= text.length || c <= from) return;
+    const before = /[\w-]*$/.exec(text.slice(Math.max(from, c - MAX_PIECE), c))![0];
+    const after = /^[\w-]*/.exec(text.slice(c, moved[i + 1] ?? c + RUN_PIECE))![0];
+    const inside = before !== "" && after !== "" && KEY_LIKE.test(before + after);
+    if (inside && before.length < MAX_PIECE && !(KEY_LIKE.test(before) && KEY_LIKE.test(after))) return;
+    kept.push(c);
+  });
+  return kept;
+}
+
 // Any span holding (part of) one of our sentinels: "__CLK_RX_0__", "Bearer __CLK_RX_0__", "CLK_RX_0__ and ..."
 const SENTINEL_RX = /CLK_[A-Z]+_\d+__/;
 
 const SENTINEL_SPLIT = /(__CLK_[A-Z]+_\d+__)/;
 // Joins the text between sentinels for one openmasq call; distinct from the encodeTexts batch separator
 const SEGMENT_SEP = "\n␟\n";
+
+const openMasqKey = (state: CloakState) => state.vault.salt.padEnd(64, "0").slice(0, 64);
+const OPENMASQ_OFF: NonNullable<NonNullable<Parameters<typeof pseudonymize>[1]>["disabledKinds"]> = ["name", "company", "address", "location", "date"];
 
 /**
  * Step 3: openmasq over the text between our sentinels only. openmasq never sees a sentinel: it can
@@ -428,13 +513,22 @@ async function runOpenMasq(
   text: string,
   state: CloakState
 ): Promise<{ text: string; placeholders: string[] } | null> {
-  const parts = text.split(SENTINEL_SPLIT); // odd indices are sentinels
+  const parts: string[] = [];
+  const plainIdx: number[] = [];
+  const split = text.split(SENTINEL_SPLIT); // odd indices are sentinels
+  for (let i = 0; i < split.length; i++) {
+    const cuts = i % 2 === 0 ? await slowStretchCuts(split[i], state) : [];
+    [0, ...cuts].forEach((from, k) => {
+      const piece = split[i].slice(from, cuts[k]);
+      if (i % 2 === 0 && piece.trim() !== "") plainIdx.push(parts.length);
+      parts.push(piece);
+    });
+  }
   if (parts.length === 1) return runOpenMasqRaw(text, state);
-  const plainIdx = parts.map((_, i) => i).filter((i) => i % 2 === 0 && parts[i].trim() !== "");
   if (plainIdx.length === 0) return { text, placeholders: [] };
   // A connection string split at our credential sentinel ("postgres://admin:" + sentinel) is not a
   // finding of its own: the credential is already handled, the rest of it is not personal data.
-  const skip = new Set(["CONNECTION_STRING"]);
+  const skip = split.length > 1 ? new Set(["CONNECTION_STRING"]) : undefined;
   const res = await runOpenMasqRaw(plainIdx.map((i) => parts[i]).join(SEGMENT_SEP), state, skip);
   if (!res) return null;
   let pieces = res.text.split(SEGMENT_SEP);
@@ -453,6 +547,16 @@ async function runOpenMasq(
   return { text: parts.join(""), placeholders };
 }
 
+/** What openmasq would hide in a text, without changing anything */
+async function openMasqMatches(text: string, state: CloakState): Promise<string[]> {
+  try {
+    const res = await pseudonymize(text, { vault: {}, mode: "fake", key: openMasqKey(state), disabledKinds: OPENMASQ_OFF });
+    return res.matches.map((m) => m.value).filter((v) => v.length > 2);
+  } catch {
+    return [];
+  }
+}
+
 /** One @openmasq/redact rules-only call; mirrors new detections into our vault. */
 async function runOpenMasqRaw(
   text: string,
@@ -468,8 +572,8 @@ async function runOpenMasqRaw(
     const res = await pseudonymize(text, {
       vault: omVault,
       mode: "fake",
-      key: state.vault.salt.padEnd(64, "0").slice(0, 64),
-      disabledKinds: ["name", "company", "address", "location", "date"]
+      key: openMasqKey(state),
+      disabledKinds: OPENMASQ_OFF
     });
     let out = res.text;
     const placeholders: string[] = [];

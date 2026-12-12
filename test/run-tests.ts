@@ -5718,3 +5718,54 @@ test("102. Lower-case chat: places, employers, people and usernames are asked ab
   for (const s of ["lives in ", "a", "a_", "@a.", "lives" + " ".repeat(50), "asha's ", "user id is ", "x".repeat(40) + " "]) candidateSpans(s.repeat(Math.ceil(60_000 / s.length)));
   assert.ok(Date.now() - t0 < 6000, `${Date.now() - t0} ms`);
 });
+
+test("103. Long unbroken runs, number rows and one-line pastes can't hold up the server, and nothing in them is let through", async () => {
+  const { encodeText } = await import("../src/encoder.js");
+  const { decodeText } = await import("../src/decoder.js");
+  const { candidateSpans } = await import("../src/decision.js");
+  const fresh = () => new CloakState({ salt: "long-text" });
+
+  // each of these took 4 to 60+ seconds
+  for (const unit of ["a-", "a.", "1 ", "12 Main ", "-"]) {
+    const text = unit.repeat(40_000 / unit.length);
+    const t0 = Date.now();
+    await encodeText(text, fresh());
+    candidateSpans(text);
+    assert.ok(Date.now() - t0 < 6000, `${JSON.stringify(unit)}: ${Date.now() - t0} ms`);
+  }
+
+  // values sitting anywhere in a stretch that is looked at in pieces
+  const values = ["+33 6 12 34 56 78", "4111 1111 1111 1111", "9811122233", "ravi.k@corp.in"];
+  for (let shift = 0; shift < 130; shift += 13) {
+    const row = "7 ".repeat(90) + "3 ".repeat(shift) + values.map((v) => v + " " + "5 ".repeat(47)).join("");
+    const json = values.map((v, i) => `{"id":${i},"pad":"${"x".repeat(300 + shift)}","v":"${v.replace(/ /g, "")}"}`).join(",");
+    for (const [text, hidden] of [[row, values], [json, values.map((v) => v.replace(/ /g, ""))]] as const) {
+      const state = fresh();
+      const { cloaked } = await encodeText(text, state);
+      for (const v of hidden) assert.ok(!cloaked.includes(v), `${v} at ${shift}`);
+      assert.equal(decodeText(cloaked, state, { context: cloaked }).restored, text);
+    }
+  }
+
+  // a very long link is swapped whole, also when the same text comes again
+  const link = `https://crm.example.in/lead?mail=asha.rao@corp.in&x=${"ab.".repeat(12_000)}&phone=9806638272`;
+  const state = fresh();
+  for (let i = 0; i < 2; i++) {
+    const { cloaked } = await encodeText(`open ${link} now`, state);
+    assert.ok(cloaked.length < 200 && !cloaked.includes("9806638272"), cloaked.slice(0, 200));
+    assert.equal(decodeText(cloaked, state, { context: cloaked }).restored, `open ${link} now`);
+  }
+});
+
+test("104. A link with an email address in it still gets its other values cloaked; a card next to another number is found whole", async () => {
+  const { encodeText } = await import("../src/encoder.js");
+  const { detectRegexHits } = await import("../src/regex.js");
+  const state = new CloakState({ salt: "links" });
+  const { cloaked } = await encodeText("see https://crm.example.in/lead?email=asha.rao@corp.in&phone=9806638272&pan=ABCPK1234F", state);
+  assert.ok(!/asha|9806638272|ABCPK/.test(cloaked), cloaked);
+  assert.ok(state.vault.getByReal("PAN", "ABCPK1234F"), "the PAN has its own stand-in");
+  const cards = (t: string) => detectRegexHits(t).filter((h) => h.concept === "CardNumber" && h.validated).map((h) => h.match);
+  assert.deepEqual(cards("qty 1 4111 1111 1111 1111 due 37"), ["4111 1111 1111 1111"]);
+  assert.deepEqual(cards("card 4111 1111 1111 1111 37"), ["4111 1111 1111 1111"]);
+  assert.deepEqual(detectRegexHits("a.b+c@x.co.in, z@y.com;q@w.org").map((h) => h.match), ["a.b+c@x.co.in", "z@y.com", "q@w.org"]);
+});

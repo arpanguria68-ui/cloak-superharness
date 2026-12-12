@@ -281,14 +281,16 @@ const COUNTED = /^(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelv
  * someone. Blanked (same length) before looking for candidates, as are email addresses. A run
  * with a capital stays ("Ref:KX77AB", "Meera/Rohan").
  */
-const TECHNICAL = /(?<!\S)[^\s\p{Lu}]*\p{Ll}[^\s\p{Lu}]*(?!\S)/gu;
+const TECHNICAL = /(?<!\S)[^\s\p{Lu}]+(?!\S)/gu; // with a lower-case letter, checked below
 /** An email address: the rules cloak it whole, so none of its words is a candidate (asking about
  *  "sana-qureshi" or "priya" in an address cloaked the piece and broke the address apart) */
 // (starts only at the start of a run: trying every letter of one 60,000-letter "word" took seconds)
 export const EMAIL_IN_TEXT = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 export function maskTechnical(text: string): string {
   return text.replace(EMAIL_IN_TEXT, (m) => " ".repeat(m.length)).replace(TECHNICAL, (run) => {
-    const core = run.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    if (!/\p{Ll}/u.test(run)) return run;
+    // without the punctuation around it
+    const core = (/^.*[\p{L}\p{N}]/u.exec(run)?.[0] ?? "").slice(run.search(/[\p{L}\p{N}]/u));
     const technical = /\p{L}/u.test(core) && (/[^\s][/\\:][^\s]/u.test(core) || /\d\.\d|\p{L}\d*\.\d/u.test(core));
     return technical ? " ".repeat(run.length) : run;
   });
@@ -373,7 +375,7 @@ export function candidateSpans(input: string, max = 15): string[] {
     if (words.length) add(words.join(" "), words.length > 1 ? 2 : 1);
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
-  for (const m of text.matchAll(/(?<![\p{L}])([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
+  for (const m of text.matchAll(/(?<![\p{L}])(?<![\p{M}'’-](?=[\p{L}\p{M}'’-]))([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
     const next = m[2]?.trim();
     add(next && !STOP.has(next.toLowerCase()) ? `${m[1]} ${next}` : m[1]);
   }
@@ -413,7 +415,7 @@ export function candidateSpans(input: string, max = 15): string[] {
     add(m[1] && !STOP.has(m[1]) ? `${m[1]} ${word}` : word);
   }
   // letter-digit codes
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}])(?=[A-Za-z0-9-]{0,80}\d)(?=[A-Za-z0-9-]{0,80}[A-Za-z])[A-Za-z0-9][A-Za-z0-9-]{4,}(?![\p{L}\p{N}])/gu)) add(m[0]);
   // a fragment of a longer candidate ("Sågverk" in "Nordvik Sågverk AB", "TR" in "TR4471920") is asked about once, whole
   const whole = out.filter((c) => owners.has(c) || !out.some((o) => o !== c && o.length > c.length && o.includes(c)));
   if (whole.length <= max) return whole;
