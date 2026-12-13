@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CloakState } from "./cache.js";
+import { CloakState, NAME_PART } from "./cache.js";
 import { classifyColumns, ontology } from "./context.js";
 import { encodePayload, encodeTexts, encodeValue } from "./encoder.js";
 import { effectiveHandling } from "./compliance.js";
@@ -287,7 +287,7 @@ export class CloakEngine {
     if (passCols.length > 0) {
       const hiddenByReal = new Map<string, string>();
       for (const rec of this.state.vault.allRecords()) {
-        if (rec.handling === "replace" && rec.real.length >= 3) hiddenByReal.set(rec.real.trim().toLowerCase(), rec.fake);
+        if (rec.handling === "replace" && rec.concept !== NAME_PART && rec.real.length >= 3) hiddenByReal.set(rec.real.trim().toLowerCase(), rec.fake);
       }
       for (const r of cloakedRows) {
         for (const h of passCols) {
