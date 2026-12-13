@@ -380,14 +380,17 @@ export const IDENTIFIER_CONCEPTS: IdentifierConcept[] = [
 /** Extra header aliases for concepts that already exist in the base ontology */
 export const EXTRA_ALIASES: Record<string, string[]> = {
   // single-word headers that name the person a row is about (exact match only; see context.ts)
-  PersonName: ["patient", "patient name", "client", "policyholder", "policy holder", "insured", "insured name", "account holder", "borrower", "guarantor", "nominee", "payee", "recipient", "tenant", "student", "student name", "candidate", "passenger", "guest name"],
+  PersonName: ["patient", "patient name", "client", "policyholder", "policy holder", "insured", "insured name", "account holder", "borrower", "guarantor", "nominee", "payee", "recipient", "tenant", "student", "student name", "candidate", "passenger", "guest name", "given name", "surname", "forename", "middle name", "maiden name", "family name", "father name", "mother name", "spouse name", "guardian name", "guardian", "contact person", "next of kin", "emergency contact", "supervisor"],
+  EmployeeId: ["uan", "uan no", "pf no", "esi no"],
   Phone: ["fax", "fax number", "home phone", "work phone", "telefon", "telefono", "telephone number"],
   Postcode: ["postleitzahl", "plz", "code postal", "cap", "cep", "eircode"],
   SSN: ["social security no", "ssn number"],
   Passport: ["passport id", "reisepass", "passeport", "pasaporte"],
   HealthId: ["medical record number", "medical record no", "chart number", "patient number", "hospital number", "mrn number"],
-  DateOfBirth: ["birth date", "birthdate", "geburtsdatum", "date de naissance", "fecha de nacimiento"],
+  DateOfBirth: ["birth date", "birthdate", "born", "birthday", "birth dt", "geburtsdatum", "date de naissance", "fecha de nacimiento"],
   StreetAddress: ["strasse", "adresse", "direccion", "indirizzo", "endereco"],
+  City: ["location", "place of birth", "birthplace", "hometown", "home town"],
+  Diagnosis: ["illness", "ailment", "disease", "medical condition", "health condition", "medical history", "symptoms", "allergies", "medication", "prescription"],
   IpAddress: ["ipv6", "ip addr", "source ip", "x forwarded for"]
 };
 
@@ -415,7 +418,7 @@ export const IDENTIFIER_PATTERNS: IdentifierPattern[] = [
   // HIPAA identifiers that need a keyword
   { concept: "HealthId", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.96, context: kw("mrn|medical record|patient|chart|hospital|uhid") },
   { concept: "HealthPlanId", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.95, context: kw("member|policy|subscriber|insurance|beneficiary|health plan|group") },
-  { concept: "BankAccount", regex: /\b\d[\d -]{4,22}\d\b/g, confidence: 0.95, context: kw("account|acct|a\\/c") },
+  { concept: "BankAccount", regex: /\b\d[\d -]{4,22}\d\b/g, confidence: 0.95, context: kw("account|acct|a\\/c|ac(?=\\W{0,3}(?:no|number|num)\\b)") },
   { concept: "LicenseNumber", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.94, context: kw("driver'?s?\\s*licen[cs]e|driving\\s*licen[cs]e|licen[cs]e|dl|certificate") },
   { concept: "Passport", regex: /\b(?=[A-Z0-9]*\d)[A-Z0-9]{6,9}\b/g, confidence: 0.95, context: kw("passport|passeport|reisepass|pasaporte") },
   { concept: "VIN", regex: /\b[A-HJ-NPR-Z0-9]{17}\b/g, confidence: 0.94, validator: vinOk },

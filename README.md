@@ -446,6 +446,8 @@ Cloak's rules classify most columns with confidence. For the rest (a short file,
 - **Safe by default.** Users can always tighten. Marking a confidently detected sensitive column `keep` is refused, and so is undoing what a compliance profile requires (`--allow-keep-sensitive` or `"allowKeepSensitive": true` in the policy permits it).
 - **Ask before cloaking.** `--ask-uncertain` (or `"askUncertain": true`) makes `cloak_file` ask before cloaking a file that has unsure columns and no saved decision. If the user declines, the safe default stays: unsure columns are scanned cell by cell and flagged in the result.
 
+Column names are read as words, so spellings that aren't on any list still count: `Emp No`, `E.Code` and `STAFF #` are employee IDs, `D.O.B` a birth date, `Net Pay` a salary. An identifier Cloak can't name (`Loan No`, `Folio Ref`) is hidden when its values look like codes; codes of things and places (`Order No`, `State Code`) stay readable.
+
 ### Local model as a second opinion
 
 `--classifier lmstudio:google/gemma-4-e4b` (or any OpenAI-compatible base URL) sends **only the unsure columns** to a local model. For each one it sends the header, the rules' guess, the shape of the values and their counts; with `--classifier-samples`, up to 5 sample values too, which is allowed only for an endpoint on this machine. The model can only tighten: a column it calls sensitive is cloaked as the type it names, and a column it calls safe keeps the rules' handling. A checksum-validated match, such as an IBAN or PAN, keeps its type whatever the model says. Answers use structured JSON output, so thinking models work too.

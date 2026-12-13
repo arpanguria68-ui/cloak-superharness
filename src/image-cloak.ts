@@ -28,6 +28,8 @@ export interface OcrLine {
   score?: number;
   /** another reading the OCR gave for the same place (it read the line twice, differently) */
   alt?: string;
+  /** a line joined from several boxes: where each piece sits in `text` and in the image */
+  parts?: Array<{ start: number; end: number; box: [number, number, number, number] }>;
 }
 
 export interface ImageEdit {
@@ -171,16 +173,24 @@ function charWeight(c: string): number {
  * few letters into the name after it), padded so the edges are covered.
  */
 export function subBox(line: OcrLine, start: number, end: number, pad = 1.3): [number, number, number, number] {
+  // A joined line knows where each piece really is: estimate only inside the pieces the edit touches
+  const parts = line.parts?.filter((p) => p.start < end && p.end > start);
+  if (parts?.length) {
+    const boxes = parts.map((p) => subBox({ text: line.text.slice(p.start, p.end), box: p.box }, Math.max(0, start - p.start), Math.min(p.end, end) - p.start, pad));
+    return [Math.min(...boxes.map((b) => b[0])), Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[2])), Math.max(...boxes.map((b) => b[3]))];
+  }
   const [x0, y0, x1, y1] = line.box;
   const w = [...line.text].map(charWeight);
   const total = w.reduce((a, b) => a + b, 0) || 1;
   const unit = (x1 - x0) / total;
   const at = (i: number) => x0 + w.slice(0, Math.max(0, i)).reduce((a, b) => a + b, 0) * unit;
   const n = w.length;
+  // the OCR's box can stop inside the last letter, so an edit up to the edge goes a little past it
+  const edge = Math.max(2, unit * 0.5);
   const a = start <= 0 ? x0 - 2 : at(start) - pad * unit;
-  const b = end >= n ? x1 + 2 : at(end) + pad * unit;
+  const b = end >= n ? x1 + edge : at(end) + pad * unit;
   const ph = (y1 - y0) * 0.12;
-  return [Math.max(x0 - 2, a), y0 - ph, Math.min(x1 + 2, b), y1 + ph];
+  return [Math.max(x0 - 2, a), y0 - ph, Math.min(x1 + edge, b), y1 + ph];
 }
 
 export interface ImageResult {
@@ -203,21 +213,40 @@ export interface ImageResult {
  * them is under two characters wide; table columns, further apart, stay separate.
  */
 export function mergeRows(lines: OcrLine[]): OcrLine[] {
-  const sorted = [...lines].sort((a, b) => a.box[1] + a.box[3] - (b.box[1] + b.box[3]) || a.box[0] - b.box[0]);
-  const out: OcrLine[] = [];
-  for (const l of sorted) {
-    const prev = out.find((p) => {
-      const h = Math.min(p.box[3] - p.box[1], l.box[3] - l.box[1]);
-      const shared = Math.min(p.box[3], l.box[3]) - Math.max(p.box[1], l.box[1]);
-      const cw = (p.box[2] - p.box[0]) / Math.max(1, p.text.length);
-      return h > 0 && shared >= 0.5 * h && l.box[0] >= p.box[0] && l.box[0] - p.box[2] < 2 * cw;
-    });
+  // Left to right, so a piece always finds the one before it. Going top to bottom, a second half
+  // sitting a pixel higher ("12345" after "+91 98450 1") came first and was never joined.
+  const out: Array<OcrLine & { parts: NonNullable<OcrLine["parts"]> }> = [];
+  for (const l of [...lines].sort((a, b) => a.box[0] - b.box[0] || a.box[1] - b.box[1])) {
+    let prev: (typeof out)[number] | undefined;
+    let nearest = Infinity;
+    for (const p of out) {
+      const last = p.parts[p.parts.length - 1];
+      const h = Math.min(last.box[3] - last.box[1], l.box[3] - l.box[1]);
+      const shared = Math.min(last.box[3], l.box[3]) - Math.max(last.box[1], l.box[1]);
+      const cw = (last.box[2] - last.box[0]) / Math.max(1, last.end - last.start);
+      const gap = l.box[0] - p.box[2];
+      if (h > 0 && shared >= 0.5 * h && gap < 2 * cw && Math.abs(gap) < nearest) {
+        prev = p;
+        nearest = Math.abs(gap);
+      }
+    }
     if (prev) {
-      prev.text = `${prev.text} ${l.text}`;
+      const last = prev.parts[prev.parts.length - 1];
+      // Overlapping boxes can read the same letters twice ("98450 1" + "12345"): keep them once
+      const cw = (last.box[2] - last.box[0]) / Math.max(1, last.end - last.start);
+      let twice = Math.min(Math.round((prev.box[2] - l.box[0]) / cw), last.end - last.start - 1, l.text.length);
+      while (twice > 0 && !l.text.startsWith(prev.text.slice(-twice))) twice--;
+      if (twice > 0) {
+        prev.text = prev.text.slice(0, -twice);
+        last.end -= twice;
+      }
+      const start = prev.text.length + (twice > 0 ? 0 : 1);
+      prev.text = `${prev.text}${twice > 0 ? "" : " "}${l.text}`;
+      prev.parts.push({ start, end: prev.text.length, box: [...l.box] as OcrLine["box"] });
       prev.box = [Math.min(prev.box[0], l.box[0]), Math.min(prev.box[1], l.box[1]), Math.max(prev.box[2], l.box[2]), Math.max(prev.box[3], l.box[3])];
-    } else out.push({ ...l, box: [...l.box] as OcrLine["box"] });
+    } else out.push({ ...l, box: [...l.box] as OcrLine["box"], parts: [{ start: 0, end: l.text.length, box: [...l.box] as OcrLine["box"] }] });
   }
-  return out;
+  return out.sort((a, b) => a.box[1] + a.box[3] - (b.box[1] + b.box[3]) || a.box[0] - b.box[0]);
 }
 
 /** A line that is only a long number (7+ digits) and not an amount: a phone, account or ID number

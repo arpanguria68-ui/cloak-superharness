@@ -5912,3 +5912,79 @@ test("107. A lone first or last name comes back as written, and 'Green Line' is 
   assert.equal(detectPersonNames("He met Grace Hall and the Priya Sharma team.").length, 2);
   assert.equal(detectPersonNames("Ask about the Priya Kapoor file").length, 1);
 });
+
+test("108. Column names are read as words: spellings nobody listed are hidden, codes of things stay readable", async () => {
+  const { classifyColumns } = await import("../src/context.js");
+  const { headerWords } = await import("../src/header-words.js");
+  assert.deepEqual(["D.O.B", "A/C No.", "E.Code", "Father's Name", "EMPCODE", "Staff #", "D O B"].map((h) => headerWords(h).join(" ")), ["dob", "ac no", "e code", "father name", "emp code", "staff no", "dob"]);
+
+  const people = ["Kavya Reddy", "Imran Shaikh", "Leena Thomas"];
+  const profile = (h: string, values: string[]) => {
+    const rows = values.map((v, i) => ({ "Full Name": people[i], Email: `a${i}@zentrix.in`, [h]: v }));
+    return classifyColumns(["Full Name", "Email", h], rows)[2];
+  };
+  const codes = ["ZK5120", "ZK5157", "ZK5194"];
+  const pay = ["945000", "958100", "971200"];
+  const dates = ["1981-03-11", "1982-03-12", "1983-03-13"];
+  const ills = ["Asthma", "Migraine", "Gout"];
+  const expected: Array<[string, string[], string]> = [
+    ...["Emp No", "Employee Code", "Payroll No", "Personnel No", "Badge No", "E.Code", "EMPCODE", "Staff #"].map((h) => [h, codes, "EmployeeId"] as [string, string[], string]),
+    ...["Cust No", "Student ID", "Member No", "Enrolment No", "custno"].map((h) => [h, codes, "CustomerId"] as [string, string[], string]),
+    ...["Loan No", "Claim No", "Folio Ref", "LOANNO", "ID"].map((h) => [h, codes, "QuasiIdentifier"] as [string, string[], string]),
+    ...["A/C No", "Acc Number"].map((h) => [h, ["50100234567891", "50100234568882", "50100234569873"], "BankAccount"] as [string, string[], string]),
+    ...["Net Pay", "Monthly Pay", "Take Home Pay"].map((h) => [h, pay, "Salary"] as [string, string[], string]),
+    ...["D.O.B", "Born", "Date of Birth (DD/MM/YYYY)"].map((h) => [h, dates, "DateOfBirth"] as [string, string[], string]),
+    ...["Illness", "Ailment", "Known Allergies"].map((h) => [h, ills, "Diagnosis"] as [string, string[], string]),
+    ["Emp. Name", ["Arvind Menon", "Pooja Bose", "Suresh Rao"], "PersonName"]
+  ];
+  for (const [h, values, concept] of expected) {
+    const p = profile(h, values);
+    assert.equal(p.concept, concept, h);
+    assert.ok(p.action !== "ignore" && p.handling !== "passthrough", `${h} would go out in clear`);
+  }
+  const open = (h: string, values: string[]) => {
+    const p = profile(h, values);
+    assert.ok(p.action === "ignore" || p.handling === "passthrough", `${h} hidden as ${p.concept}`);
+  };
+  for (const h of ["Order No", "Invoice ID", "TxnId", "Dept Code", "State Code"]) open(h, codes);
+  for (const h of ["Payment Status", "Pay Mode", "Product Name", "File Name", "Confirmed"]) open(h, ["Paid", "Open", "Late"]);
+  for (const h of ["Capacity", "Net Weight", "Company Size"]) open(h, ["40", "43", "46"]);
+
+  // end to end: hidden in the output, exact on the way back
+  const rows = people.map((n, i) => ({ "Emp No": `E-44${i}1`, Name: n, Dept: "Finance" }));
+  const state = new CloakState({ salt: "words" });
+  const out = await new CloakEngine(state).cloakTable({ sheetName: "s", headers: ["Emp No", "Name", "Dept"], rows });
+  out.cloakedRows.forEach((r, i) => {
+    assert.notEqual(r["Emp No"], rows[i]["Emp No"]);
+    assert.equal(r.Dept, "Finance");
+    assert.equal(decodeText(String(r["Emp No"]), state).restored, rows[i]["Emp No"]);
+  });
+});
+
+test("109. Images: a number split in two is covered whole, even when its second half sits a pixel higher", async () => {
+  const { mergeRows, subBox, cloakImage } = await import("../src/image-cloak.js");
+  type Box = [number, number, number, number];
+  // as the live reader returned it: "98450 1" and "12345" overlap and both hold the 1
+  const lines = [
+    { text: "Meera", box: [193, 74, 290, 115] as Box },
+    { text: "Customer:", box: [32, 76, 184, 113] as Box },
+    { text: "Iyer", box: [298, 76, 361, 113] as Box },
+    { text: "12345", box: [322, 181, 414, 223] as Box },
+    { text: "Phone:", box: [26, 183, 112, 225] as Box },
+    { text: "+91 98450 1", box: [126, 183, 334, 222] as Box }
+  ];
+  const merged = mergeRows(lines);
+  assert.deepEqual(merged.map((l) => l.text), ["Customer: Meera Iyer", "Phone: +91 98450 12345"]);
+  const name = subBox(merged[0], 10, 20);
+  assert.ok(name[0] >= 184 && name[0] <= 193 && name[2] >= 361, `the paint starts at the name and covers its end: ${name}`);
+
+  let edits: Array<{ box: Box; text: string | null }> = [];
+  const ocr = { read: async () => ({ width: 900, height: 260, lines }), render: async (_i: Buffer, e: typeof edits) => ((edits = e), Buffer.from("P")) };
+  const r = await cloakImage(Buffer.from("I"), new CloakState({ salt: "split" }), ocr);
+  assert.ok(!/98450|12345/.test(r.text), r.text);
+  const phone = edits.find((e) => e.box[1] > 150)!;
+  assert.ok(phone.box[0] <= 126 && phone.box[2] >= 414, `whole number covered: ${phone.box}`);
+
+  const acct = await encodeText("Ac No: 50100234567891", new CloakState({ salt: "ac" }));
+  assert.ok(!acct.cloaked.includes("50100234567891"), acct.cloaked);
+});
