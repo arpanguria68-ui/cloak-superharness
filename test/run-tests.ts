@@ -5993,3 +5993,29 @@ test("109. Images: a number split in two is covered whole, even when its second 
   const acct = await encodeText("Ac No: 50100234567891", new CloakState({ salt: "ac" }));
   assert.ok(!acct.cloaked.includes("50100234567891"), acct.cloaked);
 });
+
+test("110. Images: a capital I read as a small l is put back, so the surname is hidden with the first name", async () => {
+  const { fixCapitalI, cloakImage } = await import("../src/image-cloak.js");
+  for (const [read, right] of [
+    ["Customer: Meera lyer", "Customer: Meera Iyer"],
+    ["lmran Shaikh, lrfan and Mohammed lqbal", "Imran Shaikh, Irfan and Mohammed Iqbal"],
+    ["lFSC: HDFC0001234", "IFSC: HDFC0001234"]
+  ]) assert.equal(fixCapitalI(read), right);
+  for (const t of ["Please leave the lynx and lyrics at last", "Acme ltd, 20 lbs, llp", "mail lmn@x.in or https://x.in/lmn", "Total litres l 5", "Order lying here"]) assert.equal(fixCapitalI(t), t);
+
+  // one box for the line, and one box a word
+  type Box = [number, number, number, number];
+  for (const lines of [
+    [{ text: "Customer: Meera lyer", box: [30, 76, 361, 115] as Box }],
+    [{ text: "Customer:", box: [32, 76, 184, 113] as Box }, { text: "Meera", box: [193, 74, 290, 115] as Box }, { text: "lyer", box: [298, 76, 361, 113] as Box }]
+  ]) {
+    let edits: Array<{ box: Box; text: string | null }> = [];
+    const state = new CloakState({ salt: "iyer" });
+    const ocr = { read: async () => ({ width: 900, height: 260, lines }), render: async (_i: Buffer, e: typeof edits) => ((edits = e), Buffer.from("P")) };
+    const r = await cloakImage(Buffer.from("I"), state, ocr);
+    assert.ok(!/Meera|yer/.test(r.text), r.text);
+    assert.equal(edits.length, 1);
+    assert.ok(edits[0].box[2] >= 361, `the paint reaches the end of the surname: ${edits[0].box}`);
+    assert.equal(decodeText(r.text, state).restored, "Customer: Meera Iyer");
+  }
+});

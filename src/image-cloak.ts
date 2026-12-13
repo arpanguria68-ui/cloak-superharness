@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import type { CloakState } from "./cache.js";
 import { encodeText } from "./encoder.js";
+import { isKnownName } from "./names.js";
 import type { TextModelSeeder } from "./text-model.js";
 import type { DocDecision, DocumentGate } from "./documents.js";
 
@@ -246,7 +247,25 @@ export function mergeRows(lines: OcrLine[]): OcrLine[] {
       prev.box = [Math.min(prev.box[0], l.box[0]), Math.min(prev.box[1], l.box[1]), Math.max(prev.box[2], l.box[2]), Math.max(prev.box[3], l.box[3])];
     } else out.push({ ...l, box: [...l.box] as OcrLine["box"], parts: [{ start: 0, end: l.text.length, box: [...l.box] as OcrLine["box"] }] });
   }
+  for (const l of out) l.text = fixCapitalI(l.text);
   return out.sort((a, b) => a.box[1] + a.box[3] - (b.box[1] + b.box[3]) || a.box[0] - b.box[0]);
+}
+
+/** Lower-case words that do start with l and a consonant */
+const L_WORDS = new Set(["ltd", "lbs", "llp", "llc", "llb", "llm", "lcd", "lng", "lpg", "lhs", "lvl"]);
+
+/**
+ * A capital I looks like a small L in most fonts, and the OCR returns "Meera lyer" for "Meera Iyer".
+ * A lower-case word is no name to anything after it, so the surname stayed in the picture. Put the I
+ * back where an l can't be right: before a consonant ("lmran", "lFSC"), or where it spells a known
+ * name right after a capitalised word. One letter for one letter: positions in the line don't move.
+ */
+export function fixCapitalI(text: string): string {
+  return text.replace(/(?<![\p{L}\p{M}\p{N}_@./\\-])l(\p{L}{2,})(?![\p{L}\p{M}\p{N}_@])/gu, (word, rest: string, at: number) => {
+    if (L_WORDS.has(word)) return word;
+    if (/^(?:[bcdfghjklmnpqrstvwxz]\p{Ll}+|\p{Lu}+)$/u.test(rest)) return `I${rest}`;
+    return /\p{Lu}[\p{L}\p{M}.'’-]*[^\S\r\n]+$/u.test(text.slice(Math.max(0, at - 60), at)) && isKnownName(`I${rest}`) ? `I${rest}` : word;
+  });
 }
 
 /** A line that is only a long number (7+ digits) and not an amount: a phone, account or ID number
