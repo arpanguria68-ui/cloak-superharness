@@ -2,6 +2,7 @@
 import ontologyData from "./ontology.json" with { type: "json" };
 import { detectPrimaryConceptForValue, excelSerialToIso, isLikelyExcelSerialDate } from "./regex.js";
 import { effectiveHandling } from "./compliance.js";
+import { headerWords, readHeader } from "./header-words.js";
 import { EXTRA_ALIASES, IDENTIFIER_CONCEPTS } from "./identifiers.js";
 import { ColumnProfile, OntologyConcept, OntologySchema, ReviewAction, Row } from "./types.js";
 
@@ -75,11 +76,12 @@ function matchHeaderToConcept(
 
   let bestConcept: string | null = null;
   let bestScore = 0;
+  const plain = headerWords(header).join(" "); // "D.O.B" -> "dob", "A/C No." -> "ac no"
 
   for (const [conceptName, def] of Object.entries(ontology.concepts)) {
     for (const alias of def.aliases) {
       const normAlias = normalizeHeader(alias);
-      if (norm === normAlias) {
+      if (norm === normAlias || plain === normAlias) {
         return { concept: conceptName, score: 0.5, method: "alias" };
       }
       const loose = STRICT_ALIASES.has(normAlias)
@@ -94,6 +96,11 @@ function matchHeaderToConcept(
       }
     }
   }
+
+  // No exact name: the header's words ("Emp Code", "Net Pay") beat a fragment of some alias, which
+  // took "Payroll No" for a salary and "Personnel No" for a person's name
+  const read = readHeader(header);
+  if (read.concept) return { concept: read.concept, score: 0.5, method: "alias" };
 
   if (bestConcept && bestScore >= 0.35) {
     return { concept: bestConcept, score: bestScore, method: "alias" };
@@ -142,6 +149,11 @@ export function classifyColumns(
 ): ColumnProfile[] {
   const enableHybrid = opts?.enableHybridSemantic ?? false;
 
+  // Is the table about people? Decides headers that mean nothing alone ("ID", "Gross").
+  const named = headers.map((h) => matchHeaderToConcept(h, false)).filter((m) => m.score >= 0.5).map((m) => m.concept);
+  const tableNamesPeople = named.some((c) => c === "PersonName" || c === "Email" || c === "Phone" || c === "EmployeeId");
+  const tableHasPay = named.includes("EmployeeId") || named.includes("Salary");
+
   const profiles: ColumnProfile[] = headers.map((header) => {
     const rawValues = sample
       .map((r) => r[header])
@@ -154,7 +166,8 @@ export function classifyColumns(
       return String(v).trim();
     });
 
-    const headerMatch = matchHeaderToConcept(header, enableHybrid);
+    let headerMatch = matchHeaderToConcept(header, enableHybrid);
+    if (tableHasPay && /^(gross|net|basic|take home)$/.test(headerWords(header).join(" "))) headerMatch = { concept: "Salary", score: 0.5, method: "alias" };
 
     // Regex tally across sample values
     const regexCounts = new Map<string, number>();
@@ -275,6 +288,19 @@ export function classifyColumns(
       }
     }
 
+    // Fail closed on identifiers nobody listed ("Loan No", "Folio Ref"): the header says the values
+    // identify something, and the values agree (distinct, with digits). Codes of things and places
+    // ("Order No", "State Code") are told apart by their header and stay readable.
+    if (confidence < 0.5 && strValues.length > 0) {
+      const read = readHeader(header);
+      const codes = strValues.filter((v) => v.length >= 3 && v.length <= 40 && /\d/.test(v)).length / strValues.length;
+      if ((read.openId || (read.bareId && tableNamesPeople)) && codes >= 0.9 && distinctShare >= 0.9 && dateShare < 0.5) {
+        chosenConcept = "QuasiIdentifier";
+        confidence = 0.6;
+        method = "unique-id";
+      }
+    }
+
     const def = ontology.concepts[chosenConcept] ?? ontology.concepts.FreeText;
     const action: ReviewAction =
       confidence >= 0.8 ? "auto" : confidence >= 0.5 ? "review" : "ignore";
@@ -292,6 +318,20 @@ export function classifyColumns(
       sampleValues: strValues.slice(0, 3)
     };
   });
+
+  // A boost that clears 0.5 must move the column out of "ignore" too (it used to stay there, so
+  // "Emp. Name" at 0.76 was only scanned cell by cell). Only for a header that says the type in a
+  // word of its own, over values that fit it: "Capacity" is no city, "Payment Status" no salary.
+  const promote = (p: ColumnProfile) => {
+    if (p.action !== "ignore" || p.confidence < 0.5) return;
+    const read = readHeader(p.name);
+    const words = ` ${headerWords(p.name).join(" ")} `;
+    const said = p.concept === "PersonName" ? /\b(name|person|applicant|beneficiary)\b/.test(words) && !read.thingName : ontology.concepts[p.concept].aliases.some((a) => a.length >= 3 && words.includes(` ${a} `));
+    const values = sample.map((r) => r[p.name]).filter((v) => v !== null && v !== undefined && String(v).trim() !== "").map(String);
+    const numeric = values.filter((v) => /\d/.test(v)).length / Math.max(1, values.length);
+    const fits = ["Salary", "DateOfBirth", "StreetAddress", "CustomerId"].includes(p.concept) ? p.concept === "StreetAddress" || numeric >= 0.5 : numeric < 0.5;
+    if (said && fits) p.action = "review";
+  };
 
   // Neighbour boosts (e.g., StreetAddress next to City/Postcode, PersonName next to Email)
   const conceptsPresent = new Set(profiles.map((p) => p.concept));
@@ -314,6 +354,7 @@ export function classifyColumns(
       p.confidence = Number(Math.min(1, p.confidence + 0.32).toFixed(2));
       if (p.confidence >= 0.8) p.action = "auto";
     }
+    promote(p);
   }
 
   return profiles;
