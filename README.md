@@ -296,7 +296,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 |---|---|---|
 | `CLOAK_DECISION_METHOD` | `auto` | `logprobs`, `json` or `auto`, as `--decision-method` above |
 | `CLOAK_DECISION_THRESHOLD` | `0.3` | Cloak a word when P(personal) is at least this |
-| `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text |
+| `CLOAK_DECISION_MAX_WORDS` | `15` | Candidate words judged per text, likeliest first; the rest are left to the rules. The Oracle server setup (`deploy/oracle`) uses 40, with 25000 ms and 80 characters for the two settings below |
 | `CLOAK_DECISION_TIMEOUT_MS` | `30000` | Time allowed per word |
 | `CLOAK_DECISION_BUDGET_MS` | `15000` | Time allowed for all the words of one text. Words not judged by then are cloaked as names (or IDs when they have digits); questions already with the model finish and their answers are used next time |
 | `CLOAK_DECISION_CONCURRENCY` | `4` | Questions sent to the decision server at once |
