@@ -6019,3 +6019,45 @@ test("110. Images: a capital I read as a small l is put back, so the surname is 
     assert.equal(decodeText(r.text, state).restored, "Customer: Meera Iyer");
   }
 });
+
+test("111. Document types: the model is asked once per text; failures aren't remembered, policy changes apply at once", async () => {
+  const { cachedDocumentModel, documentGate, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  let calls = 0;
+  let mode: "ok" | "fail" | "none" = "ok";
+  const ask = async () => {
+    calls++;
+    await new Promise((r) => setTimeout(r, 5));
+    if (mode === "fail") throw new Error("down");
+    return mode === "none" ? undefined : { type: "other", confidence: 0.95 };
+  };
+  const model = cachedDocumentModel(ask, { max: 2, ttlMs: 1500 });
+  const [a, b] = await Promise.all([model("note one"), model("note one")]);
+  assert.deepEqual([a, b, await model("note one")], Array(3).fill({ type: "other", confidence: 0.95 }));
+  assert.equal(calls, 1, "asked once, also by two requests at the same time");
+  await model("note two");
+  await model("note three"); // the oldest goes
+  await model("note one");
+  assert.equal(calls, 4);
+  await new Promise((r) => setTimeout(r, 1600));
+  await model("note one");
+  assert.equal(calls, 5, "asked again after its time is up");
+
+  mode = "fail";
+  await assert.rejects(model("other text"), /down/);
+  mode = "none";
+  assert.equal(await model("other text"), undefined);
+  mode = "ok";
+  assert.ok(await model("other text"), "a failure or an empty answer is asked again");
+
+  // the policy is read every time, only the model's answer is remembered
+  calls = 0;
+  let policy = { ...DEFAULT_DOC_POLICY, actions: { ...DEFAULT_DOC_POLICY.actions, other: "allow" as const } as typeof DEFAULT_DOC_POLICY.actions };
+  const gate = documentGate(() => policy, cachedDocumentModel(ask));
+  const text = "Delivery note 14 October\nleave it at the lobby";
+  const first = await gate(text);
+  policy = { ...policy, actions: { ...policy.actions, other: "block" } };
+  const second = await gate(text);
+  assert.equal(calls, 1);
+  assert.notEqual(first.action, "block");
+  assert.equal(second.action, "block", "a stricter policy applies to an image already checked");
+});
