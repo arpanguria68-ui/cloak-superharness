@@ -153,6 +153,9 @@ export function isNameStopword(word: string): boolean {
 /** The text just before a position: a title or a cue is short, and rereading everything per name is slow in a long text */
 const before = (text: string, at: number) => text.slice(Math.max(0, at - 100), at);
 
+/** A first name or surname on the lists, whatever its case */
+export const isKnownName = (word: string): boolean => SURNAMES.has(norm(word)) || nameGender(word) !== null;
+
 export function detectPersonNames(text: string): NameHit[] {
   if (!text || !/[A-Z][a-z]/.test(text)) return [];
   const hits: NameHit[] = [];
