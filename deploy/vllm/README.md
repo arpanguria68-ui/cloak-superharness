@@ -62,4 +62,6 @@ unless you set `CLOAK_DECISION_ALLOW_REMOTE=1`. Do that only for a host you cont
 | `VLLM_GPU_MEMORY` | 0.85 | Share of GPU memory vLLM takes |
 | `VLLM_GPUS` | 1 | GPUs to reserve |
 | `DECISION_CONCURRENCY` (Cloak) | 4 | Raise to 16-64 with vLLM. Keep 1 for llama.cpp on 4 CPU cores. |
-| `DECISION_BUDGET_MS` (Cloak) | 15000 | Time for all questions about one text. Words not answered in time are cloaked. |
+| `DECISION_BUDGET_MS` (Cloak) | 25000 | Time for all questions about one text. Words not answered in time are cloaked. |
+| `DECISION_MAX_WORDS` (Cloak) | 40 | Most words asked about in one text. A GPU has room for more, e.g. 200. |
+| `DECISION_EXCERPT_CHARS` (Cloak) | 80 | Characters shown each side of a word. |
