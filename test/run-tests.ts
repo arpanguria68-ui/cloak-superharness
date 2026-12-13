@@ -5918,6 +5918,11 @@ test("108. Column names are read as words: spellings nobody listed are hidden, c
   const { headerWords } = await import("../src/header-words.js");
   assert.deepEqual(["D.O.B", "A/C No.", "E.Code", "Father's Name", "EMPCODE", "Staff #", "D O B"].map((h) => headerWords(h).join(" ")), ["dob", "ac no", "e code", "father name", "emp code", "staff no", "dob"]);
 
+  assert.deepEqual(headerWords("PANNumber"), ["pan", "number"]);
+  const t0 = Date.now();
+  for (const h of ["A", "a.", "A/C", "a "]) classifyColumns([h.repeat(50_000)], [{ x: "1" }]);
+  assert.ok(Date.now() - t0 < 5000, "a huge header can't hold up the server");
+
   const people = ["Kavya Reddy", "Imran Shaikh", "Leena Thomas"];
   const profile = (h: string, values: string[]) => {
     const rows = values.map((v, i) => ({ "Full Name": people[i], Email: `a${i}@zentrix.in`, [h]: v }));

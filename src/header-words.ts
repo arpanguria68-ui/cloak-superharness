@@ -34,8 +34,9 @@ const PAY_OTHER = new Set(["mode", "date", "day", "status", "type", "method", "g
 /** Lower-case words of a header: "D.O.B" -> dob, "A/C No." -> ac no, "Res. Address" -> res address, "Staff #" -> staff no */
 export function headerWords(header: string): string[] {
   const words = header
+    .slice(0, 200) // a real column name is short; a pasted blob must not cost more
     .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]{2,})([A-Z][a-z])/g, "$1 $2")
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, "$1 ")
     .toLowerCase()
     .replace(/['’]s\b/g, "")
     .replace(/#/g, " no ")
