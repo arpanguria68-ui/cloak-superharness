@@ -5866,3 +5866,49 @@ test("106. Too much text in one request is refused with a clear reason, and neve
     upstream.close();
   }
 });
+
+test("107. A lone first or last name comes back as written, and 'Green Line' is not somebody named Blue Line", async () => {
+  const { detectPersonNames } = await import("../src/names.js");
+  const roundTrip = async (text: string, state = new CloakState({ salt: "short0" })) => {
+    const { cloaked } = await encodeText(text, state);
+    return { cloaked, back: decodeText(cloaked, state).restored, state };
+  };
+
+  // with the full name in the same text, the short one gets the matching word of the stand-in
+  const text = "Priya Sharma, Dev Patel and Neha Bose met Asha Rao. Priya spoke, Dev agreed. Patel and Bose wrote. Priya's bag is here.";
+  const a = await roundTrip(text);
+  assert.equal(a.back, text);
+  assert.ok(!/Priya|Sharma|Dev\b|Patel|Neha|Bose|Asha|Rao/.test(a.cloaked), a.cloaked);
+  const full = a.state.vault.getByReal("PersonName", "Priya Sharma")!.fake;
+  assert.ok(a.cloaked.includes(`${full.split(" ")[0]} spoke`), a.cloaked);
+
+  // two stand-ins with the same first name: the full one is used, so nobody is mistaken for the other
+  const shared = new CloakState({ salt: "shared" });
+  shared.vault.put("Priya Sharma", "Kiara Reddy", "PersonName", "replace");
+  shared.vault.put("Meera Iyer", "Kiara Joshi", "PersonName", "replace");
+  assert.equal((await roundTrip("Priya Sharma met Meera Iyer. Priya left.", shared)).cloaked, "Kiara Reddy met Kiara Joshi. Kiara Reddy left.");
+
+  // later stand-ins don't reuse a word that now means Priya
+  const word = full.split(" ")[0];
+  for (let i = 0; i < 200; i++) {
+    const fake = encodeValue(`Ravi Person${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`, "PersonName", a.state);
+    assert.ok(!fake.split(" ").includes(word), fake);
+  }
+  // forgetting the person forgets the short names too
+  assert.ok(a.state.vault.forget("Priya Sharma") > 0);
+  assert.ok(!a.state.vault.allRecords().some((r) => r.real === "Priya" || r.real === "Priya Sharma"));
+  assert.equal(decodeText(`${word} spoke`, a.state).restored, `${word} spoke`);
+
+  // in a long text the full name may be in another section
+  const long = `${"the report was sent on time and the team met again. ".repeat(900)}Then Fatima left.`;
+  for (const t of [`Fatima Khan called. ${long}`, `${long} It was Fatima Khan.`]) assert.ok((await roundTrip(t)).back === t);
+
+  // a word of a known name inside another name is not that person
+  const other = await roundTrip("Priya Zorvan wrote. We saw Green Zorvan there. Quilla Zorvan agreed.");
+  assert.equal(other.back, "Priya Zorvan wrote. We saw Green Zorvan there. Quilla Zorvan agreed.");
+
+  // things named with a first name; people stay hidden
+  for (const t of ["The Blue Line runs past the Green Line.", "We ate at the Grace Hotel."]) assert.deepEqual(detectPersonNames(t), [], t);
+  assert.equal(detectPersonNames("He met Grace Hall and the Priya Sharma team.").length, 2);
+  assert.equal(detectPersonNames("Ask about the Priya Kapoor file").length, 1);
+});

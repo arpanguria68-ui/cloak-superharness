@@ -54,6 +54,9 @@ export interface VaultOptions {
   persistOldPassphrase?: string;
 }
 
+/** Vault type of a person's short name ("Priya" of "Priya Sharma") and the matching word of their stand-in */
+export const NAME_PART = "PersonNamePart";
+
 export class Vault {
   public salt: string;
   public epoch: string;
@@ -321,7 +324,11 @@ export class Vault {
   forget(value: string): number {
     const k = value.trim().toLowerCase();
     const all = this.allRecords();
-    const keep = all.filter((r) => r.real.trim().toLowerCase() !== k);
+    const dropped = all.filter((r) => r.real.trim().toLowerCase() === k);
+    // a person's short name goes with the person
+    const words = new Set(dropped.flatMap((r) => r.fake.split(/\s+/)));
+    const gone = new Set(dropped);
+    const keep = all.filter((r) => !gone.has(r) && !(r.concept === NAME_PART && words.has(r.fake)));
     if (!k || keep.length === all.length) return 0;
     this.realToRecord.clear();
     this.realValues.clear();

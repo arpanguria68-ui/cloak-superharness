@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
-import { CloakState, hmacKey, stripDigitsPunct } from "./cache.js";
+import { CloakState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
 import { computeSourceDigest, ENCODER_VERSION, verifyPayloadIntegrity } from "./encoder.js";
 import { isNameStopword } from "./names.js";
 import { detectRegexHits } from "./regex.js";
@@ -190,7 +190,7 @@ export function decodeText(
       const unredacted = sections
         .map((s) => {
           const omVault: OpenMasqVault = {};
-          for (const rec of sections.length > 1 ? state.vault.findCandidateFakesForText(s) : records) omVault[rec.fake] = rec.real;
+          for (const rec of sections.length > 1 ? state.vault.findCandidateFakesForText(s) : records) if (rec.concept !== NAME_PART) omVault[rec.fake] = rec.real;
           return unredactReply(s, omVault);
         })
         .join("");
@@ -209,7 +209,7 @@ export function decodeText(
     const hasLongDigits = /\d[\d\s-]{7,}\d/.test(out);
     const fuzzyCandidates = hasLongDigits ? state.vault.allFakesLongestFirst() : records;
     for (const rec of fuzzyCandidates) {
-      if (!rec.fake || rec.fake.startsWith("[")) continue;
+      if (!rec.fake || rec.fake.startsWith("[") || rec.concept === NAME_PART) continue;
 
       if (outLower.includes(rec.fake.toLowerCase())) {
         // Case-insensitive match with optional possessive `'s`

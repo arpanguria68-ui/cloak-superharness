@@ -113,6 +113,17 @@ const LEAD_ONLY = new Set(
   ]
 );
 
+// Last words of things: "the Blue Line", "the Grace Hotel" are nobody, though Blue and Grace are first
+// names. Counts only after "the", and never against a known surname, a title or a cue.
+const THINGS = new Set(
+  [
+    "line", "lines", "loop", "route", "express", "bridge", "tunnel", "river", "valley", "square", "museum", "library",
+    "theatre", "theater", "palace", "festival", "award", "awards", "prize", "cup", "trophy", "league", "project",
+    "programme", "program", "plan", "edition", "app", "book", "show", "movie", "film", "album", "series", "shop", "cafe",
+    "club", "hotel", "restaurant", "building", "mall", "house", "room", "hall", "pass", "ticket", "menu", "button"
+  ]
+);
+
 const CUE_BEFORE =
   /(?:referred\s+by|ref(?:\.|erred)?\s+by|by|from|with|to|contact(?:ed)?|called|met|spoke\s+(?:to|with)|cc|attn:?|attention:?|customer|client|patient|nominee|guardian|applicant|employee|candidate|father|mother|husband|wife|spouse|son\s+of|daughter\s+of|s\/o|d\/o|w\/o|c\/o|name:?)\s+$/i;
 const HONORIFIC_BEFORE = new RegExp(`(?:^|[^A-Za-z])(?:${[...HONORIFICS].join("|")})\\.?\\s+$`, "i");
@@ -185,10 +196,11 @@ export function detectPersonNames(text: string): NameHit[] {
     if (isNonPiiTerm(span, "PERSON")) continue;
 
     const multi = words.length >= 2;
+    const thing = THINGS.has(norm(words[words.length - 1])) && /(?:^|[^A-Za-z])the\s+$/i.test(before(text, tokens[0].start));
     const isName =
       honorific ||
       (multi && SURNAMES.has(norm(words[words.length - 1]))) ||
-      (multi && nameGender(words[0]) !== null) ||
+      (multi && !thing && nameGender(words[0]) !== null) ||
       (multi && cue);
     if (!isName) continue;
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
 import crypto from "node:crypto";
-import { CloakState, hmacKey } from "./cache.js";
+import { CloakState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
@@ -219,6 +219,8 @@ export function encodeValue(
     if (state.vault.isKnownReal(candidate)) continue;
     // 4. nor reuse a word of another real person's name in the same text
     if (concept === "PersonName" && reusesRealNameWord(candidate, opts?.avoidNameWords)) continue;
+    // 5. nor a word that stands for somebody's short name
+    if (concept === "PersonName" && candidate.split(" ").some((w) => state.vault.getByFake(w)?.concept === NAME_PART)) continue;
 
     state.vault.put(real, candidate, concept, handling);
     return candidate;
@@ -232,24 +234,61 @@ export function encodeValue(
 }
 
 // Name part -> fakes of the multi-word person names containing it; rebuilt only when the vault grows
-const partsCache = new WeakMap<object, { size: number; map: Map<string, string[]> }>();
-function personNameParts(state: CloakState): Map<string, string[]> {
+type NameParts = {
+  size: number;
+  map: Map<string, VaultRecord[]>;
+  /** how many stand-in names hold a word */
+  fakeWords: Map<string, number>;
+  /** short names saved so far */
+  saved: number;
+};
+const partsCache = new WeakMap<object, NameParts>();
+function personNameParts(state: CloakState): NameParts {
   const size = state.vault.size();
   const hit = partsCache.get(state.vault);
-  if (hit && hit.size === size) return hit.map;
-  const map = new Map<string, string[]>();
+  if (hit && hit.size === size) return hit;
+  const map = new Map<string, VaultRecord[]>();
+  const fakeWords = new Map<string, number>();
+  let saved = 0;
   for (const rec of state.vault.allRecords()) {
+    if (rec.concept === NAME_PART) saved++;
     if (rec.concept !== "PersonName" || rec.handling !== "replace") continue;
+    for (const w of new Set(nameWords(rec.fake))) fakeWords.set(w, (fakeWords.get(w) ?? 0) + 1);
     const words = rec.real.trim().split(/\s+/);
     if (words.length < 2) continue;
     for (const w of new Set(words.map((x) => x.toLowerCase()).filter((x) => x.length >= 3))) {
       const list = map.get(w) ?? [];
-      if (!list.includes(rec.fake)) list.push(rec.fake);
+      list.push(rec);
       map.set(w, list);
     }
   }
-  partsCache.set(state.vault, { size, map });
-  return map;
+  const parts = { size, map, fakeWords, saved };
+  partsCache.set(state.vault, parts);
+  return parts;
+}
+
+/** Most short names kept: new stand-ins avoid their words, and the pools hold only some 50 first and last names */
+const MAX_NAME_PARTS = 24;
+
+/**
+ * The stand-in for a lone first or last name of a known person: the matching word of their stand-in
+ * ("Priya" -> "Kiara" when "Priya Sharma" -> "Kiara Reddy"), kept in the vault so that it comes back as
+ * written. Null when that word could be taken for someone else.
+ */
+function shortStandIn(word: string, owner: VaultRecord, parts: NameParts, state: CloakState, textLower: string): string | null {
+  const real = owner.real.trim().split(/\s+/);
+  const fake = owner.fake.trim().split(/\s+/);
+  if (fake.length < 2) return null;
+  const w = word.toLowerCase();
+  const part = real[0].toLowerCase() === w ? fake[0] : real[real.length - 1].toLowerCase() === w ? fake[fake.length - 1] : "";
+  const known = state.vault.getByReal(NAME_PART, word);
+  if (known) return known.fake === part ? part : null;
+  if (parts.saved >= MAX_NAME_PARTS || !/^[A-Z][a-z]{2,}$/.test(part) || isNameStopword(part)) return null;
+  if (parts.fakeWords.get(part.toLowerCase()) !== 1 || parts.map.has(part.toLowerCase())) return null;
+  if (state.vault.hasFake(part) || state.vault.isKnownReal(part) || textLower.includes(part.toLowerCase())) return null;
+  state.vault.put(word, part, NAME_PART, "replace");
+  parts.saved++;
+  return part;
 }
 
 interface PreparedText {
@@ -265,7 +304,7 @@ interface PreparedText {
 function knownAsOther(value: string, state: CloakState): boolean {
   if (!state.vault.isKnownReal(value)) return false;
   const v = value.trim().toLowerCase();
-  return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.handling === "replace" && r.real.trim().toLowerCase() === v);
+  return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.concept !== NAME_PART && r.handling === "replace" && r.real.trim().toLowerCase() === v);
 }
 
 // An email address in free text (a UPI id like name@okbank has no dot after the "@" and is not one)
@@ -273,7 +312,22 @@ const EMAIL_SPAN = /(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.
 
 const LONG_URL = /\bhttps?:\/\/[^\s"'<>]{800,}/g;
 
-function prepareText(text: string, state: CloakState, opts?: { identitySeed?: string }): PreparedText {
+/** Is the word next to another capitalised word that could be part of the same name ("Line" in "Green Line")? */
+function insideLongerName(text: string, start: number, end: number, lastName: boolean): boolean {
+  // the first word of a sentence has a capital anyway ("Yesterday Fatima asked"), but before a last name
+  // it is a first name ("Sneha Zorvan agreed")
+  const prev = (lastName ? /(?<![A-Za-z0-9_])([A-Z][a-z]+)[ \t]$/ : /[^\s.!?:][ \t]+([A-Z][a-z]+)[ \t]$/).exec(text.slice(Math.max(0, start - 40), start));
+  const next = /^[ \t]([A-Z][a-z]+)(?![A-Za-z0-9_])/.exec(text.slice(end, end + 40));
+  return [prev, next].some((m) => m !== null && !isNameStopword(m[1]));
+}
+
+type TextOpts = {
+  identitySeed?: string;
+  /** stand-ins of the people named in full anywhere in the text this is a section of */
+  namedInText?: Set<string>;
+};
+
+function prepareText(text: string, state: CloakState, opts?: TextOpts): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
   let matches = 0;
@@ -339,7 +393,7 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
 
   // 1b. Replay every other value the vault already knows
   for (const rec of state.vault.findCandidateRealsForText(working)) {
-    if (rec.real.length < 3 || rec.handling !== "replace") continue;
+    if (rec.real.length < 3 || rec.handling !== "replace" || rec.concept === NAME_PART) continue; // short names: 1c
     const realLower = rec.real.toLowerCase();
     if (!workingLower.includes(realLower)) continue;
 
@@ -368,15 +422,22 @@ function prepareText(text: string, state: CloakState, opts?: { identitySeed?: st
   // 1c. A lone part of a known person's name ("What did Fatima ask for?"). If it belongs to exactly
   //     one person in the vault it becomes that person's fake full name (hidden, and retrieval still
   //     finds them; it decodes to the full real name). Shared by several people: its own fake.
+  //     With the full name in the same text the model knows who is meant: the short form is used, and
+  //     comes back as written. Likewise inside another name ("Green Line" beside "Blue Line", which
+  //     came back as "Green Blue Line").
   const parts = personNameParts(state);
-  if (parts.size > 0) {
+  if (parts.map.size > 0) {
+    const inText = new Set(claimed.map((c) => c.fake));
     for (const m of working.matchAll(/(?<![A-Za-z0-9_'])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g)) {
       const start = m.index!;
       const end = start + m[0].length;
       if (overlapsClaimed(start, end)) continue;
-      const owners = parts.get(m[0].toLowerCase());
+      const owners = parts.map.get(m[0].toLowerCase());
       if (!owners || isNameStopword(m[0])) continue;
-      const fake = owners.length === 1 ? owners[0] : encodeValue(m[0], "PersonName", state);
+      const only = owners.length === 1 ? owners[0] : undefined;
+      const inName = only !== undefined && insideLongerName(working, start, end, only.real.toLowerCase().endsWith(` ${m[0].toLowerCase()}`));
+      const short = only && (inName || inText.has(only.fake) || opts?.namedInText?.has(only.fake)) ? shortStandIn(m[0], only, parts, state, workingLower) : null;
+      const fake = short ?? (only && !inName ? only.fake : encodeValue(m[0], "PersonName", state));
       if (!fake || fake === m[0]) continue;
       claimed.push({ start, end, fake });
       matches++;
@@ -694,11 +755,14 @@ async function sectionsOf(text: string, state: CloakState): Promise<string[]> {
  */
 async function encodeLongText(text: string, state: CloakState, opts?: { identitySeed?: string }): Promise<{ cloaked: string; matchCount: number }> {
   const sections = await sectionsOf(text, state);
+  const namedInText = new Set<string>();
   for (const s of sections) {
     const names = detectPersonNames(s);
     const words = names.flatMap((d) => nameWords(d.match));
     for (const d of names) {
       if (!state.vault.getByReal("PersonName", d.match) && !knownAsOther(d.match, state)) encodeValue(d.match, "PersonName", state, { avoidNameWords: words });
+      const known = state.vault.getByReal("PersonName", d.match);
+      if (known) namedInText.add(known.fake);
     }
     await breathe();
   }
@@ -706,7 +770,7 @@ async function encodeLongText(text: string, state: CloakState, opts?: { identity
   const knownAfter: number[] = [];
   let matchCount = 0;
   for (const s of sections) {
-    const r = await encodeTextUnshielded(s, state, opts);
+    const r = await encodeTextUnshielded(s, state, { ...opts, namedInText });
     out.push(r.cloaked);
     matchCount += r.matchCount;
     knownAfter.push(state.vault.size());
@@ -716,7 +780,7 @@ async function encodeLongText(text: string, state: CloakState, opts?: { identity
   for (let i = 0; order.size && i < out.length - 1; i++) {
     for (const rec of state.vault.findCandidateRealsForText(out[i])) {
       const n = order.get(rec);
-      if (n === undefined || n < knownAfter[i] || rec.handling !== "replace" || rec.real.length < 5 || rec.concept === "PersonName") continue;
+      if (n === undefined || n < knownAfter[i] || rec.handling !== "replace" || rec.real.length < 5 || rec.concept === "PersonName" || rec.concept === NAME_PART) continue;
       if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real)) continue;
       const parts = splitStandalone(out[i], rec.real);
       matchCount += parts.length - 1;
@@ -742,7 +806,7 @@ function splitStandalone(text: string, value: string): string[] {
 async function encodeTextUnshielded(
   text: string,
   state: CloakState,
-  opts?: { identitySeed?: string }
+  opts?: TextOpts
 ): Promise<{ cloaked: string; matchCount: number }> {
   if (!text || !text.trim()) return { cloaked: text, matchCount: 0 };
   const prep = prepareText(text, state, opts);
