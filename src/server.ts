@@ -31,7 +31,7 @@ import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
 import { cachedOcr, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
-import { DOC_TYPES, classifyDocument, decideDocument, documentGate, documentModelFromEnv, validateDocPolicy, type DocModel } from "./documents.js";
+import { DOC_TYPES, cachedDocumentModel, classifyDocument, decideDocument, documentGate, documentModelFromEnv, validateDocPolicy, type DocModel } from "./documents.js";
 import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -226,7 +226,8 @@ export function createApp(opts?: {
     fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
   };
   // what kind of document an image is, and what the admin allows for it (documents.ts)
-  const documentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? documentModelFromEnv(process.env));
+  const askDocumentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? documentModelFromEnv(process.env));
+  const documentModel = askDocumentModel && cachedDocumentModel(askDocumentModel);
   const documents = documentGate(() => guardStore.getDocumentPolicy(), documentModel, (e) => console.warn(`[cloak] Document model: ${e.message}`));
   const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
   // one stable entry point for the gateway, MCP and the workbench, following the rules as they are saved

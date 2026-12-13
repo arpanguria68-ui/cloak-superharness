@@ -368,6 +368,43 @@ export function openAiDocumentModel(opts: { baseUrl: string; model: string; apiK
   };
 }
 
+/**
+ * The document model's answers, remembered by the text's hash: a chat sends every earlier image again
+ * with each new message, and asking takes seconds on a small server. Kept in memory only, without the
+ * text, at most `max` answers for `ttlMs` (as long as cachedOcr keeps the reading). Only the model's
+ * answer is kept: the rules and the policy are applied afresh each time. A failed call or an answer
+ * that made no sense is not remembered.
+ */
+export function cachedDocumentModel(model: DocModel, opts: { max?: number; ttlMs?: number } = {}): DocModel {
+  const max = opts.max ?? 500;
+  const ttl = opts.ttlMs ?? 30 * 60_000;
+  const seen = new Map<string, { at: number; answer: ReturnType<DocModel> }>();
+  return async (text) => {
+    const k = crypto.createHash("sha256").update(text).digest("base64url");
+    const hit = seen.get(k);
+    if (hit && Date.now() - hit.at < ttl) {
+      seen.delete(k); // most recently used last
+      seen.set(k, hit);
+      return hit.answer;
+    }
+    const entry = { at: Date.now(), answer: model(text) };
+    seen.delete(k);
+    seen.set(k, entry);
+    if (seen.size > max) seen.delete(seen.keys().next().value!);
+    const forget = () => {
+      if (seen.get(k) === entry) seen.delete(k);
+    };
+    try {
+      const answer = await entry.answer;
+      if (!answer) forget();
+      return answer;
+    } catch (e) {
+      forget();
+      throw e;
+    }
+  };
+}
+
 /** Rules first; the model only when the rules aren't sure. A model that fails leaves the rules' answer. */
 export async function classifyDocument(text: string, opts: { model?: DocModel; minConfidence?: number; onError?: (e: Error) => void } = {}): Promise<DocClass> {
   const ruled = classifyByRules(text);
