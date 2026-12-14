@@ -34,7 +34,7 @@ import { combineDetectors } from "./prompt-models.js";
 import { blockGuardRules, describeUserRules, hiddenWordsTableSeeder, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
 
 const VERSION = "0.2.0";
-const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloak built in
+const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloaky built in
 
 Usage: cloak-chat [options]
 
@@ -65,7 +65,7 @@ Inside the chat: /help /cloaked /why /tools /stats /reset /exit`;
 
 const COMMANDS = `/cloaked  show the last message and reply exactly as the provider saw them
 /why      what the decision model judged in your last message (word, P(personal), kind, method, time)
-/tools    the Cloak tools the model can use
+/tools    the Cloaky tools the model can use
 /stats    vault size, decision method, totals
 /reset    start a new conversation (the vault and its fakes stay)
 /exit     quit`;
@@ -149,7 +149,7 @@ type Msg = { role: string; content: string | null; tool_calls?: Array<{ id: stri
 const SYSTEM =
   "You are a helpful assistant. Personal data in this conversation has been replaced with consistent, realistic stand-ins by a privacy layer: " +
   "treat the names, numbers and emails you see as real and use them as they are; never ask for the real values. " +
-  "You can read files only with the Cloak tools (list_files, inspect_file, cloak_file). To give the user a file with the real values, use reveal_to_file.";
+  "You can read files only with the Cloaky tools (list_files, inspect_file, cloak_file). To give the user a file with the real values, use reveal_to_file.";
 
 export interface ChatSession {
   send(text: string): Promise<{ reply: string; cloakedIn: string; cloakedOut: string; traces: DecisionTrace[]; toolCalls: string[]; decisionError?: string }>;
@@ -325,7 +325,7 @@ async function main() {
       return;
     }
     const found = last.traces.filter((t) => t.pPersonal >= a.threshold).length;
-    if (last.decisionError) console.log(`  [decision model failed: ${last.decisionError}; only Cloak's rules cloaked this message]`);
+    if (last.decisionError) console.log(`  [decision model failed: ${last.decisionError}; only Cloaky's rules cloaked this message]`);
     if (decider) console.log(`  [decision model: ${found} of ${last.traces.length} words cloaked${last.traces[0] ? `, ${last.traces[0].method}` : ""}${last.toolCalls.length ? ` · tools: ${last.toolCalls.join(", ")}` : ""}]`);
     else if (last.toolCalls.length) console.log(`  [tools: ${last.toolCalls.join(", ")}]`);
     console.log(`\n${last.reply}\n`);

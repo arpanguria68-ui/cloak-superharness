@@ -1,7 +1,7 @@
 {
   "realm": "cloak",
   "enabled": true,
-  "displayName": "Cloak",
+  "displayName": "Cloaky",
   "sslRequired": "external",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
@@ -12,7 +12,7 @@
   "clients": [
     {
       "clientId": "cloak-web",
-      "name": "Cloak",
+      "name": "Cloaky",
       "enabled": true,
       "protocol": "openid-connect",
       "publicClient": false,

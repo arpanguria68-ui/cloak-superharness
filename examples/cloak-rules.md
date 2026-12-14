@@ -1,6 +1,6 @@
-# Cloak rules
+# Cloaky rules
 
-Your own rules for Cloak. Point Cloak at this file with `CLOAK_RULES_FILE=examples/cloak-rules.md`
+Your own rules for Cloaky. Point Cloaky at this file with `CLOAK_RULES_FILE=examples/cloak-rules.md`
 (or `cloak-chat --rules examples/cloak-rules.md`) and restart it. Only the four headings below are
 read; everything else, like this paragraph, is ignored.
 
@@ -21,7 +21,7 @@ Words the local models should never hide, such as your own product names. The bu
 (emails, phone numbers, IDs...) still apply to them.
 
 - Northwind
-- Cloak
+- Cloaky
 
 ## Block
 

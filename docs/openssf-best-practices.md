@@ -54,7 +54,7 @@ Project URL: `https://github.com/arpanguria68-ui/cloak-superharness`
 | Secure development knowledge | Met | Threat model and scope in `SECURITY.md` |
 | Uses standard, public cryptography | Met | Node `crypto` (AES-256-GCM, scrypt, SHA-256, HMAC); no home-made crypto |
 | Delivery protected against MITM | Met | GitHub over HTTPS; images pinned by digest; actions pinned by commit |
-| No unpatched known vulnerabilities older than 60 days | Met | Dependabot alerts and weekly update PRs. Open: GHSA-2756-j7rr-9464 (unzipper, published 2026-12-07) via exceljs; it affects only unzipper's extract-to-disk, which Cloak never calls, and unzipper 0.12 breaks exceljs's streaming reader (test 96). Move once exceljs ships a fix. |
+| No unpatched known vulnerabilities older than 60 days | Met | Dependabot alerts and weekly update PRs. Open: GHSA-2756-j7rr-9464 (unzipper, published 2026-12-07) via exceljs; it affects only unzipper's extract-to-disk, which Cloaky never calls, and unzipper 0.12 breaks exceljs's streaming reader (test 96). Move once exceljs ships a fix. |
 | No leaked credentials | Met | GitHub secret scanning and push protection on |
 | Static analysis | Met | CodeQL (`security-extended`) on every pull request and weekly |
 | Dynamic analysis | Met | Integration tests drive the HTTP server, auth, guest isolation and SSRF guards end to end |

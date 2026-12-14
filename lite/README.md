@@ -1,23 +1,23 @@
-# Cloak Lite
+# Cloaky Lite
 
 One local binary (about 5 MB, no runtime) that swaps personal data for consistent stand-ins before
 anything reaches an AI service, and puts the real values back in the reply. Use it on its own, or in
-front of a Cloak server so that what the rules catch never leaves your machine, even to Cloak.
+front of a Cloaky server so that what the rules catch never leaves your machine, even to Cloaky.
 
 ```
 your app ──► cloak-lite (this PC) ──► provider             (rules only)
-your app ──► cloak-lite (this PC) ──► Cloak server ──► provider   (rules here, models there)
+your app ──► cloak-lite (this PC) ──► Cloaky server ──► provider   (rules here, models there)
 ```
 
 ## What it catches
 
-The Cloak server's pattern rules: emails, phone numbers, card numbers (Luhn-checked), IBAN
+The Cloaky server's pattern rules: emails, phone numbers, card numbers (Luhn-checked), IBAN
 (checksum), PAN, GSTIN, IFSC, Aadhaar, UPI IDs, vehicle numbers, IP addresses, URLs, passport
 numbers and PIN codes. Credentials (private keys, JWTs, cloud and Git tokens, connection-string
 passwords, `password=...`) are removed and never put back.
 
 Names are not found by rules. List the ones that matter (people, clients, projects) with `--terms
-FILE` (one per line) or `CLOAK_LITE_TERMS="Asha Verma,Project Falcon"`, or run behind a Cloak
+FILE` (one per line) or `CLOAK_LITE_TERMS="Asha Verma,Project Falcon"`, or run behind a Cloaky
 server, whose models find the rest.
 
 Stand-ins keep their shape: a card stays a valid card number, a Gmail address stays on gmail.com, a
@@ -30,7 +30,7 @@ phone stays a phone. The same value always gets the same stand-in (keyed HMAC-SH
 # local endpoint for any OpenAI or Anthropic client: base URL http://127.0.0.1:8790/v1
 cloak-lite serve                                   # → https://api.openai.com/v1, your app's key is passed on
 cloak-lite serve --upstream https://api.anthropic.com/v1
-cloak-lite serve --server https://cloak.example.com      # through your Cloak server; use your Cloak key
+cloak-lite serve --server https://cloak.example.com      # through your Cloaky server; use your Cloaky key
 cloak-lite serve --key-env OPENAI_API_KEY          # key from an env variable instead of the app's
 
 # files

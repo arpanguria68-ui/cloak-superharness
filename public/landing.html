@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cloak: give AI the work, not the names</title>
-  <meta name="description" content="Cloak swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply. Request access to the invited beta." />
+  <title>Cloaky: give AI the work, not the names</title>
+  <meta name="description" content="Cloaky swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply. Request access to the invited beta." />
   <meta name="theme-color" content="#ffffff" />
   <link rel="stylesheet" href="/landing.css" />
   <script src="/landing.js"></script>
@@ -13,7 +13,7 @@
 <a class="skip" href="#access">Skip to the request form</a>
 
 <header class="bar wrap">
-  <a class="mark" href="/" aria-label="Cloak, top of page">CLOAK</a>
+  <a class="mark" href="/" aria-label="Cloaky, top of page">CLOAKY</a>
   <nav aria-label="Page">
     <a class="wide" href="#how">How it works</a>
     <a class="wide" href="#swaps">What it swaps</a>
@@ -28,7 +28,7 @@
     <h1 data-rise>Give AI the work, not the names</h1>
 
     <div class="hero-side" data-rise style="--i:1">
-      <p class="lead">Cloak swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply.</p>
+      <p class="lead">Cloaky swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply.</p>
       <a class="button" href="#access">Request access</a>
     </div>
 
@@ -75,7 +75,7 @@
           <div><dt>Balance</dt><dd>₹48,200</dd></div>
         </dl>
       </div>
-      <p class="clause">Then Cloak swaps the private parts.</p>
+      <p class="clause">Then Cloaky swaps the private parts.</p>
     </div>
     <div class="field f-pale">
       <div class="record" data-ui data-reveal style="--i:2">
@@ -126,7 +126,7 @@
 export ANTHROPIC_AUTH_TOKEN="ck_..."
 claude</code></pre>
         </div>
-        <div class="say"><h3>Coding assistants</h3><p>Two settings send Claude Code through Cloak. Prompts, files and command output are swapped on the way out. Cursor, VS Code and Codex can connect as well.</p></div>
+        <div class="say"><h3>Coding assistants</h3><p>Two settings send Claude Code through Cloaky. Prompts, files and command output are swapped on the way out. Cursor, VS Code and Codex can connect as well.</p></div>
       </div>
       <div class="step">
         <div class="frag" data-ui>
@@ -138,18 +138,18 @@ client = OpenAI(
     api_key="ck_...",
 )</code></pre>
         </div>
-        <div class="say"><h3>Your own apps</h3><p>Change the address and the key, and leave the rest of your code as it is. Cloak answers the way the OpenAI and Anthropic services do, streaming included.</p></div>
+        <div class="say"><h3>Your own apps</h3><p>Change the address and the key, and leave the rest of your code as it is. Cloaky answers the way the OpenAI and Anthropic services do, streaming included.</p></div>
       </div>
       <div class="step">
         <div class="frag" data-ui>
           <p class="frag-title">Add custom connector</p>
           <dl class="connector">
-            <div><dt>Name</dt><dd>Cloak</dd></div>
+            <div><dt>Name</dt><dd>Cloaky</dd></div>
             <div><dt>Address</dt><dd><span data-origin>https://cloak.example.com</span>/mcp</dd></div>
-            <div><dt>Sign in</dt><dd>With your Cloak account</dd></div>
+            <div><dt>Sign in</dt><dd>With your Cloaky account</dd></div>
           </dl>
         </div>
-        <div class="say"><h3>Claude and ChatGPT</h3><p>Add Cloak as a connector and ask about files you keep in it. The assistant reads the swapped copy. What you type straight into the chat doesn't pass through Cloak.</p></div>
+        <div class="say"><h3>Claude and ChatGPT</h3><p>Add Cloaky as a connector and ask about files you keep in it. The assistant reads the swapped copy. What you type straight into the chat doesn't pass through Cloaky.</p></div>
       </div>
     </div>
   </section>
@@ -157,8 +157,8 @@ client = OpenAI(
   <section id="questions" class="wrap questions" aria-labelledby="qTitle">
     <h2 id="qTitle" data-reveal>Fair questions</h2>
     <div class="tiles">
-      <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. Cloak combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
-      <details name="faq" data-reveal><summary>Where are my real values kept?</summary><p>On the Cloak server, encrypted, in a store that belongs to your account. Other accounts can't read it, and you can clear it at any time. Whoever runs the server holds its keys. To hold them yourself, run your own copy.</p></details>
+      <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. Cloaky combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
+      <details name="faq" data-reveal><summary>Where are my real values kept?</summary><p>On the Cloaky server, encrypted, in a store that belongs to your account. Other accounts can't read it, and you can clear it at any time. Whoever runs the server holds its keys. To hold them yourself, run your own copy.</p></details>
       <details name="faq" data-reveal><summary>Which AI models can I use?</summary><p>OpenAI, Anthropic, and any service with an OpenAI-compatible address. You add your own key for it, which is stored encrypted and never shown again.</p></details>
       <details name="faq" data-reveal><summary>Does it slow things down?</summary><p>A little. A short message usually takes a couple of seconds longer. Long messages take more, and the beta runs on one modest server.</p></details>
       <details name="faq" data-reveal><summary>What files can it read?</summary><p>Excel, CSV, JSON, XML, plain text and SQL dumps. It can also cover personal details it finds in pictures of documents.</p></details>
@@ -192,7 +192,7 @@ client = OpenAI(
 </main>
 
 <footer class="wrap foot">
-  <p>Cloak, a privacy gateway for AI</p>
+  <p>Cloaky, a privacy gateway for AI</p>
   <nav aria-label="Footer"><a href="/source">Source code</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/signin">Sign in</a></nav>
   <p>Invited beta, 2026</p>
 </footer>

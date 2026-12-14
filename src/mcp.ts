@@ -120,7 +120,7 @@ const LOCAL_TOOLS: Tool[] = [
     name: "cloak_file",
     title: "Read a file with personal data hidden",
     description:
-      "Read a spreadsheet or text file from a folder shared with Cloak (xlsx, csv, tsv, json, xml, sql, txt, md). " +
+      "Read a spreadsheet or text file from a folder shared with Cloaky (xlsx, csv, tsv, json, xml, sql, txt, md). " +
       "Names, emails, phones, IDs, account numbers and other personal values are replaced with consistent fakes, " +
       "and amounts become ranges, so you can analyse the data without seeing the real values. " +
       "The same real value always gets the same fake, so totals, joins and comparisons still work.",
@@ -156,23 +156,23 @@ const LOCAL_TOOLS: Tool[] = [
   },
   {
     name: "cloak_status",
-    title: "Cloak status",
-    description: "Show the shared folders, the wrapped server's tools and how many values Cloak is protecting.",
+    title: "Cloaky status",
+    description: "Show the shared folders, the wrapped server's tools and how many values Cloaky is protecting.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
     name: "list_files",
-    title: "List files Cloak can read",
-    description: "List the files in the folders shared with Cloak (names, sizes, dates; no contents). Results saved with reveal_to_file appear here too.",
+    title: "List files Cloaky can read",
+    description: "List the files in the folders shared with Cloaky (names, sizes, dates; no contents). Results saved with reveal_to_file appear here too.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
     name: "inspect_file",
-    title: "Show how Cloak will treat each column",
+    title: "Show how Cloaky will treat each column",
     description:
-      "List the columns of a spreadsheet in a shared folder with the type Cloak detected, how sure it is, how the column " +
+      "List the columns of a spreadsheet in a shared folder with the type Cloaky detected, how sure it is, how the column " +
       "will be handled, and the shape of its values (A = letter, 0 = digit). No real values are returned. Use it before " +
       "cloak_file when the user wants to choose which columns are hidden, kept, generalised or removed.",
     inputSchema: {
@@ -217,7 +217,7 @@ const LOCAL_TOOLS: Tool[] = [
     name: "ask_column_rules",
     title: "Ask the user how to treat columns",
     description:
-      "Ask the user directly (a form in their app, not through you) how to treat the columns Cloak is unsure about, or all " +
+      "Ask the user directly (a form in their app, not through you) how to treat the columns Cloaky is unsure about, or all " +
       "columns. Their answers are saved like set_column_rules. If their app cannot show forms, you get the list of columns " +
       "to ask about in the chat instead.",
     inputSchema: {
@@ -235,7 +235,7 @@ const LOCAL_TOOLS: Tool[] = [
     name: "compliance_report",
     title: "Compliance report",
     description:
-      "Summarise, without any values, which kinds of personal data Cloak has protected in this session, grouped by " +
+      "Summarise, without any values, which kinds of personal data Cloaky has protected in this session, grouped by " +
       "identifier type and by regulation (HIPAA Safe Harbor categories, GDPR, PCI DSS, DPDP and others).",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
@@ -244,9 +244,9 @@ const LOCAL_TOOLS: Tool[] = [
 const LOCAL_NAMES = new Set(LOCAL_TOOLS.map((t) => t.name));
 
 const INSTRUCTIONS =
-  "Cloak hides personal data. Names, emails, phone numbers, IDs and amounts in tool results are consistent fakes " +
+  "Cloaky hides personal data. Names, emails, phone numbers, IDs and amounts in tool results are consistent fakes " +
   "(the same person always has the same fake). Use those values exactly as given, including in later tool calls: " +
-  "Cloak turns them back into the real values before the wrapped tool runs. Never guess or ask for the real values. " +
+  "Cloaky turns them back into the real values before the wrapped tool runs. Never guess or ask for the real values. " +
   "When the user needs a document with the real details, write it with the fake values and save it with reveal_to_file.";
 
 class ToolError extends Error {}
@@ -325,32 +325,32 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   let downstreamNames = new Map<string, string>();
 
   const server = new Server(
-    { name: "cloak", title: "Cloak privacy layer", version: opts.version ?? "0.1.0" },
+    { name: "cloak", title: "Cloaky privacy layer", version: opts.version ?? "0.1.0" },
     { capabilities: { tools: { listChanged: true } }, instructions: INSTRUCTIONS }
   );
 
   // ------------------------------------------------------------- paths
 
   function resolveExisting(p: string): string {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloak. Start it with --root <folder>.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
     // Refuse paths outside the shared folders before touching the disk, so the answer never says
     // whether a file outside them exists
-    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloak.");
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloaky.");
     let real: string;
     try {
       real = fs.realpathSync(abs);
     } catch {
       throw new ToolError(`File not found: ${p}`);
     }
-    if (!roots.some((r) => isInside(r, real))) throw new ToolError("That path is outside the folders shared with Cloak.");
+    if (!roots.some((r) => isInside(r, real))) throw new ToolError("That path is outside the folders shared with Cloaky.");
     return real;
   }
 
   function resolveTarget(p: string): string {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloak. Start it with --root <folder>.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
-    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloak.");
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloaky.");
     let dir: string;
     try {
       dir = fs.realpathSync(path.dirname(abs));
@@ -358,7 +358,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       throw new ToolError(`Folder not found: ${path.dirname(p)}`);
     }
     const target = path.join(dir, path.basename(abs));
-    if (!roots.some((r) => isInside(r, target)) || target === dir) throw new ToolError("That path is outside the folders shared with Cloak.");
+    if (!roots.some((r) => isInside(r, target)) || target === dir) throw new ToolError("That path is outside the folders shared with Cloaky.");
     if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) throw new ToolError("Refusing to write through a symbolic link.");
     return target;
   }
@@ -370,7 +370,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const ev = dataRules.length ? evaluateText(input, "data", dataRules) : { text: input, findings: [], blocked: false, blockedBy: undefined };
     stats.guardFindings += ev.findings.length;
     call.guardFindings += ev.findings.length;
-    if (ev.blocked) throw new ToolError(`[Withheld by Cloak guardrail: ${ev.blockedBy?.name}]`);
+    if (ev.blocked) throw new ToolError(`[Withheld by Cloaky guardrail: ${ev.blockedBy?.name}]`);
     const t = ev.text;
     const trimmed = t.trim();
     if (trimmed.startsWith("[")) {
@@ -422,7 +422,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   }
 
   async function cloakResult(res: CallToolResult): Promise<CallToolResult> {
-    const withheld = (what: string) => ({ type: "text" as const, text: `[${what} withheld by Cloak]` });
+    const withheld = (what: string) => ({ type: "text" as const, text: `[${what} withheld by Cloaky]` });
     const content: CallToolResult["content"] = [];
     for (const item of res.content ?? []) {
       if (item.type === "text") content.push({ ...item, text: await cloakData(item.text) });
@@ -466,7 +466,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       return {
         ...rest,
         name,
-        description: `${t.description ?? ""}\n\n(Through Cloak: personal data in the result is replaced with consistent fakes; pass those fakes back as-is and Cloak restores them for this tool.)`.trim()
+        description: `${t.description ?? ""}\n\n(Through Cloaky: personal data in the result is replaced with consistent fakes; pass those fakes back as-is and Cloaky restores them for this tool.)`.trim()
       };
     });
     downstreamNames = new Map([...names].filter(([n]) => exposed.some((t) => t.name === n)));
@@ -536,7 +536,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const identifying = p.tier >= 3 && p.handling !== "passthrough" && p.concept !== "FreeText" && p.action !== "ignore";
     if (r.action === "keep" && (enforced || identifying || modelFlagged)) {
       const why = modelFlagged && !identifying && !enforced ? "the local model flagged it as personal data" : `detected as ${labelFor(p.concept)}`;
-      return `${why}; sending it unmasked is not allowed by the Cloak policy`;
+      return `${why}; sending it unmasked is not allowed by the Cloaky policy`;
     }
     if ((r.action === "cloak" || r.action === "generalise") && p.handling === "suppress") return `${labelFor(p.concept)} is always removed`;
     return null;
@@ -572,7 +572,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const rule: ColumnRule = { action: raw.action, ...(raw.type ? { concept: raw.type } : {}), source: "user" };
       let why = refusal(p, rule, flagged.has(raw.column));
       if (!why && rule.action === "keep" && !opts.allowKeepSensitive && (await looksPersonal(raw.column))) {
-        why = "its values look like personal data; sending it unmasked is not allowed by the Cloak policy";
+        why = "its values look like personal data; sending it unmasked is not allowed by the Cloaky policy";
       }
       if (why) refused.push(`${raw.column}: ${why}`);
       else accepted[raw.column] = rule;
@@ -613,7 +613,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   }
 
   function listFiles(): CallToolResult {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloak.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky.");
     const out = roots.map((root) => ({
       folder: roots.length > 1 ? root : undefined,
       files: fs.readdirSync(root, { withFileTypes: true })
@@ -678,7 +678,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       properties[`c${i}`] = {
         type: "string",
         title: p.name,
-        description: `Cloak thinks: ${labelFor(p.concept)} (${Math.round(p.confidence * 100)}% sure). Values look like: ${(shapes.get(p.name) ?? []).join("  |  ")}`,
+        description: `Cloaky thinks: ${labelFor(p.concept)} (${Math.round(p.confidence * 100)}% sure). Values look like: ${(shapes.get(p.name) ?? []).join("  |  ")}`,
         oneOf: ACTION_CHOICES,
         default: "cloak"
       };
@@ -687,7 +687,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     ruleStats.asked++;
     const res = await server.elicitInput({
       mode: "form",
-      message: `How should Cloak treat ${targets.length} column(s) of ${name} (sheet "${t.sheetName}")? The AI model never sees these values or this form.`,
+      message: `How should Cloaky treat ${targets.length} column(s) of ${name} (sheet "${t.sheetName}")? The AI model never sees these values or this form.`,
       requestedSchema: { type: "object", properties } as never
     });
     if (res.action !== "accept" || !res.content) return "The user did not choose; uncertain columns stay scanned cell by cell.";
@@ -712,7 +712,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       lines.push(
         `${t.sheetName}: the user's app cannot show forms. Ask the user in the chat how to treat these columns ` +
           `(cloak, keep, generalise or remove), then call set_column_rules with their answers:\n` +
-          cols.map((c) => `- ${c.column}: Cloak thinks ${c.detected} (${c.certainty}), looks like ${c.looksLike.join(" | ")}`).join("\n")
+          cols.map((c) => `- ${c.column}: Cloaky thinks ${c.detected} (${c.certainty}), looks like ${c.looksLike.join(" | ")}`).join("\n")
       );
     }
     return text(lines.join("\n\n"));
@@ -734,7 +734,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const shown = body.length > MAX_CHARS ? body.slice(0, MAX_CHARS) : body;
       return text(`[File: ${name} (${shown.length < body.length ? `first ${MAX_CHARS} of ` : ""}${body.length} characters)]\n${shown}`);
     }
-    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Cloak reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, txt and md.");
+    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Cloaky reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, txt and md.");
 
     const tables = await ingestAnyInput(fs.readFileSync(real), name);
     const wanted = pickSheets(tables, args.sheet);
@@ -744,7 +744,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const pre = guardRequest("", limited, rules);
     stats.guardFindings += pre.report.totalFindings;
     call.guardFindings += pre.report.totalFindings;
-    if (pre.report.blocked) throw new ToolError(`[Withheld by Cloak guardrail: ${pre.report.blockedBy}]`);
+    if (pre.report.blocked) throw new ToolError(`[Withheld by Cloaky guardrail: ${pre.report.blockedBy}]`);
 
     const parts: string[] = [];
     for (let i = 0; i < pre.tables.length; i++) {
@@ -759,20 +759,20 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const out = await engine.cloakTable(t, { columnRules });
       const csv = serializeToCsv(out.columns.map((c) => c.name), out.cloakedRows);
       parts.push(renderSheet(name, wanted[i].sheetName, csv, out.cloakedRows.length, wanted[i].rows.length));
-      if (fromUser || fromModel) parts.push(`[Cloak column rules: ${fromUser} set by the user, ${fromModel} from the local model]`);
+      if (fromUser || fromModel) parts.push(`[Cloaky column rules: ${fromUser} set by the user, ${fromModel} from the local model]`);
       const open = unsure().filter((p) => !columnRules[p.name]);
       const scanned = open.filter((p) => p.action === "ignore").map((p) => p.name);
       const probable = open.filter((p) => p.action !== "ignore").map((p) => `${p.name} as ${labelFor(p.concept)}`);
       if (scanned.length > 0 || probable.length > 0) {
         parts.push(
-          `[Cloak is not sure about some columns.` +
+          `[Cloaky is not sure about some columns.` +
             (scanned.length ? ` Scanned cell by cell (only values that look personal are swapped): ${scanned.join(", ")}.` : "") +
             (probable.length ? ` Swapped by their probable type: ${probable.join(", ")}.` : "") +
             ` The user can decide with ask_column_rules or set_column_rules.]`
         );
       }
     }
-    if (pre.report.totalFindings > 0) parts.push(`[Cloak guardrails: ${pre.report.totalFindings} finding(s) in the data were redacted or flagged]`);
+    if (pre.report.totalFindings > 0) parts.push(`[Cloaky guardrails: ${pre.report.totalFindings} finding(s) in the data were redacted or flagged]`);
     return text(parts.join("\n\n"));
   }
 
@@ -850,7 +850,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       if (local ? !permitted(name) : await deniedWrapped(name)) {
         stats.denied++;
         outcome = "denied";
-        res = text(`The tool "${name}" is blocked by the Cloak policy set by your administrator.`, true);
+        res = text(`The tool "${name}" is blocked by the Cloaky policy set by your administrator.`, true);
       } else if (name === "cloak_file") res = await cloakFile(args);
       else if (name === "reveal_to_file") res = revealToFile(args);
       else if (name === "cloak_status") res = await status();
@@ -862,13 +862,13 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       else res = await callDownstream(name, args);
     } catch (err) {
       if (err instanceof ToolError) {
-        outcome = err.message.startsWith("[Withheld by Cloak guardrail") ? "guardrail_blocked" : "error";
+        outcome = err.message.startsWith("[Withheld by Cloaky guardrail") ? "guardrail_blocked" : "error";
         res = text(err.message, true);
       } else {
         // unexpected errors: no message (it may hold file contents or real values)
         console.error("[cloak-mcp]", err);
         outcome = "error";
-        res = text("Cloak could not complete this call. See the Cloak server log for details.", true);
+        res = text("Cloaky could not complete this call. See the Cloaky server log for details.", true);
       }
     }
     if (outcome === "ok" && res.isError) outcome = "error";

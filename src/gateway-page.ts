@@ -11,18 +11,18 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cloak gateway</title>
+<title>Cloaky gateway</title>
 <link rel="stylesheet" href="/chat.css">
 </head>
 <body>
 <main>
   <header>
-    <h1>Cloak gateway</h1>
+    <h1>Cloaky gateway</h1>
     <p class="lede">Names, emails, phone numbers and other private details are swapped for stand-ins before the AI service sees them. Replies come back with the real ones.</p>
   </header>
 
   <form id="connect" class="card" autocomplete="off">
-    <label for="key">Your Cloak key</label>
+    <label for="key">Your Cloaky key</label>
     <p class="hint">The <code>ck_</code> key the gateway printed when it started. Run <code>cloak-gateway list</code> to see it again.</p>
     <div class="row">
       <input id="key" type="password" placeholder="ck_..." spellcheck="false" required>

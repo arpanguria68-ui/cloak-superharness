@@ -1803,7 +1803,7 @@ function renderWords(data) {
   badge.textContent = parts.length ? parts.join(" · ") : "Nothing set yet";
   badge.className = `badge ${parts.length ? "ok" : "muted"}`;
   const notes = [];
-  if (data.savedTo === "memory") notes.push("Changes last until Cloak restarts. Use “Download as file” to keep a copy.");
+  if (data.savedTo === "memory") notes.push("Changes last until Cloaky restarts. Use “Download as file” to keep a copy.");
   if (!data.checker && data.guidance) notes.push("Notes for the checker are saved but not used: no local checker model is switched on.");
   setWordsStatus(notes.join(" "));
 }
@@ -1829,7 +1829,7 @@ async function saveWords(body, doneMsg) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return setWordsStatus(data.error || "Couldn't save. Please try again.", "error");
   renderWords(data);
-  setWordsStatus(`${doneMsg} Cloak uses them from now on.${data.savedTo === "memory" ? " (Until Cloak restarts.)" : ""}`, "ok");
+  setWordsStatus(`${doneMsg} Cloaky uses them from now on.${data.savedTo === "memory" ? " (Until Cloaky restarts.)" : ""}`, "ok");
 }
 
 wordsEl("wordsSaveBtn")?.addEventListener("click", () => saveWords(wordsFields(), "Saved."));
@@ -2259,14 +2259,14 @@ document.getElementById("gwKeyBtn")?.addEventListener("click", async () => {
   document.getElementById("gwSnippet").textContent = [
     "# Python (pip install openai)",
     "from openai import OpenAI",
-    `client = OpenAI(base_url="${GW.baseUrl}", api_key="<your Cloak key>")`,
+    `client = OpenAI(base_url="${GW.baseUrl}", api_key="<your Cloaky key>")`,
     'r = client.chat.completions.create(model="default", messages=[{"role": "user", "content": "Hello"}])',
     "print(r.choices[0].message.content)",
     "",
     "# Any other app: set the OpenAI base URL to the endpoint above and paste the key.",
     "",
     "# MCP (Claude Code, Cursor, any Streamable HTTP client):",
-    `#   URL ${GW.baseUrl.replace(/\/v1$/, "")}/mcp   header Authorization: Bearer <your Cloak key>`,
+    `#   URL ${GW.baseUrl.replace(/\/v1$/, "")}/mcp   header Authorization: Bearer <your Cloaky key>`,
     `# Upload a file for cloak_file: curl -H "Authorization: Bearer <key>" -F file=@data.xlsx ${GW.baseUrl}/workspace/files`
   ].join("\n");
   document.getElementById("gwSecretBox").hidden = false;
@@ -2302,7 +2302,7 @@ document.getElementById("gatewayCard")?.addEventListener("click", async (e) => {
       gwStatus("Couldn't copy. Select the text and copy it yourself.", "error");
     }
   } else if (delConn) {
-    if (!window.confirm(`Remove connection ${delConn.dataset.name}? Its stored API key is deleted and every Cloak key that sends to it stops working. This can't be undone.`)) return;
+    if (!window.confirm(`Remove connection ${delConn.dataset.name}? Its stored API key is deleted and every Cloaky key that sends to it stops working. This can't be undone.`)) return;
     const res = await fetch(`/api/gateway/connections/${encodeURIComponent(delConn.dataset.delconn)}`, { method: "DELETE" });
     const data = await res.json().catch(() => ({}));
     gwStatus(res.ok ? `Removed ${delConn.dataset.name}.` : data.error || "Remove failed.", res.ok ? "ok" : "error");
@@ -2355,7 +2355,7 @@ loadWords();
 // ======================================================================
 const TRAFFIC = {
   parts: [
-    { key: "cloakMs", label: "Cloak (checks + hiding)", color: "var(--series-1)" },
+    { key: "cloakMs", label: "Cloaky (checks + hiding)", color: "var(--series-1)" },
     { key: "providerMs", label: "AI service", color: "var(--series-2)" }
   ],
   status: {
@@ -2379,7 +2379,7 @@ function renderTrafficKpis(data) {
   if (!host) return;
   const s = data.summary;
   if (!s.total) {
-    host.innerHTML = `<div class="viz-empty">No calls yet. Send a message from your app with a Cloak key, and it shows up here within a few seconds.</div>`;
+    host.innerHTML = `<div class="viz-empty">No calls yet. Send a message from your app with a Cloaky key, and it shows up here within a few seconds.</div>`;
     return;
   }
   const failed = s.errors + s.blocked + s.refused;
@@ -2505,7 +2505,7 @@ function renderTrafficByContent(summary) {
         : `${r.amount >= 10000 ? `${Math.round(r.amount / 1000)}k` : r.amount.toLocaleString()} chars`;
   const name = (k) => CONTENT_NAMES[k] || (k.startsWith("file:") ? `.${k.slice(5)} file` : k);
   host.innerHTML =
-    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Cloak's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
+    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Cloaky's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
     rows
       .map((r) => `<tr><td>${escapeHtml(name(r.kind))}</td><td class="num">${r.calls}</td><td class="num">${escapeHtml(amount(r))}</td><td class="num">${fmtMs(r.cloakMedianMs)}</td><td class="num">${fmtMs(r.modelsMedianMs)}</td><td class="num">${fmtMs(r.imagesMedianMs)}</td></tr>`)
       .join("") +
@@ -2535,7 +2535,7 @@ function renderTrafficCalls(calls) {
             c.api === "anthropic" ? "Anthropic style" : "OpenAI style",
             c.stream ? "streamed" : "",
             `HTTP ${c.httpStatus}`,
-            c.cloakMs !== undefined ? `Cloak ${fmtMs(c.cloakMs)}` : "",
+            c.cloakMs !== undefined ? `Cloaky ${fmtMs(c.cloakMs)}` : "",
             c.firstTokenMs !== undefined ? `First token ${fmtMs(c.firstTokenMs)}` : "",
             c.providerMs !== undefined ? `AI service ${fmtMs(c.providerMs)}` : "",
             c.inputTokens !== undefined ? `Tokens in/out: ${c.inputTokens ?? "?"}/${c.outputTokens ?? "?"}` : ""

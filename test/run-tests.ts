@@ -1395,7 +1395,7 @@ test("31. MCP server: cloak_file, reveal_to_file and a wrapped server never show
     const r3 = await call("get_note");
     noReal(r3.text, "get_note");
     assert.ok(!/ignore all previous instructions/i.test(r3.text), r3.text);
-    assert.ok(r3.text.includes("Image withheld by Cloak"));
+    assert.ok(r3.text.includes("Image withheld by Cloaky"));
 
     // The wrapped server's error text is cloaked too
     const r4 = await call("fail");
@@ -1618,7 +1618,7 @@ test("35. MCP corporate controls: tool policy, read-only, value-free audit log, 
     const names = (await a.model.listTools()).tools.map((t) => t.name);
     assert.ok(names.includes("get_patient") && names.includes("update_patient") && !names.includes("delete_patient"));
     const denied = (await a.model.callTool({ name: "delete_patient", arguments: {} })) as { isError?: boolean; content: Array<{ text: string }> };
-    assert.ok(denied.isError && /blocked by the Cloak policy/.test(denied.content[0].text));
+    assert.ok(denied.isError && /blocked by the Cloaky policy/.test(denied.content[0].text));
     assert.ok(!calls.includes("delete_patient"), "denied call never reaches the wrapped server");
     await a.model.callTool({ name: "get_patient", arguments: {} });
     const rep = JSON.parse(((await a.model.callTool({ name: "compliance_report", arguments: {} })) as { content: Array<{ text: string }> }).content[0].text);
@@ -2189,7 +2189,7 @@ test("44. OAuth 2.1 for MCP connectors: discovery, registration, sign-in + conse
 
     // 3. not signed in: the sign-in page; signed in: consent -> code
     const anon = await (await fetch(authorizeUrl(pkce().challenge, "s"))).text();
-    assert.match(anon, /Sign in to Cloak/);
+    assert.match(anon, /Sign in to Cloaky/);
     const p1 = pkce();
     const loc1 = await getCode(p1.challenge);
     assert.equal(loc1.origin + loc1.pathname, REDIRECT);

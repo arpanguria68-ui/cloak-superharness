@@ -322,9 +322,9 @@ export function blockLines(r: UserRules | undefined): string[] {
 export function toMarkdown(r: UserRules | undefined): string {
   const list = (items: string[]) => (items.length ? items.map((i) => `- ${i}`).join("\n") : "<!-- none -->");
   return [
-    "# Cloak rules",
+    "# Cloaky rules",
     "",
-    "<!-- Edit this file or the Rules page in Cloak. One item per line under each heading. -->",
+    "<!-- Edit this file or the Rules page in Cloaky. One item per line under each heading. -->",
     "",
     "## Hide",
     "",

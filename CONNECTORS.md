@@ -1,6 +1,6 @@
-# Connecting Cloak to any harness
+# Connecting Cloaky to any harness
 
-Cloak speaks the protocols agent harnesses already use. Point the harness at Cloak instead of the model provider, and personal data is swapped for consistent fakes on the way out and restored on the way back. Every call is metered on a Cloak key.
+Cloaky speaks the protocols agent harnesses already use. Point the harness at Cloaky instead of the model provider, and personal data is swapped for consistent fakes on the way out and restored on the way back. Every call is metered on a Cloaky key.
 
 Replace `https://cloak.example.com` with your server, and `ck_...` with a key from the Gateway card. On the Gateway card, **Connect a harness** generates each snippet with your address and key filled in.
 
@@ -20,15 +20,15 @@ Replace `https://cloak.example.com` with your server, and `ck_...` with a key fr
 
 ## Claude.ai / Claude Desktop
 
-Settings > Connectors > **Add custom connector**. Paste `https://cloak.example.com/mcp`, then sign in to Cloak and click **Allow**. The connector gets its own metered key, named `OAuth: Claude`, which you can revoke on the Gateway card.
+Settings > Connectors > **Add custom connector**. Paste `https://cloak.example.com/mcp`, then sign in to Cloaky and click **Allow**. The connector gets its own metered key, named `OAuth: Claude`, which you can revoke on the Gateway card.
 
 ## ChatGPT
 
-In connector settings (developer mode), create a connector with URL `https://cloak.example.com/mcp` and OAuth authentication, then sign in to Cloak and click Allow.
+In connector settings (developer mode), create a connector with URL `https://cloak.example.com/mcp` and OAuth authentication, then sign in to Cloaky and click Allow.
 
 ## Claude Code
 
-Cloak's tools:
+Cloaky's tools:
 
 ```bash
 claude mcp add --transport http cloak https://cloak.example.com/mcp --header "Authorization: Bearer ck_..."
@@ -36,7 +36,7 @@ claude mcp add --transport http cloak https://cloak.example.com/mcp --header "Au
 
 Leave out `--header` to sign in with OAuth instead (`/mcp` inside Claude Code).
 
-To route all of Claude Code's model traffic through Cloak, so files, prompts and tool results are cloaked before they reach the model:
+To route all of Claude Code's model traffic through Cloaky, so files, prompts and tool results are cloaked before they reach the model:
 
 ```bash
 export ANTHROPIC_BASE_URL="https://cloak.example.com"
@@ -65,7 +65,7 @@ Create the key on an **Anthropic** connection (your Anthropic API key) to keep u
 { "mcpServers": { "cloak": { "command": "npx", "args": ["-y", "mcp-remote", "https://cloak.example.com/mcp", "--header", "Authorization:${CLOAK_AUTH}"], "env": { "CLOAK_AUTH": "Bearer ck_..." } } } }
 ```
 
-`mcp-remote` is a third-party bridge. Alternatively, run Cloak itself locally over stdio: `node dist/mcp-cli.js --root <folder>` (see README, "MCP server").
+`mcp-remote` is a third-party bridge. Alternatively, run Cloaky itself locally over stdio: `node dist/mcp-cli.js --root <folder>` (see README, "MCP server").
 
 ## Codex CLI
 
@@ -75,7 +75,7 @@ model_provider = "cloak"
 model = "default"
 
 [model_providers.cloak]
-name = "Cloak"
+name = "Cloaky"
 base_url = "https://cloak.example.com/v1"
 env_key = "CLOAK_API_KEY"
 wire_api = "chat"
@@ -90,7 +90,7 @@ client = OpenAI(base_url="https://cloak.example.com/v1", api_key="ck_...")
 import anthropic                               # Anthropic SDK
 client = anthropic.Anthropic(base_url="https://cloak.example.com", api_key="ck_...")
 
-from agents.mcp import MCPServerStreamableHttp # OpenAI Agents SDK: Cloak's tools
+from agents.mcp import MCPServerStreamableHttp # OpenAI Agents SDK: Cloaky's tools
 cloak = MCPServerStreamableHttp(name="cloak", params={"url": "https://cloak.example.com/mcp", "headers": {"Authorization": "Bearer ck_..."}})
 
 from langchain_openai import ChatOpenAI        # LangChain

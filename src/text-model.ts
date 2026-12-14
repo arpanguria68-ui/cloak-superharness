@@ -256,7 +256,7 @@ export interface TextModelRun {
 /** A required model gave no answers, so the text was not sent. Shown to the person who sent it. */
 export class ModelUnavailableError extends Error {
   constructor(reason: string) {
-    super(`Cloak could not check this for personal data, so it was not sent. Please try again in a minute. (${reason})`);
+    super(`Cloaky could not check this for personal data, so it was not sent. Please try again in a minute. (${reason})`);
   }
 }
 

@@ -102,10 +102,10 @@ export function decideAccess(claims: Claims, cfg: OidcConfig): { allowed: true; 
   const email = verifiedEmail(claims);
   const groups = groupsOf(claims, cfg.groupsClaim);
   if (cfg.allowedDomains.length && !(email && cfg.allowedDomains.includes(email.split("@")[1]))) {
-    return { allowed: false, reason: "Your account's email domain is not allowed to sign in to Cloak." };
+    return { allowed: false, reason: "Your account's email domain is not allowed to sign in to Cloaky." };
   }
   if (cfg.allowedGroups.length && !groups.some((g) => cfg.allowedGroups.includes(g))) {
-    return { allowed: false, reason: "Your account is not in a group that may sign in to Cloak." };
+    return { allowed: false, reason: "Your account is not in a group that may sign in to Cloaky." };
   }
   const admin = (!!email && cfg.adminEmails.includes(email)) || groups.some((g) => cfg.adminGroups.includes(g));
   return { allowed: true, admin };

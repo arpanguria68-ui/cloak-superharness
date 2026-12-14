@@ -1,4 +1,4 @@
-# Cloak Superharness (`v0.2.0`)
+# Cloaky Superharness (`v0.2.0`)
 
 [![CI](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/ci.yml/badge.svg)](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/codeql.yml/badge.svg)](https://github.com/arpanguria68-ui/cloak-superharness/actions/workflows/codeql.yml)
@@ -10,7 +10,7 @@ Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, 
 
 **Live test service:** https://cloak.arpan-guria.in. It is a small, invited beta: accounts are created by the admin, and admins get the admin view after signing in.
 
-Running your own? `CLOAK_LANDING=1` gives signed-out visitors a front page with a request-access form (sign-in moves to `/signin`; requests wait under **Users & account**, encrypted, for 90 days at most). Guest mode (`CLOAK_GUEST`) lets visitors try Cloak without an account, in a private sandbox with a $15 budget.
+Running your own? `CLOAK_LANDING=1` gives signed-out visitors a front page with a request-access form (sign-in moves to `/signin`; requests wait under **Users & account**, encrypted, for 90 days at most). Guest mode (`CLOAK_GUEST`) lets visitors try Cloaky without an account, in a private sandbox with a $15 budget.
 
 ## Architecture
 
@@ -31,13 +31,13 @@ npm start
 
 ## Connect any harness
 
-Cloak works as a connector for agent harnesses, IDEs, SDKs and automation tools. It provides remote MCP with OAuth (Claude.ai and Desktop custom connectors, ChatGPT), MCP with a bearer key (Claude Code, Cursor, VS Code, Windsurf, Agents SDK, LangChain, n8n), the Anthropic Messages API (Claude Code via `ANTHROPIC_BASE_URL`, Anthropic SDKs) and OpenAI Chat Completions. See [CONNECTORS.md](CONNECTORS.md). The Gateway card's **Connect a harness** picker generates each setup with your address and key.
+Cloaky works as a connector for agent harnesses, IDEs, SDKs and automation tools. It provides remote MCP with OAuth (Claude.ai and Desktop custom connectors, ChatGPT), MCP with a bearer key (Claude Code, Cursor, VS Code, Windsurf, Agents SDK, LangChain, n8n), the Anthropic Messages API (Claude Code via `ANTHROPIC_BASE_URL`, Anthropic SDKs) and OpenAI Chat Completions. See [CONNECTORS.md](CONNECTORS.md). The Gateway card's **Connect a harness** picker generates each setup with your address and key.
 
-**Gateway traffic** (right side of the web app) lists every call apps make through the gateway, refreshed every 5 seconds: worked, failed, blocked or bad key, time split between Cloak and the AI service, values hidden, tokens, and per call what the service received and sent back. Text is kept only as the service saw it (stand-ins, never real values), in memory until restart. Admins see everyone's calls, other users their own. With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, or `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`, each call is also sent there as a trace, stand-ins only.
+**Gateway traffic** (right side of the web app) lists every call apps make through the gateway, refreshed every 5 seconds: worked, failed, blocked or bad key, time split between Cloaky and the AI service, values hidden, tokens, and per call what the service received and sent back. Text is kept only as the service saw it (stand-ins, never real values), in memory until restart. Admins see everyone's calls, other users their own. With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, or `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY`, each call is also sent there as a trace, stand-ins only.
 
-## Gateway: use Cloak from any app
+## Gateway: use Cloaky from any app
 
-Superharness is also an OpenAI-compatible endpoint. Apps send requests with a Cloak key. Every
+Superharness is also an OpenAI-compatible endpoint. Apps send requests with a Cloaky key. Every
 message, tool argument and attached spreadsheet is cloaked, the request goes to the upstream
 provider with the real API key, and the reply comes back decoded, including streamed replies.
 
@@ -45,7 +45,7 @@ provider with the real API key, and the reply comes back decoded, including stre
    key, or any OpenAI-compatible endpoint (OpenRouter, Groq, vLLM...). Admins can share a
    connection with everyone; users add personal ones. API keys are encrypted on disk
    (`CLOAK_GATEWAY_SECRET`, or a random `gateway.key` next to the vault) and never returned.
-2. Create a Cloak key (`ck_...`) for that connection. It is shown once; only its hash is stored.
+2. Create a Cloaky key (`ck_...`) for that connection. It is shown once; only its hash is stored.
 3. Point the app at the endpoint:
 
 ```python
@@ -71,7 +71,7 @@ How requests are handled:
 
 ### Images and scanned documents
 
-With the OCR sidecar running, Cloak reads the text in every inline image before it is sent:
+With the OCR sidecar running, Cloaky reads the text in every inline image before it is sent:
 
 - **Text in images is cloaked.** Personal values found in the OCR text get the same stand-ins as
   in typed text, and the stand-ins are painted over the original values in the picture.
@@ -106,7 +106,7 @@ npm run gateway            # or: cloak-gateway (after npm run build / npm link)
 The first run asks three things: which service (OpenAI, Anthropic, Google Gemini, OpenRouter,
 Groq, Mistral, DeepSeek, xAI, NVIDIA, Ollama or LM Studio on this computer, or any other
 OpenAI-compatible address), your API key (what you type stays hidden), and a model from the
-service's own list. Cloak checks the key and model with one short test message, then stores the
+service's own list. Cloaky checks the key and model with one short test message, then stores the
 key encrypted in `~/.cloak/gateway`. After that the gateway starts and prints, for each service:
 
 ```text
@@ -139,7 +139,7 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   two) and never changes, so provider prompt caching keeps working. `CLOAK_SYSTEM_PROMPT` replaces
   the text, `off` removes it (`SYSTEM_PROMPT` in the Oracle bundle's `.env`).
 - **First token:** streamed calls in the traffic view show how long the AI service took to send its
-  first token (text, reasoning or a tool call), next to the Cloak time and the full reply time.
+  first token (text, reasoning or a tool call), next to the Cloaky time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.
 - **Check it:** `cloak-gateway check` tests the decision model on its own, each service on its
   own (one short message), then both together: it shows the message, exactly what the service
@@ -195,7 +195,7 @@ CLOAK_TEXT_MODEL_MIN_SCORE=0.4
   `CLOAK_TEXT_MODEL_TIMEOUT_MS` defaults to 20000.
 - **Formats accepted:** OpenAI-compatible JSON answers (including reasoning models that answer
   in `reasoning_content`), Presidio `[{entity_type,start,end,score}]`, `{entities:[{label,start,end}]}`
-  and `{entities:[{text,label}]}`. Labels map to Cloak types (PERSON → name, ORG → company,
+  and `{entities:[{text,label}]}`. Labels map to Cloaky types (PERSON → name, ORG → company,
   ID/SSN/passport → national ID); unknown labels are still cloaked.
 
 Measured with Qwen 3.5 9B in LM Studio: it found every name, company, city and passport number
@@ -204,11 +204,11 @@ prompt with no personal data.
 
 ## Terminal chat: cloak-chat
 
-`cloak-chat` is a chat harness for the terminal with Cloak built in. No server is needed:
+`cloak-chat` is a chat harness for the terminal with Cloaky built in. No server is needed:
 
-- **Your messages are cloaked on your machine.** Cloak's rules run first. Then an optional local
+- **Your messages are cloaked on your machine.** Cloaky's rules run first. Then an optional local
   decision model judges each word the rules left alone.
-- **Files go through Cloak's own MCP tools,** run in the same process on the same vault, so the
+- **Files go through Cloaky's own MCP tools,** run in the same process on the same vault, so the
   fakes in your messages match the fakes in your files.
 - **Replies come back with the real values restored.** The provider only ever sees stand-ins.
 
@@ -223,7 +223,7 @@ Inside the chat:
 |---|---|
 | `/cloaked` | Your last message and the reply exactly as the provider saw them |
 | `/why` | Each word the decision model judged: P(personal), kind, method and time |
-| `/tools` | The Cloak tools the model can use |
+| `/tools` | The Cloaky tools the model can use |
 | `/stats` | Totals and the decision method in use |
 | `/reset` | Starts a new conversation; the vault and its fakes stay |
 
@@ -310,7 +310,7 @@ CLOAK_DECISION_MODEL=qwen2.5:1.5b
 | `CLOAK_DECISION_ALLOW_REMOTE` | off | Allow a server that is not on this machine or a private network |
 | `CLOAK_DECISION_REQUIRED` | off (on in `deploy/oracle`) | Refuse the request or text file (HTTP 503, or an MCP tool error) when the model gives no answers, instead of using the rules alone |
 
-Cloak won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
+Cloaky won't start if `CLOAK_DECISION_URL` is set without `CLOAK_DECISION_MODEL`, or points to a
 remote host without `CLOAK_DECISION_ALLOW_REMOTE=1`. Results are cached per text, so a chat's
 history is not judged again each turn.
 
@@ -328,13 +328,13 @@ to the real one as long as it points to one person in the request the reply answ
 
 **The easy way: the "Your words" box at the top of the web app.** Type one word or name per line
 in four boxes (Always hide, Never hide, Stop if a message contains, Notes for the checker) and
-press Save. Cloak uses them at once, no restart. "Try it" shows exactly what the AI would receive
+press Save. Cloaky uses them at once, no restart. "Try it" shows exactly what the AI would receive
 for a message before you send anything. Only admins can change the words; everyone else can see
 and try them. Saved words go to `cloak-rules.md` next to the vault (or `CLOAK_RULES_FILE`), and
 "Download as file" / "Load from file" move them between machines. Without a vault path they last
 until restart.
 
-**Or write the file yourself** in plain Markdown (or JSON) and point Cloak at it. Start from
+**Or write the file yourself** in plain Markdown (or JSON) and point Cloaky at it. Start from
 [examples/cloak-rules.md](examples/cloak-rules.md):
 
 ```markdown
@@ -353,7 +353,7 @@ until restart.
 Village names in our data are home addresses.
 ```
 
-| Section | What Cloak does |
+| Section | What Cloaky does |
 |---|---|
 | **Hide** | Always replaces these with consistent fakes before anything is sent, and puts the real values back in replies. Whole words, any case. A type in brackets (name, company, address, city, email, phone, id) picks a fitting fake; `/.../` is a pattern. No model needed. |
 | **Keep** | The local text and decision models never hide these words (your product names, for example). The built-in rules for emails, phone numbers, IDs and so on still apply. |
@@ -371,19 +371,19 @@ The same rules in JSON: `{"hide": ["Project Falcon", {"term": "Acme Holdings", "
 
 - **Headings are forgiving:** "Always hide", "Never hide", "Instructions" and similar work too.
   Anything outside the four sections is ignored, so the file can explain itself.
-- **Mistakes stop Cloak at startup** with the file and line, for example a broken pattern or an
+- **Mistakes stop Cloaky at startup** with the file and line, for example a broken pattern or an
   empty file, instead of running without your rules.
 - **Where it applies:** typed text in the gateway, the Anthropic API, `cloak-chat` and the workbench
   question, and free text in MCP (text files, tool results). Spreadsheet columns keep using the
-  column rules. Restart Cloak after editing the file by hand (saving from the web app needs no
+  column rules. Restart Cloaky after editing the file by hand (saving from the web app needs no
   restart).
 
-## MCP server: Cloak inside Claude Desktop, Cursor and other agents
+## MCP server: Cloaky inside Claude Desktop, Cursor and other agents
 
-`cloak-mcp` runs Cloak as a local MCP server over stdio. It has two jobs:
+`cloak-mcp` runs Cloaky as a local MCP server over stdio. It has two jobs:
 
 - **File tools.** `cloak_file` reads a spreadsheet or text file from a folder you share and gives the model a version with fake names, emails, phones, IDs and amount ranges. `reveal_to_file` saves text the model wrote (a report, a letter, a CSV) to a local file with the real values put back. The real values are never sent to the model.
-- **Proxy mode.** Wrap any other MCP server (a database, CRM or file server). Its tools keep their names. Before each call, Cloak turns any fake values in the model's arguments back into real ones, so the wrapped server gets real data. Every result is checked by the guardrails (indirect prompt injection, secrets, exfiltration links) and cloaked before the model sees it. JSON rows are cloaked column by column, the same way as spreadsheets.
+- **Proxy mode.** Wrap any other MCP server (a database, CRM or file server). Its tools keep their names. Before each call, Cloaky turns any fake values in the model's arguments back into real ones, so the wrapped server gets real data. Every result is checked by the guardrails (indirect prompt injection, secrets, exfiltration links) and cloaked before the model sees it. JSON rows are cloaked column by column, the same way as spreadsheets.
 
 ```powershell
 npm run mcp -- --root ./data-to-share
@@ -437,11 +437,11 @@ One-way by design: in chat the model's answers stay in fakes, because MCP has no
 
 ### Column decisions: let the user choose
 
-Cloak's rules classify most columns with confidence. For the rest (a short file, an odd header, a column of company or place names) the user can decide, and the decision is remembered:
+Cloaky's rules classify most columns with confidence. For the rest (a short file, an odd header, a column of company or place names) the user can decide, and the decision is remembered:
 
 | Tool | What it does |
 |---|---|
-| `inspect_file` | Lists each column with the detected type, how sure Cloak is, how it will be handled, and the shape of its values (`Aaaaa Aaaaa`, `000-00-0000`). Real values are never returned. |
+| `inspect_file` | Lists each column with the detected type, how sure Cloaky is, how it will be handled, and the shape of its values (`Aaaaa Aaaaa`, `000-00-0000`). Real values are never returned. |
 | `ask_column_rules` | Asks the user directly with a form in their app (MCP elicitation): one choice per unsure column, either **Hide**, **Keep**, **Generalise** or **Remove**, plus "remember". The AI model never sees the form or the values. If the app cannot show forms, the model gets the list of columns to ask about in chat. |
 | `set_column_rules` | Records choices the user made in chat: `cloak` (optionally as a type, such as `PersonName`, `City` or `CompanyName`), `keep`, `generalise` (numbers to bands, dates to years) or `remove`. |
 
@@ -449,7 +449,7 @@ Cloak's rules classify most columns with confidence. For the rest (a short file,
 - **Safe by default.** Users can always tighten. Marking a confidently detected sensitive column `keep` is refused, and so is undoing what a compliance profile requires (`--allow-keep-sensitive` or `"allowKeepSensitive": true` in the policy permits it).
 - **Ask before cloaking.** `--ask-uncertain` (or `"askUncertain": true`) makes `cloak_file` ask before cloaking a file that has unsure columns and no saved decision. If the user declines, the safe default stays: unsure columns are scanned cell by cell and flagged in the result.
 
-Column names are read as words, so spellings that aren't on any list still count: `Emp No`, `E.Code` and `STAFF #` are employee IDs, `D.O.B` a birth date, `Net Pay` a salary. An identifier Cloak can't name (`Loan No`, `Folio Ref`) is hidden when its values look like codes; codes of things and places (`Order No`, `State Code`) stay readable.
+Column names are read as words, so spellings that aren't on any list still count: `Emp No`, `E.Code` and `STAFF #` are employee IDs, `D.O.B` a birth date, `Net Pay` a salary. An identifier Cloaky can't name (`Loan No`, `Folio Ref`) is hidden when its values look like codes; codes of things and places (`Order No`, `State Code`) stay readable.
 
 ### Local model as a second opinion
 
@@ -468,7 +468,7 @@ The model fixes types the rules get wrong: `PATIENT_NM` becomes a name instead o
 
 ## Identifiers and compliance profiles
 
-Cloak detects around 60 identifier types for 15 regulations. The catalogue lives in [src/identifiers.ts](src/identifiers.ts): adding an identifier means adding one entry there. Each entry has:
+Cloaky detects around 60 identifier types for 15 regulations. The catalogue lives in [src/identifiers.ts](src/identifiers.ts): adding an identifier means adding one entry there. Each entry has:
 
 - **A detector.** A pattern plus the scheme's own checksum (Luhn, mod 11, mod 97, ISO 7064 and others). Shapes that are not distinctive on their own also need a keyword just before the value: `BSN:`, `MRN`, `member ID`, `routing`.
 - **Column header aliases.**
@@ -524,9 +524,9 @@ The repository has a dev container. On GitHub, choose **Code > Codespaces > Crea
 main**. When the codespace opens:
 
 - Dependencies are installed and the project is built.
-- Cloak starts in a terminal (`.devcontainer/start.sh`) and port 8787 opens in your browser.
+- Cloaky starts in a terminal (`.devcontainer/start.sh`) and port 8787 opens in your browser.
 - The port is **private**: only you, signed in to GitHub, can reach it.
-- Cloak allows its own forwarded address (`<codespace>-8787.app.github.dev`) and no other, and
+- Cloaky allows its own forwarded address (`<codespace>-8787.app.github.dev`) and no other, and
   trusts the Codespaces HTTPS proxy, so login cookies are `Secure`.
 - The Gateway page, the connector URLs and OAuth sign-in use that forwarded address (the proxy
   hides it from the request). Set `CLOAK_PUBLIC_URL` to use another one.
@@ -544,7 +544,7 @@ Ways to use it:
 | Your browser | The forwarded URL. GitHub sign-in protects it. |
 | Apps on your PC (gateway, Claude Code) | `gh codespace ports forward 8787:8787`, then use `http://localhost:8787/v1` with a `ck_` key |
 | MCP over stdio | Run `node dist/mcp-cli.js` or `node dist/chat-cli.js` in the codespace terminal |
-| Claude.ai or ChatGPT connectors | These need a **public** port, so the server is reachable from the internet and only Cloak's own login, OAuth and keys protect it. Use it for short tests only. |
+| Claude.ai or ChatGPT connectors | These need a **public** port, so the server is reachable from the internet and only Cloaky's own login, OAuth and keys protect it. Use it for short tests only. |
 
 Limits:
 
@@ -592,11 +592,11 @@ The script:
 
 **3. Use it.**
 - Sign in at `https://<domain>/` and change the admin password.
-- On the Gateway card, use the **Bundled local models (Ollama)** connection, which is created automatically, or add your own provider key. Then create a Cloak key for each tester.
+- On the Gateway card, use the **Bundled local models (Ollama)** connection, which is created automatically, or add your own provider key. Then create a Cloaky key for each tester.
 
 | Endpoint | How |
 |---|---|
-| `https://<domain>/v1` | OpenAI-compatible base URL. Use the Cloak key as the API key. |
+| `https://<domain>/v1` | OpenAI-compatible base URL. Use the Cloaky key as the API key. |
 | `https://<domain>/mcp` | Remote MCP (Streamable HTTP). Send the header `Authorization: Bearer ck_...`. Each key owner has their own vault (the same fakes as in the gateway), file workspace and remembered column decisions. |
 | `https://<domain>/v1/workspace/files` | Upload (`curl -H "Authorization: Bearer ck_..." -F file=@data.xlsx`), list, download (`/files/<name>`, e.g. results from `reveal_to_file`) or delete files for `cloak_file`. |
 | `https://<domain>/v1/usage` | This key's usage this month, its quota and what is left. |
@@ -652,8 +652,8 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 | Access control | API, MCP and workspace all refuse requests without a session or key. A foreign `Host` header never reaches the app. A cross-site `Origin` is refused. Five wrong passwords lock that account for a minute. The bad-key throttle is per real client IP (Caddy is the one trusted proxy), so a spoofed `X-Forwarded-For` doesn't bypass it. |
 | Tenant isolation | Users can't list, download or read each other's files, can't decode each other's fakes, and can't reuse another key's MCP session. |
 | Input safety | Path traversal is refused. Uploads over 50 MB are refused. Malformed requests return clean errors with no stack traces. Each key can hold at most 20 MCP sessions. |
-| Container and dependencies | Cloak runs as the unprivileged `node` user. `npm audit` reports 0 vulnerabilities (zod 4.6.7; uuid pinned to 11.1.1 via an override). Docker logs rotate at 10 MB × 3, and the audit log rotates at 20 MB. |
-| Reliability | 40 concurrent MCP calls with no errors or leaks (p50 0.8 s, p95 1.2 s on this PC). Metering stays exact under concurrency. A 20,000-row file is cloaked in about 11 s, with Cloak using about 210 MB of memory. After a restart, keys, usage (saved on shutdown) and fakes are unchanged. If Ollama is down, chat returns a clean 502 and MCP still cloaks files. |
+| Container and dependencies | Cloaky runs as the unprivileged `node` user. `npm audit` reports 0 vulnerabilities (zod 4.6.7; uuid pinned to 11.1.1 via an override). Docker logs rotate at 10 MB × 3, and the audit log rotates at 20 MB. |
+| Reliability | 40 concurrent MCP calls with no errors or leaks (p50 0.8 s, p95 1.2 s on this PC). Metering stays exact under concurrency. A 20,000-row file is cloaked in about 11 s, with Cloaky using about 210 MB of memory. After a restart, keys, usage (saved on shutdown) and fakes are unchanged. If Ollama is down, chat returns a clean 502 and MCP still cloaks files. |
 | Erasure | Deleting a user removes their keys, vault, saved column decisions and workspace files. |
 
 **Known limits before real customer data**
@@ -676,7 +676,7 @@ From a laptop with Node 20+ and this repository: `CLOAK_CHECK_KEY=ck_... node sc
 
 ### Behind Cloudflare (optional)
 
-If the domain's DNS is on Cloudflare, turn on the proxy (orange cloud) for the Cloak hostname to get Cloudflare's DDoS protection, WAF and bot filtering in front of the VM:
+If the domain's DNS is on Cloudflare, turn on the proxy (orange cloud) for the Cloaky hostname to get Cloudflare's DDoS protection, WAF and bot filtering in front of the VM:
 
 1. The `Caddyfile` already trusts Cloudflare's published IP ranges and reads the visitor's address from `CF-Connecting-IP`, so per-visitor limits keep working behind the proxy. Requests from anywhere else can't set that header.
 2. In Cloudflare, set **SSL/TLS → Full (strict)**. Caddy keeps its Let's Encrypt certificate; renewal over HTTP still works through the proxy.
@@ -687,14 +687,14 @@ Cloudflare limits to keep in mind (Free plan): uploads up to 100 MB (the same as
 
 ## Sign in with an identity provider (OIDC)
 
-Cloak's own accounts (username and password) always work. You can also let people sign in through an
+Cloaky's own accounts (username and password) always work. You can also let people sign in through an
 OpenID Connect provider. The free, open-source choice is **Keycloak** (a CNCF project). Auth0, Okta,
 Entra ID, Google, Authentik and Zitadel work the same way. When it is set up, the sign-in screen and the
 remote MCP connector's sign-in page (`/oauth/authorize`, used by Claude, ChatGPT and other MCP clients)
-both show **Sign in with SSO**. Connector tokens and Cloak keys then belong to that person, with their
+both show **Sign in with SSO**. Connector tokens and Cloaky keys then belong to that person, with their
 own vault, traffic and quotas.
 
-- **The first sign-in creates a Cloak account** with the role `user` and a free username taken from the
+- **The first sign-in creates a Cloaky account** with the role `user` and a free username taken from the
   provider. The account is linked by the provider's issuer and subject, never by username or email, so a
   provider account can't take over a local one.
 - **Admins** are people whose **verified** email is in `CLOAK_OIDC_ADMIN_EMAILS`, or who are in a group
@@ -731,9 +731,9 @@ namespaced claim (set `CLOAK_OIDC_GROUPS_CLAIM` to that claim name).
 ## Many users at once: the decision model on vLLM
 
 On a GPU, [vLLM](deploy/vllm/README.md) serves the decision model with continuous batching, so many
-users' questions are answered together instead of waiting in line. Cloak's requests (one-letter answers
+users' questions are answered together instead of waiting in line. Cloaky's requests (one-letter answers
 read from `logprobs`) work against vLLM as they are. The Oracle demo VM has no GPU and keeps Ollama or
-llama.cpp. On a buyer's NVIDIA machine, use the `vllm` profile in `deploy/oracle` (Cloak and vLLM on one
+llama.cpp. On a buyer's NVIDIA machine, use the `vllm` profile in `deploy/oracle` (Cloaky and vLLM on one
 box) or `deploy/vllm` (vLLM on its own GPU host, reached over a private network with an API key). Set
 `DECISION_CONCURRENCY` to 16-64 with vLLM.
 
@@ -742,6 +742,6 @@ box) or `deploy/vllm` (vLLM on its own GPU host, reached over a private network 
 Source: https://github.com/arpanguria68-ui/cloak-superharness
 
 
-Cloak is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3 ([LICENSE](LICENSE)). If you run a modified version as a network service, the AGPL requires you to offer its source to your users: set `CLOAK_SOURCE_URL` to your repository and the app links to it ("Source code", `/source`).
+Cloaky is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License, version 3 ([LICENSE](LICENSE)). If you run a modified version as a network service, the AGPL requires you to offer its source to your users: set `CLOAK_SOURCE_URL` to your repository and the app links to it ("Source code", `/source`).
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.

@@ -87,13 +87,13 @@ kill "$LOGS" 2>/dev/null || true
 
 cat <<EOF
 
-Cloak is starting at https://${DOMAIN}
+Cloaky is starting at https://${DOMAIN}
   Web app + Gateway card:   https://${DOMAIN}/
   OpenAI-compatible API:    https://${DOMAIN}/v1        (key: create on the Gateway card)
   Remote MCP:               https://${DOMAIN}/mcp       (Authorization: Bearer <ck_ key>)
   Usage for a key:          https://${DOMAIN}/v1/usage
 Status: docker compose ps     Logs: docker compose logs -f cloak
 
-After signing in, create a Cloak key on the Gateway card and run the safe post-deploy check:
+After signing in, create a Cloaky key on the Gateway card and run the safe post-deploy check:
   docker compose exec -e CLOAK_CHECK_KEY=ck_... cloak node scripts/post-deploy-check.mjs https://${DOMAIN}
 EOF
