@@ -22,6 +22,7 @@ import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } f
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
 import type { OwnerGate } from "./owner-gate.js";
+import { runFor } from "./fair-turn.js";
 
 /**
  * OpenAI-compatible gateway. Apps point their base URL at /v1 (or /openai/v1) and use an internal
@@ -484,10 +485,11 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       // 3. Cloak: every text slot (system prompts and earlier replies too), then attached sheets.
       //    A custom text model, if set up, first adds what the rules can't see (seeded in the vault)
       let replaced = 0;
-      if (deps.textModel) {
+      const textModel = deps.textModel;
+      if (textModel) {
         const t0 = Date.now();
         try {
-          replaced += (await deps.textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state)).added;
+          replaced += (await runFor(key.owner, () => textModel(slots.map((s) => ({ text: s.get(), typed: !!s.typed })), state))).added;
         } catch (e) {
           throw new GatewayError(503, (e as Error).message, "text_model_unavailable", "text_model_unavailable");
         } finally {
@@ -501,12 +503,13 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         replaced += enc.matchCount;
         s.set(enc.cloaked);
       }
-      if (deps.ocr && images.length) {
+      const ocr = deps.ocr;
+      if (ocr && images.length) {
         const t0 = Date.now();
         for (const im of images) {
           let r;
           try {
-            r = await cloakImage(im.data, state, deps.ocr, deps.textModel, { documents: deps.documents });
+            r = await runFor(key.owner, () => cloakImage(im.data, state, ocr, textModel, { documents: deps.documents }));
           } catch (e) {
             if (e instanceof DocumentBlockedError) {
               (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });

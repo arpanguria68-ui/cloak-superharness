@@ -15,6 +15,7 @@ import { GUARD_MARKER_RX } from "./guardrails.js";
 import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
 import { contentRoutingFromEnv, modelView, textKind } from "./content-profile.js";
 import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
+import { turnsAt } from "./fair-turn.js";
 import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
 
 export interface DecisionModelConfig {
@@ -185,7 +186,7 @@ export function promptSeederFromEnv(
       throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
-    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, maxCandidatesCode: d.maxWordsCode, guidance, skip: isKept, budgetMs: d.budgetMs, concurrency: d.concurrency, excerptChars: d.excerptChars, onTrace: opts?.onDecision });
+    const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, maxCandidatesCode: d.maxWordsCode, guidance, skip: isKept, budgetMs: d.budgetMs, turns: turnsAt(`${d.baseUrl} ${d.model}`, d.concurrency ?? 4), excerptChars: d.excerptChars, onTrace: opts?.onDecision });
     parts.push({ detect: keeping(route(detect), isKept), required: d.required, typedOnly });
     log(`Decision model for prompts: ${d.model} at ${new URL(d.baseUrl).host} (${d.method}${d.threshold !== undefined ? `, threshold ${d.threshold}` : ""})${d.required ? ", required" : ""}`);
   }

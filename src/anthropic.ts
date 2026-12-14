@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { CloakState } from "./cache.js";
 import { decodeText } from "./decoder.js";
+import { runFor } from "./fair-turn.js";
 import { encodeText } from "./encoder.js";
 import { tooMuchText } from "./limits.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
@@ -316,7 +317,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       }
     }
     try {
-      return await prepareInner(req, key, state);
+      return await runFor(key.owner, () => prepareInner(req, key, state));
     } finally {
       leave();
     }
