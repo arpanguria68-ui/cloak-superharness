@@ -2,7 +2,7 @@
   "name": "cloak-superharness",
   "version": "0.2.0",
   "license": "AGPL-3.0-only",
-  "description": "Cloak: a privacy layer for AI. Swaps personal data for consistent fakes before it reaches a model and restores it in replies; MCP server, OpenAI- and Anthropic-compatible gateway.",
+  "description": "Cloaky: a privacy layer for AI. Swaps personal data for consistent fakes before it reaches a model and restores it in replies; MCP server, OpenAI- and Anthropic-compatible gateway.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

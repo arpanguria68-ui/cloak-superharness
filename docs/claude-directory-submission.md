@@ -1,6 +1,6 @@
 # Claude connectors directory: submission checklist
 
-Where Cloak's remote MCP server stands against Anthropic's directory requirements (checked
+Where Cloaky's remote MCP server stands against Anthropic's directory requirements (checked
 2026-12-11 against the live server; policy page dated 2026-10-27). Sources:
 [submission](https://claude.com/docs/connectors/building/submission),
 [review criteria](https://claude.com/docs/connectors/building/review-criteria),
@@ -65,7 +65,7 @@ Legend: ✅ done · ⚠️ partly / needs a decision · ❌ to do · 👤 only y
 
 | Area | Status | Notes |
 |---|---|---|
-| High-risk domains (finance, healthcare, legal) need human-in-the-loop and disclosure (Policy 1.B) | ⚠️ | Cloak is used with financial and health data. State clearly that it hides data and does not make decisions, and keep the "no detector is perfect" notice in the docs |
+| High-risk domains (finance, healthcare, legal) need human-in-the-loop and disclosure (Policy 1.B) | ⚠️ | Cloaky is used with financial and health data. State clearly that it hides data and does not make decisions, and keep the "no detector is perfect" notice in the docs |
 | No money movement, ads, media generation, adult content (Policy 4) | ✅ | |
 | Notify Anthropic of material changes after listing (Policy 3.H) | 👤 | changes to tools, data practices or endpoints may trigger re-review |
 
@@ -83,20 +83,20 @@ Legend: ✅ done · ⚠️ partly / needs a decision · ❌ to do · 👤 only y
 
 ## Draft listing text
 
-**Name (≤100):** Cloak: privacy layer for AI
+**Name (≤100):** Cloaky: privacy layer for AI
 
 **One-liner (≤200):** Hides names, contact details, account and ID numbers in your files before Claude
 reads them, and puts the real values back in what you save.
 
 **Description (≤2,000):**
-Cloak lets Claude work with spreadsheets and documents that contain personal data without seeing it.
-When Claude reads a file through Cloak, every personal value (names, emails, phone numbers, card,
+Cloaky lets Claude work with spreadsheets and documents that contain personal data without seeing it.
+When Claude reads a file through Cloaky, every personal value (names, emails, phone numbers, card,
 bank and government ID numbers) is swapped for a consistent stand-in, and credentials are removed.
-Claude analyses, summarises and drafts with the stand-ins; when you need the real document, Cloak
+Claude analyses, summarises and drafts with the stand-ins; when you need the real document, Cloaky
 writes it to your shared folder with the real values restored, without showing them to Claude.
 The same person always gets the same stand-in, so totals, joins across sheets and follow-up questions
 still work. You choose how each column is treated (hide, keep, generalise, remove), and a compliance
-report shows what was found and how it was handled. Cloak finds most personal data, but no detector
+report shows what was found and how it was handled. Cloaky finds most personal data, but no detector
 is perfect; review results before sharing regulated data.
 
 **Categories (pick the closest the portal offers):** Security · Data & analytics · Productivity
@@ -104,12 +104,12 @@ is perfect; review results before sharing regulated data.
 **Use cases:** analyse customer or employee spreadsheets; draft letters or reports from records and
 save them with real details; check a file for personal data before sharing it.
 
-**What users need first:** a Cloak account (Google, GitHub or password sign-in) and files in the
+**What users need first:** a Cloaky account (Google, GitHub or password sign-in) and files in the
 shared folder. **Reads and writes:** both (`reveal_to_file` writes to the shared folder only).
 
 **Example prompts (Policy 3.E):**
-1. "Using Cloak, read customers.xlsx and tell me which five customers spent the most last quarter."
-2. "Check orders.csv with Cloak's compliance report: what personal data is in it and how is each
+1. "Using Cloaky, read customers.xlsx and tell me which five customers spent the most last quarter."
+2. "Check orders.csv with Cloaky's compliance report: what personal data is in it and how is each
    column handled?"
-3. "Read complaints.xlsx through Cloak, draft a reply to the three oldest open complaints, and save
+3. "Read complaints.xlsx through Cloaky, draft a reply to the three oldest open complaints, and save
    the drafts with the real names to replies.md."

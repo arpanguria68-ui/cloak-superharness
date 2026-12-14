@@ -24,7 +24,7 @@ export function legalInfoFromEnv(env: NodeJS.ProcessEnv = process.env): LegalInf
   const operator = env.CLOAK_LEGAL_OPERATOR?.trim() ?? "";
   const contact = env.CLOAK_LEGAL_CONTACT?.trim() ?? "";
   return {
-    service: env.CLOAK_LEGAL_SERVICE?.trim() || "Cloak",
+    service: env.CLOAK_LEGAL_SERVICE?.trim() || "Cloaky",
     operator: operator || "[operator name]",
     contact: contact || "privacy@example.com",
     jurisdiction: env.CLOAK_LEGAL_JURISDICTION?.trim() || "India",

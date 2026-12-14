@@ -82,7 +82,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     const key = presented ? store.verifyKey(presented) : undefined;
     if (!key || !deps.ownerExists(key.owner)) {
       throttle.fail(`mcp:${ip}`);
-      throw new HttpError(401, "Invalid Cloak key. Create one on the Gateway card and send it as Authorization: Bearer ck_...");
+      throw new HttpError(401, "Invalid Cloaky key. Create one on the Gateway card and send it as Authorization: Bearer ck_...");
     }
     throttle.succeed(`mcp:${ip}`);
     return key;

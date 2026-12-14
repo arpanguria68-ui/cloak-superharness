@@ -592,9 +592,9 @@ export function harnessSetup(base: string, p: ParkedProvider, platform = process
 // Command line
 // ---------------------------------------------------------------------------------------------
 
-const HELP = `cloak-gateway ${VERSION}: Cloak's privacy gateway in your terminal
+const HELP = `cloak-gateway ${VERSION}: Cloaky's privacy gateway in your terminal
 
-Park your AI provider's API key here once. Cloak gives you a local address and key to paste
+Park your AI provider's API key here once. Cloaky gives you a local address and key to paste
 into any harness; everything sent is cloaked before it reaches the provider.
 
 Usage:
@@ -715,7 +715,7 @@ async function main() {
   if (cmd === "add" || !parkedProviders(home).length) {
     const io = terminalIo();
     try {
-      if (cmd === "start") io.say("Welcome to Cloak. First, connect the AI service you use.\n");
+      if (cmd === "start") io.say("Welcome to Cloaky. First, connect the AI service you use.\n");
       for (;;) {
         const p = await setupProvider(home, io);
         if (!p) throw new Error("Nothing was saved.");

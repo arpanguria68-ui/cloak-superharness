@@ -48,7 +48,7 @@ const letterName = `cloak-check-${tag}-letter.txt`;
 
 // process.exitCode instead of process.exit(): exiting while sockets close crashes Node on Windows
 async function main() {
-  console.log(`Cloak post-deploy check: ${base}\n`);
+  console.log(`Cloaky post-deploy check: ${base}\n`);
 
   // ---------- 1. HTTPS and headers
   const root = await safe(() => fetch(`${base}/`));
@@ -129,7 +129,7 @@ async function main() {
     const client = new Client({ name: "cloak-post-deploy-check", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: auth } }));
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    check("MCP session opens and lists Cloak's tools", ["cloak_file", "reveal_to_file", "list_files"].every((n) => tools.includes(n)), `${tools.length} tools`);
+    check("MCP session opens and lists Cloaky's tools", ["cloak_file", "reveal_to_file", "list_files"].every((n) => tools.includes(n)), `${tools.length} tools`);
     const t0 = Date.now();
     const res = await client.callTool({ name: "cloak_file", arguments: { path: fileName } });
     const text = res.content.map((c) => c.text ?? "").join("\n");
@@ -155,7 +155,7 @@ async function main() {
 
   // ---------- 6. Server-side checks (only inside the Cloak container)
   if (fs.existsSync("/.dockerenv") && fs.existsSync("/app/dist/server.js")) {
-    console.log("\nInside the Cloak container:");
+    console.log("\nInside the Cloaky container:");
     check("runs as a non-root user", typeof process.getuid === "function" && process.getuid() !== 0, `uid ${process.getuid?.()}`);
     const dataDir = process.env.CLOAK_VAULT_PATH ? process.env.CLOAK_VAULT_PATH.replace(/\/[^/]+$/, "") : "/data/vault";
     const probe = `${dataDir}/.write-check-${tag}`;

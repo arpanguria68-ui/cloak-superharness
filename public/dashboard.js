@@ -94,7 +94,7 @@
         `${w.calls ? `${(errRate * 100).toFixed(errRate && errRate < 0.1 ? 1 : 0)}% of 7-day calls` : "no calls in 7 days"} · ${n(w.unavailable)} unavailable (503)${w.refused ? ` · ${n(w.refused)} bad key` : ""}`,
         health
       ),
-      tile("Median latency", escapeHtml(fmtMs(d.latency.medianMs)), d.latency.sample ? `p95 ${escapeHtml(fmtMs(d.latency.p95Ms))} · Cloak's own share ${escapeHtml(fmtMs(d.latency.cloakMedianMs))}` : "no successful calls in 7 days"),
+      tile("Median latency", escapeHtml(fmtMs(d.latency.medianMs)), d.latency.sample ? `p95 ${escapeHtml(fmtMs(d.latency.p95Ms))} · Cloaky's own share ${escapeHtml(fmtMs(d.latency.cloakMedianMs))}` : "no successful calls in 7 days"),
       tile("Active keys", `${n(d.keys.activeWeek)}<span class="kpi-of"> / ${n(d.keys.total)}</span>`, "used in the last 7 days / all keys")
     ];
     $("ovKpis").innerHTML = tiles.join("");

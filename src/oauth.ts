@@ -117,7 +117,7 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
   // ------------------------------------------------------------- discovery
   const protectedResource = (req: Request, res: Response) => {
     const o = origin(req);
-    res.json({ resource: `${o}/mcp`, authorization_servers: [o], bearer_methods_supported: ["header"], scopes_supported: ["mcp"], resource_name: "Cloak privacy layer" });
+    res.json({ resource: `${o}/mcp`, authorization_servers: [o], bearer_methods_supported: ["header"], scopes_supported: ["mcp"], resource_name: "Cloaky privacy layer" });
   };
   app.get("/.well-known/oauth-protected-resource", protectedResource);
   app.get("/.well-known/oauth-protected-resource/mcp", protectedResource);
@@ -210,8 +210,8 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
       const buttons = sso
         .map((b) => `<div class="row"><a class="btn${sso.length === 1 ? " primary" : ""}" style="flex:1;text-align:center;text-decoration:none" href="${esc(b.startPath)}?return=${encodeURIComponent(req.originalUrl)}">${esc(b.label)}</a></div>`)
         .join("");
-      res.send(page("Sign in to Cloak", `<h1>Sign in to Cloak</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloak on your behalf.</p>
-${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloak password</p>` : ""}
+      res.send(page("Sign in to Cloaky", `<h1>Sign in to Cloaky</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloaky on your behalf.</p>
+${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloaky password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
 <p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
 <script src="/oauth-login.js"></script>`));
@@ -228,7 +228,7 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
     const hidden = Object.entries({ client_id: p.client.client_id, redirect_uri: p.redirectUri, code_challenge: p.challenge, state: p.state ?? "", resource: p.resource ?? "", csrf })
       .map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join("");
     res.send(page("Allow access", `<h1>Allow ${esc(p.client.client_name)}?</h1>
-<p>Signed in as <b>${esc(user.username)}</b>. It will get its own Cloak key on your account: your monthly quota applies, its calls are metered, and you can revoke it any time on the Gateway card.</p>
+<p>Signed in as <b>${esc(user.username)}</b>. It will get its own Cloaky key on your account: your monthly quota applies, its calls are metered, and you can revoke it any time on the Gateway card.</p>
 <p>Personal data in your files and in its tool results is swapped for fakes before the AI sees it.</p>
 <p>You'll return to <code>${esc(back.protocol === "https:" || back.protocol === "http:" ? back.host : back.protocol)}</code>.</p>
 <form method="post" action="/oauth/authorize">${hidden}<div class="row"><button name="decision" value="deny" type="submit">Deny</button><button class="primary" name="decision" value="allow" type="submit">Allow</button></div></form>`));

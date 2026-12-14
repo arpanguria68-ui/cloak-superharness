@@ -667,7 +667,7 @@ export function createApp(opts?: {
     const ssoPage = (status: number, res: Response, title: string, body: string, refreshTo?: string) => {
       const e = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
       res.status(status).type("html").setHeader("Cache-Control", "no-store");
-      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloak"}</a></p></div></body></html>`);
+      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloaky"}</a></p></div></body></html>`);
     };
     const origin = (req: Request) => publicUrl() ?? `${req.protocol}://${req.headers.host}`;
     const start = (p: SsoProvider) => async (req: Request, res: Response) => {
@@ -682,7 +682,7 @@ export function createApp(opts?: {
         res.redirect(302, url);
       } catch (err) {
         console.warn(`[cloak] ${p.id} sign-in start failed: ${(err as Error).message}`);
-        ssoPage(502, res, "Sign-in is unavailable", "Cloak could not reach the sign-in provider. Try again, or sign in with a Cloak password.");
+        ssoPage(502, res, "Sign-in is unavailable", "Cloaky could not reach the sign-in provider. Try again, or sign in with a Cloaky password.");
       }
     };
     const finish = (p: SsoProvider) => async (req: Request, res: Response) => {
@@ -1102,7 +1102,7 @@ export function createApp(opts?: {
     // unmodified Cloak: the upstream repository; set CLOAK_SOURCE_URL when you run a modified version
     const url = process.env.CLOAK_SOURCE_URL || "https://github.com/arpanguria68-ui/cloak-superharness";
     if (url && /^https:\/\//.test(url)) res.redirect(302, url);
-    else res.type("text/plain").send("Cloak is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see CLOAK_SOURCE_URL.");
+    else res.type("text/plain").send("Cloaky is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see CLOAK_SOURCE_URL.");
   });
   app.get("/LICENSE", (_req, res) => res.sendFile(path.join(publicDir, "..", "LICENSE")));
 
@@ -1424,7 +1424,7 @@ export function createApp(opts?: {
       // A payload file is { columns: [{ name }...], rows: [...] }; anything else is the caller's mistake, not a crash
       const payloadShapeError = (p: unknown, where: string): string | null => {
         const o = p as { columns?: unknown; rows?: unknown } | null;
-        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Cloak payload object (the "Encoded Payload (.json)" download).`;
+        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Cloaky payload object (the "Encoded Payload (.json)" download).`;
         if (!Array.isArray(o.columns) || !o.columns.every((c) => c && typeof (c as { name?: unknown }).name === "string")) {
           return `${where}.columns must be a list of { name } entries.`;
         }
@@ -2186,7 +2186,7 @@ if (isDirectRun) {
   const host = process.env.HOST || "127.0.0.1";
   const { app, gatewayStore, mcpHttp } = createApp();
   const server = app.listen(port, host, () => {
-    console.log(`Cloak Superharness listening on http://${host}:${port} (variants: /v1, /v2, /v3)`);
+    console.log(`Cloaky Superharness listening on http://${host}:${port} (variants: /v1, /v2, /v3)`);
   });
   // Graceful stop (docker stop / restart): save usage counters, close MCP sessions, finish open requests
   let stopping = false;

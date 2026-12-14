@@ -1,6 +1,6 @@
 # Security policy
 
-Cloak handles personal data and the keys that reveal it, so security reports are welcome and taken seriously.
+Cloaky handles personal data and the keys that reveal it, so security reports are welcome and taken seriously.
 
 ## Reporting a vulnerability
 

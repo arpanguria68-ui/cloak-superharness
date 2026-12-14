@@ -331,7 +331,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     const key = presented ? store.verifyKey(presented) : undefined;
     if (!key || !deps.ownerExists(key.owner)) {
       authThrottle.fail(`gw:${ip}`);
-      throw new GatewayError(401, `Invalid Cloak gateway key. ${deps.keyHelp ?? "Create one on the Gateway card."}`, "authentication_error", "invalid_api_key");
+      throw new GatewayError(401, `Invalid Cloaky gateway key. ${deps.keyHelp ?? "Create one on the Gateway card."}`, "authentication_error", "invalid_api_key");
     }
     authThrottle.succeed(`gw:${ip}`);
     const conn = store.getConnection(key.connectionId);
@@ -389,7 +389,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const key = presented ? store.verifyKey(presented) : undefined;
       if (!key || !deps.ownerExists(key.owner)) {
         authThrottle.fail(`gw:${ip}`);
-        throw new GatewayError(401, "Invalid Cloak gateway key.", "authentication_error", "invalid_api_key");
+        throw new GatewayError(401, "Invalid Cloaky gateway key.", "authentication_error", "invalid_api_key");
       }
       authThrottle.succeed(`gw:${ip}`);
       const left = store.quotaLeft(key);

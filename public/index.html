@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cloak Superharness — 3-Variant PII Pre-Router Workbench</title>
+  <title>Cloaky Superharness — 3-Variant PII Pre-Router Workbench</title>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/theme.js"></script>
 </head>
@@ -11,7 +11,7 @@
 <div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <span class="logo">CLOAK</span>
+      <span class="logo">CLOAKY</span>
       <span class="brand-name">Privacy gateway</span>
     </div>
     <nav class="nav" aria-label="Sections">
@@ -62,9 +62,9 @@
     </header>
 
     <main class="views">
-      <section class="view" data-view="guide" data-title="Guidebook" data-sub="Try Cloak without an account: what each page does, and what it costs." hidden>
+      <section class="view" data-view="guide" data-title="Guidebook" data-sub="Try Cloaky without an account: what each page does, and what it costs." hidden>
         <div class="card guide-hero">
-          <h2>Cloak swaps personal data for stand-ins before a message reaches an AI model, then puts the real values back in the reply.</h2>
+          <h2>Cloaky swaps personal data for stand-ins before a message reaches an AI model, then puts the real values back in the reply.</h2>
           <p class="muted">You're a guest: everything you do here stays in a sandbox of your own, in this server's memory, and is deleted after a day without use. Use made-up data, not real people's.</p>
           <div class="guide-budget"><span id="guideBudget" class="guide-budget-num">$15.00</span><span class="muted">left of your guest budget. Sign in when it runs out to keep going.</span></div>
           <div class="guide-cta"><a class="btn primary" href="#playground">Open the Playground</a><a class="btn" href="#settings">Settings</a></div>
@@ -85,7 +85,7 @@
             <p>On <a href="#guardrails">Guardrails</a>, add rules that block or redact a request before it leaves: keywords, patterns, secrets. Test them on the bench.</p>
             <p class="muted">You start with the default rules; change them freely, it's your sandbox.</p></article>
           <article class="card guide-step"><span class="guide-n">6</span><h3>Documents in images</h3>
-            <p>In Guardrails, <strong>Documents in images</strong> shows what Cloak does with a scan: ID cards are blocked, tax forms go as text only, statements are cloaked. Paste a document's text or upload a sample image to try.</p></article>
+            <p>In Guardrails, <strong>Documents in images</strong> shows what Cloaky does with a scan: ID cards are blocked, tax forms go as text only, statements are cloaked. Paste a document's text or upload a sample image to try.</p></article>
         </div>
         <div class="card">
           <h3>What things cost</h3>
@@ -102,7 +102,7 @@
         </div>
         <div class="card">
           <h3>Start over</h3>
-          <p class="muted">Clear the stand-ins Cloak made for you, and put the guardrails, hidden words and document settings back to the defaults. Your budget stays as it is.</p>
+          <p class="muted">Clear the stand-ins Cloaky made for you, and put the guardrails, hidden words and document settings back to the defaults. Your budget stays as it is.</p>
           <div class="settings-actions">
             <button id="setClearVault" class="btn">Clear my stand-ins</button>
             <button id="setReset" class="btn danger">Reset my sandbox</button>
@@ -176,7 +176,7 @@
           <figure class="viz">
             <figcaption>
               <span class="viz-title">Time per call</span>
-              <span class="viz-sub">Last 40 calls, oldest on the left. Cloak's own work vs. waiting for the AI service</span>
+              <span class="viz-sub">Last 40 calls, oldest on the left. Cloaky's own work vs. waiting for the AI service</span>
             </figcaption>
             <div class="viz-legend" id="trafficLegend"></div>
             <div class="viz-plot" id="trafficPlot"></div>
@@ -186,7 +186,7 @@
             <div id="trafficByConn"></div>
           </figure>
           <figure class="viz" style="margin-top:10px;">
-            <figcaption><span class="viz-title">What comes in</span><span class="viz-sub">Kinds of content in recent calls and Cloak's own time on them. Code is checked by its comments and strings only, blobs by the rules only; repeat images are read once.</span></figcaption>
+            <figcaption><span class="viz-title">What comes in</span><span class="viz-sub">Kinds of content in recent calls and Cloaky's own time on them. Code is checked by its comments and strings only, blobs by the rules only; repeat images are read once.</span></figcaption>
             <div id="trafficByContent"></div>
           </figure>
           <figure class="viz" style="margin-top:10px;">
@@ -201,7 +201,7 @@
 
       </section>
 
-      <section class="view" data-view="gateway" data-title="Keys &amp; connections" data-sub="AI services your apps reach through Cloak, and the keys they use.">
+      <section class="view" data-view="gateway" data-title="Keys &amp; connections" data-sub="AI services your apps reach through Cloaky, and the keys they use.">
         <div class="narrow">
           <div class="card" id="myUsageCard" hidden>
             <div class="card-head">
@@ -213,10 +213,10 @@
           </div>
           <div class="card" id="gatewayCard">
             <div class="card-head">
-              <h2>Use Cloak from any app</h2>
+              <h2>Use Cloaky from any app</h2>
               <span id="gwPersistBadge" class="badge muted"></span>
             </div>
-            <div class="subtitle">Point any OpenAI-compatible app (OpenAI SDK, Cursor, Open WebUI, LibreChat, n8n…) at this endpoint with a Cloak key. Messages and attached spreadsheets are cloaked here, sent on with the real key, and the reply comes back with the real values.</div>
+            <div class="subtitle">Point any OpenAI-compatible app (OpenAI SDK, Cursor, Open WebUI, LibreChat, n8n…) at this endpoint with a Cloaky key. Messages and attached spreadsheets are cloaked here, sent on with the real key, and the reply comes back with the real values.</div>
             <label class="field-label">Endpoint (base URL)</label>
             <div class="gw-copy"><code id="gwBaseUrl">http://localhost:8787/v1</code><button class="btn small" data-copy="gwBaseUrl">Copy</button></div>
 
@@ -259,7 +259,7 @@
               <div class="btn-row"><button id="gwConnBtn" class="btn small primary">Add connection</button></div>
             </details>
 
-            <h3 class="gw-h">Cloak keys: what your apps use</h3>
+            <h3 class="gw-h">Cloaky keys: what your apps use</h3>
             <div id="gwKeyList"></div>
             <details class="guard-add" id="gwKeyAdd">
               <summary>Create key</summary>
@@ -406,7 +406,7 @@
               <h2>Documents in images</h2>
               <span id="docBadge" class="badge muted">Loading…</span>
             </div>
-            <div class="subtitle">Cloak reads the text in every image, works out what kind of document it is, then does what you choose here. Cloaking replaces text only: photos, signatures and QR codes stay in the picture, which is why ID cards are blocked by default.</div>
+            <div class="subtitle">Cloaky reads the text in every image, works out what kind of document it is, then does what you choose here. Cloaking replaces text only: photos, signatures and QR codes stay in the picture, which is why ID cards are blocked by default.</div>
             <div id="docLockedNote" class="guard-note" hidden>Set by your admin. You can try a document below.</div>
             <div class="table-wrap">
               <table class="data-table compact doc-table">
@@ -451,7 +451,7 @@
               <h2>Your words</h2>
               <span id="wordsBadge" class="badge muted">Loading…</span>
             </div>
-            <p class="words-intro">Tell Cloak about names and words that matter to you. Write one per line. When you save, Cloak starts using them straight away.</p>
+            <p class="words-intro">Tell Cloaky about names and words that matter to you. Write one per line. When you save, Cloaky starts using them straight away.</p>
             <div id="wordsLocked" class="guard-note" hidden>Your admin sets these words. You can try them below.</div>
 
             <div class="words-grid">
@@ -886,7 +886,7 @@
           <div id="reviewItems"></div>
         </div>
         <div class="card" style="margin-top:14px;">
-          <div class="card-head"><div><h3>Report a miss</h3><div class="subtitle">A word Cloak let through that is personal, or hid when it is not. It joins the queue as a test case.</div></div></div>
+          <div class="card-head"><div><h3>Report a miss</h3><div class="subtitle">A word Cloaky let through that is personal, or hid when it is not. It joins the queue as a test case.</div></div></div>
           <form id="reviewReportForm" class="review-report">
             <label>Text<textarea id="reviewReportText" rows="3" required placeholder="Paste the sentence it appeared in"></textarea></label>
             <div class="review-report-row">
@@ -965,7 +965,7 @@
 
   <div id="authOverlay" class="auth-overlay" hidden>
     <form id="authForm" class="auth-card" aria-labelledby="authTitle">
-      <div class="logo">CLOAK</div>
+      <div class="logo">CLOAKY</div>
       <h2 id="authTitle">Sign in</h2>
       <p id="authHint" class="subtitle"></p>
       <label class="field-label" for="authUser">Username</label>

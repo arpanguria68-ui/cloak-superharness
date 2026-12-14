@@ -16,11 +16,11 @@ second safe place), so the server and its backup folder hold nothing readable.
 On your computer (Git Bash has `gpg`):
 
 ```bash
-gpg --batch --passphrase '' --quick-gen-key "Cloak backups" ed25519 cert,sign 0
-FPR=$(gpg --list-keys --with-colons "Cloak backups" | awk -F: '/^fpr:/ {print $10; exit}')
+gpg --batch --passphrase '' --quick-gen-key "Cloaky backups" ed25519 cert,sign 0
+FPR=$(gpg --list-keys --with-colons "Cloaky backups" | awk -F: '/^fpr:/ {print $10; exit}')
 gpg --batch --passphrase '' --quick-add-key "$FPR" cv25519 encr 0
-gpg --armor --export "Cloak backups" > cloak-backup.pub.asc
-gpg --armor --export-secret-keys "Cloak backups" > cloak-backup.SECRET.asc   # store offline, not in git
+gpg --armor --export "Cloaky backups" > cloak-backup.pub.asc
+gpg --armor --export-secret-keys "Cloaky backups" > cloak-backup.SECRET.asc   # store offline, not in git
 scp -i ~/.ssh/cloak_vm cloak-backup.pub.asc ubuntu@SERVER:/tmp/
 ```
 

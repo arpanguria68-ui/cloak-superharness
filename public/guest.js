@@ -34,7 +34,7 @@
       const overlay = document.createElement("div");
       overlay.className = "auth-overlay turnstile-overlay waiting";
       overlay.innerHTML = `<div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="tsTitle" aria-describedby="tsText" tabindex="-1">
-        <div class="logo">CLOAK</div>
+        <div class="logo">CLOAKY</div>
         <h2 id="tsTitle">Quick check before you start</h2>
         <p id="tsText" class="subtitle" role="status">Checking your browser. This usually takes a few seconds.</p>
         <div class="turnstile-box"></div>
@@ -71,7 +71,7 @@
           appearance: "interaction-only",
           size: "flexible",
           "before-interactive-callback": () => {
-            say("Tick the box to show you're human. Then you can try Cloak as a guest, no account needed.");
+            say("Tick the box to show you're human. Then you can try Cloaky as a guest, no account needed.");
             show();
           },
           callback: async (token) => {
