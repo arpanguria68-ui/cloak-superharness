@@ -6061,3 +6061,105 @@ test("111. Document types: the model is asked once per text; failures aren't rem
   assert.notEqual(first.action, "block");
   assert.equal(second.action, "block", "a stricter policy applies to an image already checked");
 });
+
+test("112. Name checks take turns between people: one person's long message doesn't hold up everyone else", async () => {
+  const { fairTurns, runFor, turnsAt, whoIsAsking } = await import("../src/fair-turn.js");
+  const { decisionTextDetector } = await import("../src/decision.js");
+  const fs = (await import("node:fs")).default;
+  const os = (await import("node:os")).default;
+  const path = (await import("node:path")).default;
+  const crypto = (await import("node:crypto")).default;
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  // the lines take turns, one job each; a person's own jobs stay in order
+  const turn = fairTurns(1);
+  const order: string[] = [];
+  const job = (who: string, name: string) => runFor(who, () => turn(async () => { order.push(name); await pause(2); }));
+  await Promise.all([job("a", "a1"), job("a", "a2"), job("a", "a3"), job("a", "a4"), job("b", "b1"), job("b", "b2"), job("c", "c1")]);
+  assert.deepEqual(order, ["a1", "a2", "b1", "c1", "a3", "b2", "a4"]);
+
+  // never more than n at once, and a job that fails still passes its place on
+  const two = fairTurns(2);
+  let now = 0;
+  let most = 0;
+  const done = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => runFor(`p${i % 3}`, () => two(async () => {
+    most = Math.max(most, ++now);
+    await pause(1);
+    now--;
+    if (i % 4 === 0) throw new Error("no answer");
+  }))));
+  assert.equal(most, 2);
+  assert.equal(done.filter((d) => d.status === "rejected").length, 3);
+  assert.equal(await two(async () => "free again"), "free again");
+
+  // accounts and guests have detectors of their own, but one model: they share its turns
+  assert.equal(turnsAt("http://m one", 1), turnsAt("http://m one", 1));
+  assert.notEqual(turnsAt("http://m one", 1), turnsAt("http://m two", 1));
+
+  // a long message first, then a short one from someone else: the short one is done long before
+  const answer = async (_s: string, _q: string, o: string[]) => {
+    await pause(10);
+    return { probs: o.map((_, i) => (i === 0 ? 1 : 0)), choice: 0, method: "logprobs" as const, ms: 10 };
+  };
+  const turns = fairTurns(1);
+  const account = decisionTextDetector(answer, { turns, maxCandidates: 30 });
+  const guest = decisionTextDetector(answer, { turns });
+  const long = Array.from({ length: 26 }, (_, i) => `please ask zorvan${String.fromCharCode(97 + i)} to join`).join("\n");
+  const finished: string[] = [];
+  const heavy = runFor("heavy", () => account(long)).then(() => finished.push("long"));
+  const light = runFor("light", () => guest("please ask bjørn to join")).then(() => finished.push("short"));
+  await Promise.all([heavy, light]);
+  assert.deepEqual(finished, ["short", "long"]);
+
+  // every way in says whose message it is
+  const asked: Array<[string, string]> = [];
+  const upstream = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-turns-"));
+  const textDetector = async (text: string) => {
+    await pause(1);
+    asked.push([text, whoIsAsking()]);
+    return [];
+  };
+  const savedLocal = process.env.LMSTUDIO_BASE_URL;
+  process.env.LMSTUDIO_BASE_URL = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`;
+  const { app, mcpHttp } = createApp({ auth: "required", salt: "turns", textDetector, usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null, workspaceDir: dir, guest: true, turnstile: null });
+  const server = app.listen(0);
+  const port = (s: http.Server) => (s.address() as { port: number }).port;
+  const post = (url: string, body: unknown, headers: Record<string, string>) =>
+    fetch(`http://127.0.0.1:${port(server)}${url}`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: body instanceof FormData ? body : JSON.stringify(body) });
+  try {
+    const password = crypto.randomBytes(12).toString("hex");
+    const setup = await post("/api/auth/setup", { username: "turns-admin", password }, {});
+    const me = ((await setup.json()) as { user: { id: string } }).user.id;
+    const cookie = { cookie: setup.headers.get("set-cookie")!.split(";")[0] };
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${port(upstream)}/v1`, apiKey: "sk-up-0000", defaultModel: "m" }, cookie)).json();
+    const key = { authorization: `Bearer ${(await (await post("/api/gateway/keys", { name: "t", connectionId: con.connection.id }, cookie)).json()).secret}` };
+    const saw = async (name: string, marker: string, call: () => Promise<Response>, who: string | RegExp, ok = true) => {
+      const r = await call();
+      const body = await r.text();
+      assert.ok(r.ok || !ok, `${name}: ${r.status} ${body.slice(0, 300)}`);
+      const people = asked.filter(([t]) => t.includes(marker)).map(([, w]) => w);
+      assert.ok(people.length > 0, `${name}: the check never ran`);
+      for (const p of people) typeof who === "string" ? assert.equal(p, who, name) : assert.match(p, who, name);
+      return r;
+    };
+    await saw("chat", "orchid", () => post("/v1/chat/completions", { messages: [{ role: "user", content: "please water the orchid today" }] }, key), me);
+    await saw("Anthropic API", "fern", () => post("/v1/messages", { model: "m", max_tokens: 10, messages: [{ role: "user", content: "please water the fern today" }] }, key), me);
+    await saw("workbench question", "tulip", () => post("/api/v1/chat", { query: "please water the tulip today", rawText: "City,Amount\nPune,12\n", filename: "c.csv" }, cookie), me);
+    await saw("text file", "daisy", () => post("/api/v1/chat", { query: "Summarise", rawText: "please water the daisy today\nthen close the gate\n", filename: "n.txt" }, cookie), me);
+    await saw("guest", "poppy", () => post("/api/v1/chat", { query: "please water the poppy today", rawText: "City,Amount\nPune,12\n", filename: "c.csv", provider: { provider: "lmstudio", model: "m" } }, {}), /^guest:/, false); // no local model here: only the check matters
+  } finally {
+    if (savedLocal === undefined) delete process.env.LMSTUDIO_BASE_URL; else process.env.LMSTUDIO_BASE_URL = savedLocal;
+    server.close();
+    upstream.close();
+    await mcpHttp?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

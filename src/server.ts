@@ -16,6 +16,7 @@ import { mountOAuth } from "./oauth.js";
 import { INVITE_COOKIE, OIDC_COOKIE, clearedInviteCookie, clearedOidcCookie, inviteCookie, oidcCookie, oidcFromEnv, type OidcConfig } from "./oidc.js";
 import { decideSignIn, inviteMatches, inviteToken, signupPolicyFromEnv, ssoProvidersFromEnv, type SsoProvider } from "./sso.js";
 import { ownerGateFromEnv } from "./owner-gate.js";
+import { runFor } from "./fair-turn.js";
 import { SchemaStore } from "./schema-store.js";
 import { CloakEngine } from "./cloak.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
@@ -408,7 +409,7 @@ export function createApp(opts?: {
       .filter((l) => /[\p{L}]{2,}/u.test(l))
       .slice(0, PROSE_MODEL_LINES);
     if (lines.length === 0) return tables;
-    await sd(lines, st); // throws only when the model is required: the file is refused, like a message
+    await runFor(res ? userOf(res).id : "", () => sd(lines, st)); // throws only when the model is required: the file is refused, like a message
     return tables;
   };
 
@@ -1097,7 +1098,7 @@ export function createApp(opts?: {
         batchSize?: number;
       };
 
-      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename }));
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename }, res));
       if (!tables) return;
 
       const engine = new CloakEngine(state);
@@ -1264,7 +1265,7 @@ export function createApp(opts?: {
       // Local text / decision model on the question (the table goes through the column rules)
       if (textModel) {
         try {
-          await (g ? guestSeeder(g) : textModel)([pre.query], st);
+          await runFor(userOf(res).id, () => (g ? guestSeeder(g) : textModel)([pre.query], st));
         } catch (e) {
           res.status(503).json({ error: (e as Error).message });
           return;
@@ -1464,7 +1465,7 @@ export function createApp(opts?: {
         batchSize?: number;
       };
 
-      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename });
+      const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }, res);
 
       const engine = new CloakEngine(state);
       const previewCap = Math.max(1, Math.min(25, sampleLimit ?? 8));
@@ -1642,7 +1643,7 @@ export function createApp(opts?: {
         sampleLimit?: number;
       };
 
-      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }));
+      const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }, res));
       if (!tables) return;
       const status = batchManager.startJob({
         tables,

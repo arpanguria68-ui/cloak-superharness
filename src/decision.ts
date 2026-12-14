@@ -14,6 +14,7 @@
  * Cloak uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
  * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
+import { fairTurns, type Turns } from "./fair-turn.js";
 import type { TextDetector, TextSpan } from "./text-model.js";
 import { breathe } from "./limits.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
@@ -492,22 +493,6 @@ export function excerpt(text: string, span: string, radius = 400): string {
   return `${start > 0 ? "… " : ""}${text.slice(start, end)}${end < text.length ? " …" : ""}`;
 }
 
-/** Runs at most n jobs at once; the rest wait their turn */
-function limiter(n: number) {
-  let active = 0;
-  const queue: Array<() => void> = [];
-  return async <T>(job: () => Promise<T>): Promise<T> => {
-    if (active >= n) await new Promise<void>((r) => queue.push(r));
-    active++;
-    try {
-      return await job();
-    } finally {
-      active--;
-      queue.shift()?.();
-    }
-  };
-}
-
 export interface DecisionTrace {
   span: string;
   label: string;
@@ -549,6 +534,8 @@ export function decisionTextDetector(
     skip?: (span: string) => boolean;
     /** most questions in flight at once, across all texts (a small local model answers one by one) */
     concurrency?: number;
+    /** turns shared with other detectors that ask the same model (replaces concurrency) */
+    turns?: Turns;
     /** time for all the questions about one text; words not answered by then are cloaked */
     budgetMs?: number;
     /** characters of text shown each side of the word (default 160) */
@@ -559,7 +546,7 @@ export function decisionTextDetector(
 ): TextDetector {
   const threshold = opts?.threshold ?? 0.3;
   const context = opts?.guidance?.trim() ? `Notes from the data owner (follow them):\n${opts.guidance.trim()}\n\n` : "";
-  const turn = limiter(opts?.concurrency ?? 4);
+  const turn = opts?.turns ?? fairTurns(opts?.concurrency ?? 4);
   const budget = opts?.budgetMs ?? 15_000;
   const radius = opts?.excerptChars ?? 160;
   const cacheSize = opts?.cacheSize ?? 1000;
