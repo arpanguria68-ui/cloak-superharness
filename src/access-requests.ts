@@ -68,10 +68,16 @@ export class AccessRequests {
     if (secret && secret.length >= 16) return crypto.scryptSync(secret, "cloak-access-requests-v1", 32);
     if (!filePath) return crypto.randomBytes(32);
     const keyFile = path.join(path.dirname(filePath), "access-requests.key");
-    if (fs.existsSync(keyFile)) return Buffer.from(fs.readFileSync(keyFile, "utf8").trim(), "hex");
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
-    const key = crypto.randomBytes(32);
-    fs.writeFileSync(keyFile, key.toString("hex"), { mode: 0o600 });
+    const fresh = crypto.randomBytes(32);
+    try {
+      fs.writeFileSync(keyFile, fresh.toString("hex"), { mode: 0o600, flag: "wx" }); // only if there is none yet
+      return fresh;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    const key = Buffer.from(fs.readFileSync(keyFile, "utf8").trim(), "hex");
+    if (key.length !== 32) throw new Error(`${keyFile} is not a 32-byte hex key.`);
     return key;
   }
 
