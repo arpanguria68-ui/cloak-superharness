@@ -55,5 +55,28 @@ npx tsx scripts/run-robustness.ts             # every sensitive value must be go
 It also runs as test 26 in `npm test`. To audit a real file without seeing its values:
 `npx tsx scripts/audit-columns.ts --data "<file>"` (headers, value shapes and counts only).
 
+## 4. Typed messages, start to finish
+
+`decision/heldout.json` holds 100 made-up messages, each with one labelled word (54 private, 46 ordinary).
+Their words are kept out of the decision model's training data, and its cut-off was chosen on
+`decision/dev.json`. `prompts/check-prompts.mjs` runs them through the whole typed-prompt path: the word
+must be gone from what the model receives, and the message must restore exactly.
+
+```bash
+node check-prompts.mjs heldout.json   # inside the cloak container, with both files copied in
+```
+
+Live server, 14 December 2026 (`cloak-ft:e2b-q40`, threshold 0.855, server idle; one run):
+
+| Metric | Result |
+|---|---|
+| Private words fully hidden | 52 of 54 (missed `June` as a name; `vik_codes` half hidden) |
+| Ordinary words left alone | 37 of 46 (8 of the 9 hidden were public figures, 1 a landmark) |
+| Messages restored exactly | 100 of 100 |
+| Time per message | median 0.68 s, 90th percentile 1.16 s |
+
+The front page (`public/landing.html`, "How it scored") shows these numbers and the column results from
+`scripts/eval-column-classifier.ts`. Run both again and update it when the models or rules change.
+
 LM Studio: needed for `--provider lmstudio` (answers) and for the "Prompt injection (local model)"
 guardrail. Load the model once in LM Studio before running; the first call otherwise waits for it to load.

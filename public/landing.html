@@ -17,6 +17,7 @@
   <nav aria-label="Page">
     <a class="wide" href="#how">How it works</a>
     <a class="wide" href="#swaps">What it swaps</a>
+    <a class="wide" href="#results">Results</a>
     <a class="wide" href="#questions">Questions</a>
     <a href="/signin">Sign in</a>
     <a class="button small" href="#access">Request access</a>
@@ -116,6 +117,36 @@
     </ul>
   </section>
 
+  <section id="results" class="results" aria-labelledby="resTitle">
+    <div class="wrap results-grid">
+      <h2 id="resTitle" data-reveal>How it scored</h2>
+      <p class="lead" data-reveal>We ran 100 made-up messages, kept out of its training, on the live server. Each square is one message.</p>
+      <div class="score" data-reveal>
+        <p class="figure">52 of 54</p>
+        <h3>Private words fully hidden</h3>
+        <svg class="tally" viewBox="0 0 214 34" role="img" aria-label="54 squares, 52 filled for private words hidden and 2 for words missed"><path d="M0 0h10v10h-10zM12 0h10v10h-10zM24 0h10v10h-10zM36 0h10v10h-10zM48 0h10v10h-10zM60 0h10v10h-10zM72 0h10v10h-10zM84 0h10v10h-10zM96 0h10v10h-10zM108 0h10v10h-10zM120 0h10v10h-10zM132 0h10v10h-10zM144 0h10v10h-10zM156 0h10v10h-10zM168 0h10v10h-10zM180 0h10v10h-10zM192 0h10v10h-10zM204 0h10v10h-10zM0 12h10v10h-10zM12 12h10v10h-10zM24 12h10v10h-10zM36 12h10v10h-10zM48 12h10v10h-10zM60 12h10v10h-10zM72 12h10v10h-10zM84 12h10v10h-10zM96 12h10v10h-10zM108 12h10v10h-10zM120 12h10v10h-10zM132 12h10v10h-10zM144 12h10v10h-10zM156 12h10v10h-10zM168 12h10v10h-10zM180 12h10v10h-10zM192 12h10v10h-10zM204 12h10v10h-10zM0 24h10v10h-10zM12 24h10v10h-10zM24 24h10v10h-10zM36 24h10v10h-10zM48 24h10v10h-10zM60 24h10v10h-10zM72 24h10v10h-10zM84 24h10v10h-10zM96 24h10v10h-10zM108 24h10v10h-10zM120 24h10v10h-10zM132 24h10v10h-10zM144 24h10v10h-10zM156 24h10v10h-10zM168 24h10v10h-10zM180 24h10v10h-10z"/><path class="off" d="M192 24h10v10h-10zM204 24h10v10h-10z"/></svg>
+        <p>It missed June, used as a person's name, and left half of the username vik_codes showing.</p>
+      </div>
+      <div class="score" data-reveal style="--i:1">
+        <p class="figure">37 of 46</p>
+        <h3>Ordinary words left alone</h3>
+        <svg class="tally" viewBox="0 0 214 34" role="img" aria-label="46 squares, 37 filled for ordinary words left alone and 9 for words hidden by mistake"><path d="M0 0h10v10h-10zM12 0h10v10h-10zM24 0h10v10h-10zM36 0h10v10h-10zM48 0h10v10h-10zM60 0h10v10h-10zM72 0h10v10h-10zM84 0h10v10h-10zM96 0h10v10h-10zM108 0h10v10h-10zM120 0h10v10h-10zM132 0h10v10h-10zM144 0h10v10h-10zM156 0h10v10h-10zM168 0h10v10h-10zM180 0h10v10h-10zM192 0h10v10h-10zM204 0h10v10h-10zM0 12h10v10h-10zM12 12h10v10h-10zM24 12h10v10h-10zM36 12h10v10h-10zM48 12h10v10h-10zM60 12h10v10h-10zM72 12h10v10h-10zM84 12h10v10h-10zM96 12h10v10h-10zM108 12h10v10h-10zM120 12h10v10h-10zM132 12h10v10h-10zM144 12h10v10h-10zM156 12h10v10h-10zM168 12h10v10h-10zM180 12h10v10h-10zM192 12h10v10h-10zM204 12h10v10h-10zM0 24h10v10h-10z"/><path class="off" d="M12 24h10v10h-10zM24 24h10v10h-10zM36 24h10v10h-10zM48 24h10v10h-10zM60 24h10v10h-10zM72 24h10v10h-10zM84 24h10v10h-10zM96 24h10v10h-10zM108 24h10v10h-10z"/></svg>
+        <p>Eight of the nine it hid by mistake were famous people, such as Taylor Swift. Your reply still shows the real name.</p>
+      </div>
+      <div class="score" data-reveal>
+        <p class="figure">0 left</p>
+        <h3>Private values in tables</h3>
+        <p>Six made-up tables with 29 private columns came out with no real value in them. Of the 19 ordinary columns, 17 stayed readable.</p>
+      </div>
+      <div class="score" data-reveal style="--i:1">
+        <p class="figure">0.7 seconds</p>
+        <h3>Typical check of a short message</h3>
+        <p>Nine in ten took under 1.2 seconds, with nobody else using the server. Long messages and busy times take longer.</p>
+      </div>
+      <p class="fine" data-reveal>Measured on 14 December 2026. We wrote these tests, and we use the tables while building Cloaky, so expect real files to be harder. The tests are in the <a href="/source">source code</a>.</p>
+    </div>
+  </section>
+
   <section id="tools" class="tools" aria-labelledby="toolsTitle">
     <div class="wrap tools-grid" id="steps">
       <h2 id="toolsTitle">Keep the tools you use</h2>
@@ -157,10 +188,10 @@ client = OpenAI(
   <section id="questions" class="wrap questions" aria-labelledby="qTitle">
     <h2 id="qTitle" data-reveal>Fair questions</h2>
     <div class="tiles">
-      <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. Cloaky combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
+      <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. In <a href="#results">our own test</a> it missed 2 private words in 54. Cloaky combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
       <details name="faq" data-reveal><summary>Where are my real values kept?</summary><p>On the Cloaky server, encrypted, in a store that belongs to your account. Other accounts can't read it, and you can clear it at any time. Whoever runs the server holds its keys. To hold them yourself, run your own copy.</p></details>
       <details name="faq" data-reveal><summary>Which AI models can I use?</summary><p>OpenAI, Anthropic, and any service with an OpenAI-compatible address. You add your own key for it, which is stored encrypted and never shown again.</p></details>
-      <details name="faq" data-reveal><summary>Does it slow things down?</summary><p>A little. A short message usually takes a couple of seconds longer. Long messages take more, and the beta runs on one modest server.</p></details>
+      <details name="faq" data-reveal><summary>Does it slow things down?</summary><p>A little. A short message usually takes a second or two longer. Long messages take more, and the beta runs on one modest server.</p></details>
       <details name="faq" data-reveal><summary>What files can it read?</summary><p>Excel, CSV, JSON, XML, plain text and SQL dumps. It can also cover personal details it finds in pictures of documents.</p></details>
       <details name="faq" data-reveal><summary>Can I run it myself?</summary><p>Yes. The <a href="/source">source code</a> is public under the AGPL-3.0 licence, and it can run on a single computer.</p></details>
     </div>

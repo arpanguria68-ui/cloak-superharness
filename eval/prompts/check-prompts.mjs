@@ -3,6 +3,7 @@
 //
 // Inside the cloak container (live models):  node check-prompts.mjs golden-prompts.json
 // Locally (rules only, no models):            DIST=../../src npx tsx eval/prompts/check-prompts.mjs eval/prompts/golden-prompts.json
+// Also takes the decision model's case files (one labelled word per message), e.g. ../decision/heldout.json.
 // VAULT=1 lists every stand-in. SHOW=1 prints what the model receives for every case. Exit code 1 when any case fails.
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +18,9 @@ const { decodeText } = await load("decoder");
 const { promptSeederFromEnv } = await load("prompt-models");
 
 const file = process.argv[2] || new URL("./golden-prompts.json", import.meta.url).pathname;
-const { cases } = JSON.parse(fs.readFileSync(file, "utf8"));
+const cases = JSON.parse(fs.readFileSync(file, "utf8")).cases.map((c, i) =>
+  c.span === undefined ? c : { id: `H${i + 1}`, group: c.personal ? "personal" : "ordinary", text: c.text, hide: c.personal ? [c.span] : [], keep: c.personal ? [] : [c.span], pairs: [] }
+);
 const only = process.env.CASES ? new Set(process.env.CASES.split(",")) : null;
 const seed = promptSeederFromEnv(process.env, { log: (l) => console.log(`# ${l}`) });
 if (!seed) console.log("# no models set up: rules only");
