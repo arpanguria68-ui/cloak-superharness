@@ -351,7 +351,7 @@ export function createApp(opts?: {
     const token = readCookie(req.headers.cookie, SESSION_COOKIE);
     const found = userStore.get(sessions.userId(token) ?? "");
     const user = found?.disabled ? undefined : found;
-    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}) } : undefined;
+    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}), ...(user.mustChangePassword ? { mustChangePassword: true } : {}) } : undefined;
   };
   const startSession = (req: Request, res: Response, userId: string) => {
     res.setHeader("Set-Cookie", sessionCookie(sessions.create(userId), req.secure));
@@ -764,7 +764,7 @@ export function createApp(opts?: {
     }
     throttle.succeed(username);
     startSession(req, res, user.id);
-    res.json({ user: { id: user.id, username: user.username, role: user.role } });
+    res.json({ user: { id: user.id, username: user.username, role: user.role, ...(user.mustChangePassword ? { mustChangePassword: true } : {}) } });
   });
 
   // Anyone may ask for an account when the front page is on. The answer never says whether an address is
@@ -828,6 +828,10 @@ export function createApp(opts?: {
       res.status(401).json({ error: "Sign in required.", ...(guests ? { signIn: true } : {}) });
       return;
     }
+    if (user.mustChangePassword && !(req.method === "POST" && req.path === "/auth/password")) {
+      res.status(403).json({ error: "Choose your own password first.", mustChangePassword: true });
+      return;
+    }
     res.locals.user = user;
     next();
   });
@@ -863,7 +867,8 @@ export function createApp(opts?: {
     const me = userOf(res);
     const body = req.body as { current?: unknown; next?: unknown };
     const stored = userStore.get(me.id);
-    if (!stored || typeof body.current !== "string" || !userStore.authenticate(stored.username, body.current)) {
+    // replacing a temporary password: they signed in with it just now, so it isn't asked for again
+    if (!stored || (!me.mustChangePassword && (typeof body.current !== "string" || !userStore.authenticate(stored.username, body.current)))) {
       res.status(400).json({ error: "Current password is wrong." });
       return;
     }
@@ -934,7 +939,7 @@ export function createApp(opts?: {
   app.post("/api/users", requireAdmin, (req, res) => {
     try {
       const body = req.body as { username?: unknown; password?: unknown; role?: unknown };
-      res.json({ user: userStore.create(body) });
+      res.json({ user: userStore.create(body, { temporary: true }) });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
@@ -994,7 +999,7 @@ export function createApp(opts?: {
   app.post("/api/users/:id/password", requireAdmin, (req, res) => {
     const id = String(req.params.id);
     try {
-      userStore.setPassword(id, (req.body as { password?: unknown }).password);
+      userStore.setPassword(id, (req.body as { password?: unknown }).password, { temporary: id !== userOf(res).id });
       sessions.revokeUser(id);
       res.json({ ok: true });
     } catch (err) {

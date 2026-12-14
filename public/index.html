@@ -970,7 +970,7 @@
       <p id="authHint" class="subtitle"></p>
       <label class="field-label" for="authUser">Username</label>
       <input id="authUser" autocomplete="username" required maxlength="32" />
-      <label class="field-label" for="authPass">Password</label>
+      <label class="field-label" for="authPass" id="authPassLabel">Password</label>
       <input id="authPass" type="password" autocomplete="current-password" required maxlength="200" />
       <div id="authConfirmWrap" hidden>
         <label class="field-label" for="authPass2">Repeat password</label>
@@ -982,6 +982,7 @@
         <span class="auth-or">or</span>
         <div id="authSsoButtons" class="auth-sso-buttons"></div>
       </div>
+      <button id="authSignOut" class="btn" type="button" hidden>Sign out</button>
       <button id="authGuestBack" class="btn" type="button" hidden>Keep trying as a guest</button>
       <p class="auth-legal"><a href="/privacy" target="_blank" rel="noopener">Privacy</a> · <a href="/terms" target="_blank" rel="noopener">Terms</a></p>
     </form>

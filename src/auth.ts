@@ -27,6 +27,8 @@ export interface User {
   monthlyLimit?: number;
   /** turned off by an admin: no sign-in, keys refused */
   disabled?: boolean;
+  /** the password was set by an admin: the person picks their own before anything else works */
+  mustChangePassword?: boolean;
 }
 
 export interface SessionUser {
@@ -35,6 +37,8 @@ export interface SessionUser {
   role: Role;
   /** "sso" when signed in through the identity provider */
   via?: "sso";
+  /** signed in with a temporary password: only choosing a new one is allowed */
+  mustChangePassword?: boolean;
 }
 
 export type PublicUser = Omit<User, "passwordHash">;
@@ -170,13 +174,14 @@ export class UserStore {
     return user;
   }
 
-  create(input: { username?: unknown; password?: unknown; role?: unknown }): PublicUser {
+  /** temporary: someone else chose this password, so it has to be replaced at the first sign-in */
+  create(input: { username?: unknown; password?: unknown; role?: unknown }, opts: { temporary?: boolean } = {}): PublicUser {
     const username = validateUsername(input.username);
     const password = validatePassword(input.password);
     const role: Role = input.role === "admin" ? "admin" : "user";
     if (this.findByName(username)) throw new Error(`User "${username}" already exists.`);
     if (this.users.length >= 500) throw new Error("At most 500 users.");
-    const user: User = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username, role, passwordHash: hashPassword(password), createdAt: new Date().toISOString() };
+    const user: User = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username, role, passwordHash: hashPassword(password), createdAt: new Date().toISOString(), ...(opts.temporary ? { mustChangePassword: true } : {}) };
     this.users.push(user);
     this.persist();
     const { passwordHash: _h, ...pub } = user;
@@ -191,10 +196,14 @@ export class UserStore {
     this.persist();
   }
 
-  setPassword(id: string, password: unknown): void {
+  setPassword(id: string, password: unknown, opts: { temporary?: boolean } = {}): void {
     const user = this.get(id);
     if (!user) throw new Error("User not found.");
-    user.passwordHash = hashPassword(validatePassword(password));
+    const next = validatePassword(password);
+    if (user.mustChangePassword && !opts.temporary && verifyPassword(next, user.passwordHash)) throw new Error("Choose a password that's different from the temporary one.");
+    user.passwordHash = hashPassword(next);
+    // an account that signs in through a provider never types this password, so it can't be held up by it
+    user.mustChangePassword = (opts.temporary && !user.oidc) || undefined;
     this.persist();
   }
 

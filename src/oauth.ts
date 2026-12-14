@@ -24,7 +24,7 @@ import { trimTrailingSlashes } from "./text-util.js";
 export interface OAuthDeps {
   store: GatewayStore;
   /** the signed-in user for this browser request, if any */
-  currentUser: (req: Request) => { id: string; username: string; role: string } | undefined;
+  currentUser: (req: Request) => { id: string; username: string; role: string; mustChangePassword?: boolean } | undefined;
   /** clients + refresh tokens file (null = memory only) */
   filePath?: string;
   /** sign-in buttons for identity providers (Google, GitHub, OIDC), shown first on the sign-in page */
@@ -217,6 +217,13 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
 <script src="/oauth-login.js"></script>`));
       return;
     }
+    if (user.mustChangePassword) {
+      res.send(page("Choose your password", `<h1>Choose your password</h1><p>Signed in as <b>${esc(user.username)}</b>. The password you were given was temporary, so pick your own (at least 10 characters).</p>
+<form id="n"><label for="n1">New password</label><input id="n1" type="password" autocomplete="new-password" minlength="10" maxlength="200" required><label for="n2">Repeat new password</label><input id="n2" type="password" autocomplete="new-password" maxlength="200" required>
+<p class="err" id="e" role="alert"></p><div class="row"><button class="primary" type="submit">Save and continue</button></div></form>
+<script src="/oauth-login.js"></script>`));
+      return;
+    }
     const connections = deps.store.usableConnections(user.id);
     if (connections.length === 0) {
       res.status(400).send(page("No connection", `<h1>No model connection yet</h1><p>Ask an administrator to add a connection on the Gateway card, then connect again.</p>`));
@@ -243,7 +250,7 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
     const token = pendingCsrf.get(String(b.csrf ?? ""));
     pendingCsrf.delete(String(b.csrf ?? ""));
     const p = authorizeParams({ ...b, response_type: "code", code_challenge_method: "S256" });
-    if (!user || !token || token.userId !== user.id || token.expires < Date.now() || !p.ok) {
+    if (!user || user.mustChangePassword || !token || token.userId !== user.id || token.expires < Date.now() || !p.ok) {
       res.status(400).send(page("Can't connect", `<h1>Can't connect</h1><p>The request expired or was invalid. Start again from your app.</p>`));
       return;
     }

@@ -996,6 +996,7 @@ test("22. Accounts: first-run admin, roles, personal guardrail rules layered on 
     for (let i = 0; i < 5; i++) await call("/api/auth/login", { body: { username: "ghost", password: "nope-nope-nope" } });
     assert.equal((await call("/api/auth/login", { body: { username: "ghost", password: "nope-nope-nope" } })).status, 429);
     const priya = (await call("/api/auth/login", { body: { username: "priya", password: "priya-pass-123" } })).cookie;
+    assert.equal((await call("/api/auth/password", { cookie: priya, body: { next: "priya-own-456" } })).status, 200);
 
     // Users can't touch organisation rules or shared state
     const org = await call("/api/guardrails", { cookie: priya });
@@ -2939,6 +2940,7 @@ test("56. Your words page: admins save plain boxes (applied at once, kept on dis
     const admin = (await call("/api/auth/setup", { body: { username: "admin", password: "admin-pass-123" } })).cookie;
     assert.equal((await call("/api/users", { cookie: admin, body: { username: "priya", password: "priya-pass-123", role: "user" } })).status, 200);
     const priya = (await call("/api/auth/login", { body: { username: "priya", password: "priya-pass-123" } })).cookie;
+    assert.equal((await call("/api/auth/password", { cookie: priya, body: { next: "priya-own-456" } })).status, 200);
 
     const empty = await call("/api/rules", { cookie: admin });
     assert.equal(empty.status, 200);
@@ -6193,10 +6195,12 @@ test("113. Accounts can't read each other's data on the website: own vault, uplo
   try {
     const admin = (await call("/api/auth/setup", "", { username: "boss", password })).cookie;
     const signIn = async (username: string) => (await call("/api/auth/login", "", { username, password })).cookie;
+    const own = "my own password 1";
     const ids: Record<string, string> = {};
     for (const username of ["alice", "bob"]) ids[username] = (await call("/api/users", admin, { username, password, role: "user" })).json.user.id;
     const alice = await signIn("alice");
     const bob = await signIn("bob");
+    for (const cookie of [alice, bob]) assert.equal((await call("/api/auth/password", cookie, { next: own })).status, 200);
     const guest = (await call("/api/auth/me")).cookie;
     assert.match(guest, /^cloak_guest=/);
     const others: Array<[string, string]> = [["another user", bob], ["an admin", admin], ["a guest", guest]];
@@ -6298,6 +6302,7 @@ test("114. Front page: signed-out visitors can ask for access; only admins read 
     const admin = (await call("/api/auth/setup", "", { username: "admin", password: "correct horse 1" })).cookie;
     await call("/api/users", admin, { username: "bob", password: "correct horse 2" });
     const bob = (await call("/api/auth/login", "", { username: "bob", password: "correct horse 2" })).cookie;
+    await call("/api/auth/password", bob, { next: "correct horse 3" });
 
     const front = await call("/");
     assert.ok(isLanding(front.text));
@@ -6372,4 +6377,85 @@ test("114. Front page: signed-out visitors can ask for access; only admins read 
   assert.equal(store.add({ email: "c@example.com" }, "1"), "full");
   now += 31 * 86_400_000;
   assert.deepEqual(store.list().map((r) => r.email), ["b@example.com"]);
+});
+
+test("115. A password an admin sets is temporary: nothing but choosing your own works until you do", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const crypto = await import("node:crypto");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-temp-pw-"));
+  const usersPath = path.join(dir, "users.json");
+  const boot = () => {
+    const { app } = createApp({ usersPath, gatewayPath: null, guardrailsPath: null, oidc: null, ssoProviders: [] });
+    const server = app.listen(0);
+    const call = async (url: string, cookie = "", body?: unknown, method = body === undefined ? "GET" : "POST") => {
+      const r = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${url}`, { method, redirect: "manual", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const text = await r.text();
+      let json: any;
+      try { json = JSON.parse(text); } catch { /* a page */ }
+      return { status: r.status, text, json, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] };
+    };
+    return { server, call };
+  };
+  let { server, call } = boot();
+  const stop = () => { server.closeAllConnections(); server.close(); };
+  const login = (username: string, password: string) => call("/api/auth/login", "", { username, password });
+  const pending = async (admin: string) => (await call("/api/users", admin)).json.users.filter((u: any) => u.mustChangePassword).map((u: any) => u.username);
+  try {
+    // the first admin typed their own password: never asked to replace it
+    const setup = await call("/api/auth/setup", "", { username: "boss", password: "boss-own-pass" });
+    const admin = setup.cookie;
+    assert.deepEqual(await pending(admin), []);
+    // the request can't opt out
+    const id = (await call("/api/users", admin, { username: "tess", password: "temporary-1", role: "user", mustChangePassword: false, temporary: false })).json.user.id;
+    assert.deepEqual(await pending(admin), ["tess"]);
+
+    // it survives a restart
+    stop();
+    ({ server, call } = boot());
+    const first = await login("tess", "temporary-1");
+    assert.equal(first.json.user.mustChangePassword, true);
+    const tess = first.cookie;
+    assert.equal((await call("/api/auth/me", tess)).json.user.mustChangePassword, true);
+    for (const [m, url] of [["GET", "/api/gateway"], ["GET", "/api/me/usage"], ["GET", "/api/users"], ["POST", "/api/cloak"], ["POST", "/api/gateway/keys"], ["GET", "/api/auth/password"], ["POST", "/api/auth/password/x"]] as const) {
+      const r = await call(url, tess, m === "POST" ? {} : undefined, m);
+      assert.deepEqual([r.status, r.json?.mustChangePassword], [403, true], `${m} ${url}`);
+    }
+
+    // a connector can't be approved with it either: the page asks for a new password instead
+    const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
+    const client = (await call("/oauth/register", "", { client_name: "App", redirect_uris: [REDIRECT] })).json;
+    const challenge = crypto.createHash("sha256").update("v".repeat(50)).digest("base64url");
+    const authorize = `/oauth/authorize?${new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: challenge, code_challenge_method: "S256" })}`;
+    const page = await call(authorize, tess);
+    assert.match(page.text, /Choose your password/);
+    assert.doesNotMatch(page.text, /name="csrf"/);
+
+    // too short, or the temporary one again: refused, and still locked
+    for (const next of ["short", "temporary-1", undefined]) assert.equal((await call("/api/auth/password", tess, { next })).status, 400, String(next));
+    assert.equal((await call("/api/gateway", tess)).status, 403);
+
+    const elsewhere = (await login("tess", "temporary-1")).cookie;
+    assert.equal((await call("/api/auth/password", tess, { next: "tess-own-pass" })).status, 200);
+    assert.equal((await call("/api/gateway", tess)).status, 200, "goes straight on, same session");
+    assert.equal((await call("/api/auth/me", elsewhere)).json.user, null, "other sessions end");
+    assert.doesNotMatch((await call(authorize, tess)).text, /Choose your password/);
+    assert.equal((await login("tess", "temporary-1")).status, 401);
+    const again = await login("tess", "tess-own-pass");
+    assert.equal(again.json.user.mustChangePassword, undefined);
+    assert.equal((await call("/api/auth/password", tess, { next: "no-current-given" })).status, 400, "from now on the current password is needed");
+
+    // a reset by an admin is temporary again; an admin resetting their own isn't
+    const bossLogin = (await login("boss", "boss-own-pass")).cookie;
+    assert.equal((await call(`/api/users/${id}/password`, bossLogin, { password: "temporary-2" })).status, 200);
+    assert.deepEqual(await pending(bossLogin), ["tess"]);
+    assert.equal((await call("/api/gateway", (await login("tess", "temporary-2")).cookie)).status, 403);
+    const bossId = (await call("/api/auth/me", bossLogin)).json.user.id;
+    assert.equal((await call(`/api/users/${bossId}/password`, bossLogin, { password: "boss-new-pass" })).status, 200);
+    assert.equal((await login("boss", "boss-new-pass")).json.user.mustChangePassword, undefined);
+  } finally {
+    stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

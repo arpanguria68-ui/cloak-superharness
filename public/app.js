@@ -1723,15 +1723,25 @@ function showAuth(mode, hint = "") {
   const overlay = document.getElementById("authOverlay");
   if (!overlay || !overlay.hidden) return;
   const setup = mode === "setup";
-  document.getElementById("authTitle").textContent = setup ? "Create the admin account" : "Sign in";
+  const change = mode === "change"; // signed in with a temporary password: choose your own
+  document.getElementById("authTitle").textContent = setup ? "Create the admin account" : change ? "Choose your password" : "Sign in";
   document.getElementById("authHint").textContent =
     hint || (setup ? "First run: this account manages users and the organisation guardrails." : "This workbench holds the de-anonymisation vault, so it needs an account.");
-  document.getElementById("authConfirmWrap").hidden = !setup;
-  document.getElementById("authPass").autocomplete = setup ? "new-password" : "current-password";
-  document.getElementById("authSubmit").textContent = setup ? "Create admin and sign in" : "Sign in";
+  document.getElementById("authConfirmWrap").hidden = !setup && !change;
+  document.getElementById("authPass").autocomplete = setup || change ? "new-password" : "current-password";
+  document.getElementById("authPassLabel").textContent = change ? "New password (at least 10 characters)" : "Password";
+  document.getElementById("authSubmit").textContent = setup ? "Create admin and sign in" : change ? "Save and continue" : "Sign in";
+  document.getElementById("authSignOut").hidden = !change;
+  if (change) {
+    // shown, so a password manager saves the new password under the right name
+    const name = document.getElementById("authUser");
+    name.value = AUTH.user.username;
+    name.readOnly = true;
+    document.getElementById("authSsoWrap").hidden = true;
+  }
   document.getElementById("authError").textContent = "";
   overlay.hidden = false;
-  document.getElementById("authUser").focus();
+  document.getElementById(change ? "authPass" : "authUser").focus();
 }
 
 document.getElementById("authForm")?.addEventListener("submit", async (e) => {
@@ -1739,21 +1749,22 @@ document.getElementById("authForm")?.addEventListener("submit", async (e) => {
   const err = document.getElementById("authError");
   const username = document.getElementById("authUser").value.trim();
   const password = document.getElementById("authPass").value;
-  if (AUTH.mode === "setup" && password !== document.getElementById("authPass2").value) {
+  const change = AUTH.mode === "change";
+  if ((AUTH.mode === "setup" || change) && password !== document.getElementById("authPass2").value) {
     err.textContent = "Passwords don't match.";
     return;
   }
   const btn = document.getElementById("authSubmit");
   btn.disabled = true;
   try {
-    const res = await fetch(AUTH.mode === "setup" ? "/api/auth/setup" : "/api/auth/login", {
+    const res = await fetch(change ? "/api/auth/password" : AUTH.mode === "setup" ? "/api/auth/setup" : "/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username, password })
+      body: JSON.stringify(change ? { next: password } : { username, password })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      err.textContent = data.error || "Sign-in failed.";
+      err.textContent = data.error || (change ? "Couldn't save the password. Try again." : "Sign-in failed.");
       return;
     }
     window.location.reload(); // reload so every panel loads as this user
@@ -1762,10 +1773,12 @@ document.getElementById("authForm")?.addEventListener("submit", async (e) => {
   }
 });
 
-document.getElementById("logoutBtn")?.addEventListener("click", async () => {
-  await fetch("/api/auth/logout", { method: "POST" });
-  window.location.reload();
-});
+for (const id of ["logoutBtn", "authSignOut"]) {
+  document.getElementById(id)?.addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    window.location.reload();
+  });
+}
 
 // ---------- Your words (plain rules for non-technical users) ----------
 const words = { canEdit: false, savedText: "" };
@@ -1934,7 +1947,7 @@ async function loadUsers() {
     .map((u) => {
       const self = u.id === AUTH.user?.id;
       const via = u.sso ? PROVIDER[u.sso.provider] || "SSO" : "";
-      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.mustChangePassword ? ' <span class="pill muted" title="Hasn\'t chosen their own password yet">temporary password</span>' : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
         `<button class="btn small" data-limit="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-current="${u.monthlyLimit || 0}">Limit</button> ` +
         `<button class="btn small" data-resetvault="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset vault</button> ` +
         (self
@@ -1964,7 +1977,7 @@ async function loadAccessRequests() {
             (r) =>
               `<tr><td>${escapeHtml(r.email)}</td><td style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:180px;">${escapeHtml(r.note || "No note")}</td><td>${escapeHtml(r.at.slice(0, 10))}</td><td class="user-actions"><button class="btn small primary" data-req-add="${escapeHtml(r.id)}" data-email="${escapeHtml(r.email)}">Create account</button> <button class="btn small" data-req-del="${escapeHtml(r.id)}" data-email="${escapeHtml(r.email)}">Dismiss</button></td></tr>`
           )
-          .join("")}</tbody></table></div><div class="cell-sub" style="margin:8px 0 18px;">Nothing is emailed for you: send the username and password yourself. Requests are deleted once answered, or after 90 days.</div>`
+          .join("")}</tbody></table></div><div class="cell-sub" style="margin:8px 0 18px;">Nothing is emailed for you: send the username and temporary password yourself; they choose their own when they first sign in. Requests are deleted once answered, or after 90 days.</div>`
       : `<div class="cell-sub" style="margin-bottom:18px;">No one is waiting.</div>`
   }`;
 }
@@ -2052,7 +2065,7 @@ document.getElementById("userList")?.addEventListener("click", async (e) => {
     status.textContent = res.ok ? `Deleted ${del.dataset.name}.` : data.error || "Delete failed.";
     loadUsers();
   } else if (reset) {
-    const password = window.prompt(`New password for ${reset.dataset.name} (at least 10 characters). They'll be signed out.`);
+    const password = window.prompt(`Temporary password for ${reset.dataset.name} (at least 10 characters). They'll be signed out, and choose their own when they sign in with it.`);
     if (!password) return;
     const res = await fetch(`/api/users/${encodeURIComponent(reset.dataset.reset)}/password`, {
       method: "POST",
@@ -2060,7 +2073,7 @@ document.getElementById("userList")?.addEventListener("click", async (e) => {
       body: JSON.stringify({ password })
     });
     const data = await res.json().catch(() => ({}));
-    status.textContent = res.ok ? `Password reset for ${reset.dataset.name}.` : data.error || "Reset failed.";
+    status.textContent = res.ok ? `Temporary password set for ${reset.dataset.name}. Send it to them: they'll choose their own when they sign in.` : data.error || "Reset failed.";
   }
 });
 
@@ -2081,7 +2094,7 @@ document.getElementById("newUserBtn")?.addEventListener("click", async () => {
     return;
   }
   const passBox = document.getElementById("newUserPass");
-  status.textContent = `Added ${data.user.username} (${data.user.role}).`;
+  status.textContent = `Added ${data.user.username} (${data.user.role}). They'll choose their own password when they first sign in.`;
   if (ACCESS.answering) {
     const { id, email } = ACCESS.answering;
     ACCESS.answering = null;
@@ -2338,6 +2351,7 @@ async function initAuth() {
     if (!data.user && data.guest && typeof window.enterGuestMode === "function") return window.enterGuestMode(data);
     if (!data.user) return showAuth("login", data.signInNote);
     AUTH.user = data.user;
+    if (data.user.mustChangePassword) return showAuth("change", "The password you were given was temporary. Pick one only you know.");
     renderAccount(data.user);
     loadGateway();
   } catch {
