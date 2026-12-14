@@ -144,6 +144,17 @@ code { font-family: var(--mono); }
   .nav-toggle { display: inline-grid; }
   .topbar, .views { padding-left: 16px; padding-right: 16px; }
 }
+/* Phones: menu, title and theme button on the first row, the other buttons below. That is too tall to
+   keep on screen, so the bar scrolls away with the page. */
+@media (max-width: 700px) {
+  .topbar { position: static; flex-wrap: wrap; align-items: flex-start; gap: 10px 8px; }
+  .page-title { flex: 1 1 calc(100% - 84px); }
+  .top-actions { display: contents; }
+  .top-actions > * { order: 2; align-self: center; }
+  .top-actions > .btn { padding-left: 10px; padding-right: 10px; }
+  .top-actions > #themeBtn { order: 1; align-self: flex-start; }
+  #userChip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
 
 /* ---------- basics ---------- */
 .subtitle { color: var(--muted); font-size: 12.5px; }
