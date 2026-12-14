@@ -1,0 +1,305 @@
+{
+ "about": "Usernames, many ending in a word that also names a field (_codes, _data, _status), and ordinary snake_case that must stay readable. Made up. Used while fixing half-hidden usernames, so it is a tuning set: usernames-heldout.json gives the honest score.",
+ "cases": [
+  {
+   "text": "Ask neha_codes to share the photos from the trip.",
+   "span": "neha_codes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Message rahul_data about the refund he asked for.",
+   "span": "rahul_data",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Please tell farah_keys that her parcel came back.",
+   "span": "farah_keys",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "DM tanvi_types on Instagram with the new price list.",
+   "span": "tanvi_types",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Follow up with omkar_status about the missed delivery.",
+   "span": "omkar_status",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Can you text zaid_number and say the shop is closed?",
+   "span": "zaid_number",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "The complaint came from leela_names on Twitter.",
+   "span": "leela_names",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Her handle is ritu_dates if you need to reach her.",
+   "span": "ritu_dates",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Remind joel_tables that his booking ends on Friday.",
+   "span": "joel_tables",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Reply to nikhil_url on Reddit and thank him.",
+   "span": "nikhil_url",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ping gaurav_writes about the late payment.",
+   "span": "gaurav_writes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Invite sameer_29 to the family dinner.",
+   "span": "sameer_29",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Thank dolly_bakes for the birthday cake.",
+   "span": "dolly_bakes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Contact the_real_anil before the weekend.",
+   "span": "the_real_anil",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Send the address to its_mehul on Telegram.",
+   "span": "its_mehul",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Email from x_kiran_x says the order never came.",
+   "span": "x_kiran_x",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "My neighbour posts as bhavna__art on Instagram.",
+   "span": "bhavna__art",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Forward this to Suresh_Pillai and ask for a date.",
+   "span": "Suresh_Pillai",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Call mr_dsouza about the broken gate.",
+   "span": "mr_dsouza",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Message hèlene_k on WhatsApp about her visa.",
+   "span": "hèlene_k",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask deepa.draws on Instagram for a quote.",
+   "span": "deepa.draws",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Please notify @prakash_codes that the flat is ready.",
+   "span": "@prakash_codes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Add @wahid.runs to the list of guests.",
+   "span": "@wahid.runs",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Tell jaspreet_token the keys are with the guard.",
+   "span": "jaspreet_token",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Username: lalit_value, joined last year, wants to leave.",
+   "span": "lalit_value",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Her ex, varun_at, keeps sending her messages on Snapchat.",
+   "span": "varun_at",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Message raju7 on Telegram about the rent.",
+   "span": "raju7",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Warn my sister that imran_counts on Discord is a scam.",
+   "span": "imran_counts",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask Pallavi_codes on GitHub to review her own leave request.",
+   "span": "Pallavi_codes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Text tina_type and ask if she got home safely.",
+   "span": "tina_type",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask user_id for each row before you join the tables.",
+   "span": "user_id",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Set max_tokens to 500 and try again.",
+   "span": "max_tokens",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Tell me what order_status means in this export.",
+   "span": "order_status",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Email the created_at column to the team.",
+   "span": "created_at",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Contact support if error_codes is empty.",
+   "span": "error_codes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Check that country_codes has no duplicates.",
+   "span": "country_codes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Explain how to rename first_name to full_name in SQL.",
+   "span": "first_name",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Send access_token in the header, not in the URL.",
+   "span": "access_token",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Group the sales by product_type and sort them.",
+   "span": "product_type",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask postal_codes to be stored as text.",
+   "span": "postal_codes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Write a test for the parse_date function.",
+   "span": "parse_date",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Follow snake_case for every column.",
+   "span": "snake_case",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Call get_users with a limit of ten.",
+   "span": "get_users",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Message queue_names should be lower case.",
+   "span": "queue_names",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Use api_keys from the settings page.",
+   "span": "api_keys",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Post release_notes on GitHub when the build is green.",
+   "span": "release_notes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Update status_codes on Slack when the list changes.",
+   "span": "status_codes",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Text input_data into the box and press run.",
+   "span": "input_data",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Call fetch_url with a timeout.",
+   "span": "fetch_url",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Contact form_values are saved every minute.",
+   "span": "form_values",
+   "personal": false,
+   "label": ""
+  }
+ ]
+}

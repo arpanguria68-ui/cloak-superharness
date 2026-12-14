@@ -80,3 +80,19 @@ The front page (`public/landing.html`, "How it scored") shows these numbers and 
 
 LM Studio: needed for `--provider lmstudio` (answers) and for the "Prompt injection (local model)"
 guardrail. Load the model once in LM Studio before running; the first call otherwise waits for it to load.
+
+### Usernames
+
+`eval/decision/usernames.json` was used while fixing half-hidden usernames (`vik_codes` became
+`<stand-in>_codes`). `eval/decision/usernames-heldout.json` was written after the fix and before any
+model saw it, so it gives the honest score. Run them the same way as `heldout.json`. On
+14 December 2026, with the live models, one run each:
+
+| Held-back set | Before | After |
+|---|---|---|
+| Usernames hidden whole | 11 of 25 | 25 of 25 |
+| Ordinary field names left alone | 16 of 20 | 15 of 20 |
+| Median time per message | 0.68 s | 0.72 s |
+
+The figures on the front page were measured before this fix and are not updated by it: the fix came
+from a miss in that set, so a better score there would prove little.

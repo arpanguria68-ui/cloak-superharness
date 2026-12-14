@@ -55,6 +55,8 @@ function leaksReal(real: string, fake: string, concept: string): boolean {
     const words = new Set(nameWords(fake));
     if (nameWords(real).some((w) => w.length >= 2 && words.has(w))) return true;
   }
+  // nor a company the name of the real one ("Apex Realty" -> "Apex Manufacturing Pvt Ltd")
+  if (concept === "CompanyName" && nameWords(real).includes(nameWords(fake)[0])) return true;
   if (concept === "Email") {
     const at = real.lastIndexOf("@");
     const fat = fake.lastIndexOf("@");
