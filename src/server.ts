@@ -68,6 +68,14 @@ export const SAMPLE_ORDERS_CSV = [
   "ORD-505,CUST-1005,2026-10-21,31000,Cleared,GSTIN 27WXYZB7890C1Z5 attached"
 ].join("\n");
 
+/** An upload that is no longer held, or that belongs to someone else (the answer is the same) */
+class UploadGoneError extends Error {
+  constructor() {
+    super("That upload isn't here any more. Upload the file again.");
+  }
+}
+const failStatus = (err: unknown) => (err instanceof UploadGoneError ? 404 : err instanceof ModelUnavailableError ? 503 : 500);
+
 function parseList(raw: string | string[] | undefined): string[] {
   if (!raw) return [];
   const items = Array.isArray(raw) ? raw : raw.split(",");
@@ -293,16 +301,21 @@ export function createApp(opts?: {
   const vaultPass = opts?.persistPassphrase ?? process.env.CLOAK_VAULT_PASSPHRASE;
   const safeOwner = (o: string) => o.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "_";
   const ownerVaults = new Map<string, CloakState>();
-  const ownerVault = (owner: string) => {
-    let st = ownerVaults.get(owner);
+  // ...and the vault behind each account's website workbench. With accounts on, nobody uses `state`:
+  // whoever can use a vault can turn its stand-ins back into real values
+  const workbenchVaults = new Map<string, CloakState>();
+  const openVault = (open: Map<string, CloakState>, owner: string, kind: "gateway" | "workbench", name: string) => {
+    let st = open.get(owner);
     if (!st) {
-      const file = dataDir && vaultPass ? path.join(dataDir, "owners", safeOwner(owner), "vault.enc") : undefined;
+      const file = dataDir && vaultPass ? path.join(dataDir, "owners", safeOwner(owner), name) : undefined;
       if (file) fs.mkdirSync(path.dirname(file), { recursive: true });
-      st = new CloakState({ salt: hmacKey(state.vault.salt, `gateway:${owner}`), ...(file ? { persistPath: file, persistPassphrase: vaultPass } : {}) });
-      ownerVaults.set(owner, st);
+      st = new CloakState({ salt: hmacKey(state.vault.salt, `${kind}:${owner}`), ...(file ? { persistPath: file, persistPassphrase: vaultPass } : {}) });
+      open.set(owner, st);
     }
     return st;
   };
+  const ownerVault = (owner: string) => openVault(ownerVaults, owner, "gateway", "vault.enc");
+  const workbenchVault = (owner: string) => openVault(workbenchVaults, owner, "workbench", "workbench.enc");
   const ownerSchemas = new Map<string, SchemaStore>();
   const schemaStoreFor = (owner: string) => {
     let st = ownerSchemas.get(owner);
@@ -364,7 +377,8 @@ export function createApp(opts?: {
   if (guests) console.log(`[cloak] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (CLOAK_GUEST=0 to turn off)`);
   const turnstile = guests ? (opts?.turnstile === undefined ? turnstileFromEnv(process.env) : opts.turnstile ?? undefined) : undefined;
   const guestOf = (res: Response): GuestSession | undefined => res.locals.guest as GuestSession | undefined;
-  const stateOf = (res: Response): CloakState => guestOf(res)?.state ?? state;
+  /** The asker's own vault: a guest's sandbox, the account's workbench, or the only one when accounts are off */
+  const stateOf = (res: Response): CloakState => guestOf(res)?.state ?? (authOff ? state : workbenchVault(userOf(res).id));
   const noSeeder: TextModelSeeder = () => Promise.resolve({ added: 0, failed: 0 });
   // a guest's own hidden words plus the local models (their text is kept out of the review queue)
   const guestSeeder = (g: GuestSession): TextModelSeeder => (g.seeder ??= promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: g.words ?? null }) ?? noSeeder);
@@ -395,13 +409,13 @@ export function createApp(opts?: {
   // spreadsheet columns keep their column rules. Bounded so a long log doesn't stall the request.
   const PROSE_MODEL_LINES = 200;
   const seedHiddenWords = hiddenWordsTableSeeder(() => userRules);
-  const seedProse = async (tables: SheetTable[], res?: Response): Promise<SheetTable[]> => {
-    const g = res ? guestOf(res) : undefined;
-    const st = g ? g.state : state;
+  const seedProse = async (tables: SheetTable[], res: Response): Promise<SheetTable[]> => {
+    const g = guestOf(res);
+    const st = stateOf(res);
     const sd = g ? guestSeeder(g) : seeder;
     // Always-hide words and patterns apply to every cell, not only to the question
     if (g) await hiddenWordsTableSeeder(() => g.words)(tables, st);
-    else await seedHiddenWords(tables, state);
+    else await seedHiddenWords(tables, st);
     if (!sd) return tables;
     const lines = tables
       .filter((t) => t.headers.length === 2 && t.headers[0] === "LineNo" && t.headers[1] === "Notes")
@@ -409,7 +423,7 @@ export function createApp(opts?: {
       .filter((l) => /[\p{L}]{2,}/u.test(l))
       .slice(0, PROSE_MODEL_LINES);
     if (lines.length === 0) return tables;
-    await runFor(res ? userOf(res).id : "", () => sd(lines, st)); // throws only when the model is required: the file is refused, like a message
+    await runFor(userOf(res).id, () => sd(lines, st)); // throws only when the model is required: the file is refused, like a message
     return tables;
   };
 
@@ -419,7 +433,7 @@ export function createApp(opts?: {
     rawText?: string;
     secondaryRawText?: string;
     filename?: string;
-  }, res?: Response): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body), res);
+  }, res: Response): Promise<SheetTable[]> => seedProse(await resolveTablesOnly(body, userOf(res).id), res);
 
   // Data guardrails for cloaked downloads and batch jobs: what leaves as a file goes to an AI just as
   // surely as a chat does. Redactions apply; a block refuses the file (422). Null when it answered.
@@ -439,11 +453,13 @@ export function createApp(opts?: {
     rawText?: string;
     secondaryRawText?: string;
     filename?: string;
-  }): Promise<SheetTable[]> => {
+  }, owner: string): Promise<SheetTable[]> => {
     if (body.tables && body.tables.length > 0) return body.tables;
     if (body.datasetId) {
-      const ds = datasetStore.get(body.datasetId);
-      if (ds && ds.tables.length > 0) return ds.tables;
+      const ds = datasetStore.get(body.datasetId, owner);
+      // gone, or someone else's: say so, never go on with other data (a preview, the sample)
+      if (!ds) throw new UploadGoneError();
+      if (ds.tables.length > 0) return ds.tables;
     }
     const tables = await ingestAnyInput(body.rawText || SAMPLE_CUSTOMERS_CSV, body.filename || "data.csv");
     if (body.secondaryRawText && body.secondaryRawText.trim()) {
@@ -896,6 +912,9 @@ export function createApp(opts?: {
       gatewayStore.deleteUser(id);
       // Right to erasure: the user's vault, saved column decisions and workspace files go too
       ownerVaults.delete(id);
+      workbenchVaults.delete(id);
+      datasetStore.deleteOwner(id);
+      batchManager.deleteOwner(id);
       ownerSchemas.delete(id);
       for (const dir of [dataDir ? path.join(dataDir, "owners", safeOwner(id)) : undefined, path.join(workspaceRoot, safeOwner(id))]) {
         if (dir) fs.rmSync(dir, { recursive: true, force: true });
@@ -1059,7 +1078,7 @@ export function createApp(opts?: {
         return;
       }
 
-      const stored = datasetStore.put(tables, filename);
+      const stored = datasetStore.put(tables, filename, userOf(res).id);
       guestCharge(res, guests?.prices.uploadUsd ?? 0);
       guestOf(res)?.datasets.add(stored.id);
       const summary = tables.map((t) => ({
@@ -1101,7 +1120,8 @@ export function createApp(opts?: {
       const tables = guardDataOrRefuse(res, await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, filename }, res));
       if (!tables) return;
 
-      const engine = new CloakEngine(state);
+      const st = stateOf(res);
+      const engine = new CloakEngine(st);
       const results = [];
       for (const t of tables) {
         results.push(await engine.cloakTable(t, { enableHybridSemantic: Boolean(enableHybridSemantic), chunkSize: batchSize }));
@@ -1114,7 +1134,7 @@ export function createApp(opts?: {
             : {
                 version: 1,
                 multiSheet: true,
-                vaultEpoch: state.vault.epoch,
+                vaultEpoch: st.vault.epoch,
                 sheets: results.map((r) => ({ sheetName: r.sheetName, payload: r.payload }))
               };
         res.setHeader("content-type", "application/json; charset=utf-8");
@@ -1150,12 +1170,12 @@ export function createApp(opts?: {
 
       res.json({
         results,
-        auditJson: state.audit.toJson(state.vault),
-        vaultSize: state.vault.size(),
-        vaultEpoch: state.vault.epoch
+        auditJson: st.audit.toJson(st.vault),
+        vaultSize: st.vault.size(),
+        vaultEpoch: st.vault.epoch
       });
     } catch (err) {
-      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(failStatus(err)).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1244,7 +1264,7 @@ export function createApp(opts?: {
       // Pattern rules first; the local-model pass only runs when they didn't already block
       const pre = await applyModelGuards(guardRequest(query, tables, rules), rules, { classify });
       if (pre.report.blocked) {
-        metricsStore.recordBlocked(variant, pre.report);
+        metricsStore.recordBlocked(variant, pre.report, userOf(res).id);
         const rule = rules.find((r) => r.name === pre.report.blockedBy);
         res.status(422).json({
           error: `Blocked by guardrail "${pre.report.blockedBy}"${rule?.message ? `: ${rule.message}` : ""}`,
@@ -1292,11 +1312,11 @@ export function createApp(opts?: {
         res.json({ trace, vaultSize: st.vault.size(), vaultEpoch: st.vault.epoch, ...guestUsageOf(res) });
         return;
       }
-      trace.metrics = metricsStore.record(trace, pre.tables, state);
+      trace.metrics = metricsStore.record(trace, pre.tables, st, userOf(res).id);
 
       const traceMeta = {
-        vaultEpoch: state.vault.epoch,
-        vaultSize: state.vault.size(),
+        vaultEpoch: st.vault.epoch,
+        vaultSize: st.vault.size(),
         sheetCount: tables.length,
         rowCount: tables.reduce((s, t) => s + t.rows.length, 0)
       };
@@ -1310,14 +1330,14 @@ export function createApp(opts?: {
 
       res.json({
         trace,
-        vaultSize: state.vault.size(),
-        vaultEpoch: state.vault.epoch
+        vaultSize: st.vault.size(),
+        vaultEpoch: st.vault.epoch
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // Message only (no request body): enough to see failures in `docker logs` without logging data
       console.error(`[${variant}/chat] failed: ${message.slice(0, 300).replace(/[\r\n]+/g, " ")}`);
-      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: message });
+      res.status(failStatus(err)).json({ error: message });
     }
   };
 
@@ -1467,7 +1487,8 @@ export function createApp(opts?: {
 
       const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }, res);
 
-      const engine = new CloakEngine(state);
+      const st = stateOf(res);
+      const engine = new CloakEngine(st);
       const previewCap = Math.max(1, Math.min(25, sampleLimit ?? 8));
       const sheets = [];
 
@@ -1478,7 +1499,7 @@ export function createApp(opts?: {
           chunkSize: batchSize
         });
         const t1 = performance.now();
-        const decoded = decodePayload(cloaked.payload, state, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
+        const decoded = decodePayload(cloaked.payload, st, { allowHybridFuzzy: Boolean(allowHybridFuzzy) });
         const t2 = performance.now();
 
         const handlingByCol = new Map(cloaked.payload.columns.map((c) => [c.name, c.handling]));
@@ -1585,16 +1606,16 @@ export function createApp(opts?: {
       const [lsReport, lfReport] = await Promise.all([
         traceRoundtripWithLangSmith(
           {
-            vaultEpoch: state.vault.epoch,
-            vaultSize: state.vault.size(),
+            vaultEpoch: st.vault.epoch,
+            vaultSize: st.vault.size(),
             sheets
           },
           langsmith
         ),
         traceRoundtripWithLangfuse(
           {
-            vaultEpoch: state.vault.epoch,
-            vaultSize: state.vault.size(),
+            vaultEpoch: st.vault.epoch,
+            vaultSize: st.vault.size(),
             sheets
           },
           langfuse
@@ -1603,15 +1624,15 @@ export function createApp(opts?: {
 
       res.json({
         ok: true,
-        vaultSize: state.vault.size(),
-        vaultEpoch: state.vault.epoch,
-        auditSummary: state.audit.aggregated(),
+        vaultSize: st.vault.size(),
+        vaultEpoch: st.vault.epoch,
+        auditSummary: st.audit.aggregated(),
         langsmith: lsReport,
         langfuse: lfReport,
         sheets
       });
     } catch (err) {
-      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(failStatus(err)).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -1647,7 +1668,8 @@ export function createApp(opts?: {
       if (!tables) return;
       const status = batchManager.startJob({
         tables,
-        state,
+        state: stateOf(res),
+        owner: userOf(res).id,
         batchSize,
         enableHybridSemantic,
         allowHybridFuzzy,
@@ -1657,12 +1679,12 @@ export function createApp(opts?: {
       });
       res.status(202).json(status);
     } catch (err) {
-      res.status(err instanceof ModelUnavailableError ? 503 : 500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(failStatus(err)).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
   app.get("/api/batch/:jobId", (req, res) => {
-    const status = batchManager.getStatus(req.params.jobId);
+    const status = batchManager.getStatus(req.params.jobId, userOf(res).id);
     if (!status) {
       res.status(404).json({ error: `Batch job ${req.params.jobId} not found` });
       return;
@@ -1684,7 +1706,7 @@ export function createApp(opts?: {
         res.status(400).json({ error: "Unsupported format. Use csv, xlsx, payload, decoded-csv, decoded-xlsx, or proof." });
         return;
       }
-      const artifact = await batchManager.exportArtifact(req.params.jobId, fmt);
+      const artifact = await batchManager.exportArtifact(req.params.jobId, fmt, userOf(res).id);
       res.setHeader("content-type", artifact.contentType);
       res.setHeader("content-disposition", `attachment; filename="${artifact.filename}"`);
       res.send(artifact.body);
@@ -1950,7 +1972,9 @@ export function createApp(opts?: {
 
   app.get("/api/metrics", (req, res) => {
     const limit = Number(req.query.limit) || 50;
-    res.json(metricsStore.snapshot(limit));
+    // an admin sees every run, everyone else their own
+    const me = userOf(res);
+    res.json(metricsStore.snapshot(limit, me.role === "admin" ? undefined : me.id));
   });
 
   // ---------- review queue (unsure words -> labels -> fine-tuning rows) ----------
@@ -2075,15 +2099,10 @@ export function createApp(opts?: {
     });
   });
 
-  app.post("/api/vault/clear", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (_req, res) => {
-    const g = guestOf(res);
-    if (g) {
-      g.state.clearAll();
-      res.json({ ok: true, epoch: g.state.vault.epoch, size: 0 });
-      return;
-    }
-    state.clearAll();
-    res.json({ ok: true, epoch: state.vault.epoch, size: 0 });
+  app.post("/api/vault/clear", (_req, res) => {
+    const st = stateOf(res); // the asker's own vault, nobody else's
+    st.clearAll();
+    res.json({ ok: true, epoch: st.vault.epoch, size: 0 });
   });
 
   // Dedicated variant routes serving the SPA directly at /v1, /v2, /v3

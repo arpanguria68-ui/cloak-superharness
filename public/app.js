@@ -1895,7 +1895,7 @@ function renderAccount(user) {
   }
   if (out) out.hidden = !user || user.id === "local";
   const isAdmin = user?.role === "admin";
-  document.getElementById("clearVaultBtn").hidden = !isAdmin;
+  document.getElementById("clearVaultBtn").hidden = !user; // clears only this account's own vault
   const card = document.getElementById("accountCard");
   if (card) card.hidden = !user || user.id === "local";
   for (const id of ["navAccount", "navAccountGroup"]) {

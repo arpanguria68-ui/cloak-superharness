@@ -14,13 +14,15 @@ export interface StoredDataset {
   createdAt: string;
   totalRows: number;
   tables: SheetTable[];
+  /** the account (or guest) that uploaded it: the only one who may use it */
+  owner: string;
 }
 
 export class DatasetStore {
   private datasets = new Map<string, StoredDataset>();
   private maxEntries = 6;
 
-  put(tables: SheetTable[], filename = "upload.csv"): StoredDataset {
+  put(tables: SheetTable[], filename = "upload.csv", owner = ""): StoredDataset {
     const id = crypto.randomBytes(6).toString("hex");
     const totalRows = tables.reduce((sum, t) => sum + t.rows.length, 0);
     const entry: StoredDataset = {
@@ -28,7 +30,8 @@ export class DatasetStore {
       filename,
       createdAt: new Date().toISOString(),
       totalRows,
-      tables
+      tables,
+      owner
     };
     this.datasets.set(id, entry);
     while (this.datasets.size > this.maxEntries) {
@@ -39,8 +42,14 @@ export class DatasetStore {
     return entry;
   }
 
-  get(id: string): StoredDataset | undefined {
-    return this.datasets.get(id);
+  /** The dataset when it is this owner's; someone else's reads as missing */
+  get(id: string, owner = ""): StoredDataset | undefined {
+    const ds = this.datasets.get(id);
+    return ds?.owner === owner ? ds : undefined;
+  }
+
+  deleteOwner(owner: string): void {
+    for (const [id, ds] of this.datasets) if (ds.owner === owner) this.datasets.delete(id);
   }
 
   clear(): void {
@@ -113,6 +122,7 @@ export interface BatchJobStatus {
 }
 
 interface InternalBatchJob extends BatchJobStatus {
+  owner: string;
   startedPerf: number;
   cloakedResults: CloakSheetResult[];
   decodedTables: SheetTable[];
@@ -125,6 +135,8 @@ export class BatchJobManager {
   startJob(opts: {
     tables: SheetTable[];
     state: CloakState;
+    /** who started it: the only one who may see or download it */
+    owner?: string;
     batchSize?: number;
     enableHybridSemantic?: boolean;
     allowHybridFuzzy?: boolean;
@@ -142,6 +154,7 @@ export class BatchJobManager {
 
     const job: InternalBatchJob = {
       jobId,
+      owner: opts.owner ?? "",
       status: "running",
       createdAt: new Date().toISOString(),
       batchSize,
@@ -197,16 +210,27 @@ export class BatchJobManager {
     };
   }
 
-  getStatus(jobId: string): BatchJobStatus | undefined {
+  /** The job when it is this owner's; someone else's reads as missing */
+  private find(jobId: string, owner: string): InternalBatchJob | undefined {
     const job = this.jobs.get(jobId);
+    return job?.owner === owner ? job : undefined;
+  }
+
+  deleteOwner(owner: string): void {
+    for (const [id, job] of this.jobs) if (job.owner === owner) this.jobs.delete(id);
+  }
+
+  getStatus(jobId: string, owner = ""): BatchJobStatus | undefined {
+    const job = this.find(jobId, owner);
     return job ? this.toPublicStatus(job) : undefined;
   }
 
   async exportArtifact(
     jobId: string,
-    format: "csv" | "xlsx" | "payload" | "decoded-csv" | "decoded-xlsx" | "proof"
+    format: "csv" | "xlsx" | "payload" | "decoded-csv" | "decoded-xlsx" | "proof",
+    owner = ""
   ): Promise<{ contentType: string; filename: string; body: string | Buffer }> {
-    const job = this.jobs.get(jobId);
+    const job = this.find(jobId, owner);
     if (!job) throw new Error(`Batch job ${jobId} not found`);
     if (job.status !== "completed") throw new Error(`Batch job ${jobId} is ${job.status}`);
 
