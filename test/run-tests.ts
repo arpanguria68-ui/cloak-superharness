@@ -6286,9 +6286,9 @@ test("114. Front page: signed-out visitors can ask for access; only admins read 
       try { json = JSON.parse(text); } catch { /* a page */ }
       return { status: r.status, text, json, headers: r.headers, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] };
     };
-    return { server, call };
+    return { server, call, at };
   };
-  let { server, call } = boot(true);
+  let { server, call, at } = boot(true);
   const stop = () => { server.closeAllConnections(); server.close(); };
   const isLanding = (t: string) => t.includes('id="accessForm"');
   const isApp = (t: string) => t.includes('id="authForm"');
@@ -6301,10 +6301,18 @@ test("114. Front page: signed-out visitors can ask for access; only admins read 
 
     const front = await call("/");
     assert.ok(isLanding(front.text));
-    assert.match(front.headers.get("cache-control") ?? "", /private/);
+    assert.equal(front.headers.get("cache-control"), "private, no-store");
     assert.match(front.headers.get("vary") ?? "", /Cookie/i);
     assert.doesNotMatch(front.text, /<script(?![^>]*src=)/); // the page's security policy refuses inline scripts
     assert.ok(isApp((await call("/", bob)).text));
+    // a browser holding the other page is sent the right one, never "304 not modified" (both files can have the same date)
+    const held = { "if-modified-since": new Date(Date.now() + 86_400_000).toUTCString() };
+    for (const [cookie, right] of [["", isLanding], [bob, isApp]] as const) {
+      const r = await fetch(at() + "/", { headers: { ...held, ...(cookie ? { cookie } : {}) }, cache: "no-store" });
+      assert.equal(r.status, 200);
+      assert.ok(right(await r.text()));
+      assert.equal(r.headers.get("last-modified"), null);
+    }
     assert.ok(isApp((await call("/?invite=x")).text));
     assert.ok(isApp((await call("/signin")).text));
     assert.equal((await call("/signin", bob)).headers.get("location"), "/");

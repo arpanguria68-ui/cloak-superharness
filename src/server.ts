@@ -536,10 +536,12 @@ export function createApp(opts?: {
   // Public front page (CLOAK_LANDING=1): signed-out visitors at / read what Cloak does and can ask for an
   // account. /signin is the way in; links into the app (an invite, /v1) skip the page.
   const appPage = (res: Response, file: string) => {
-    // one address, two pages: never let a shared cache mix them up
-    res.setHeader("Cache-Control", "private, no-cache");
+    // One address, two pages: no cache may keep either. And no date or ETag to revalidate with: a proxy
+    // (Cloudflare) can drop the ETag, both files carry the same date, and the browser would be told its
+    // copy of the other page is still good, so signing in would show the front page again.
+    res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Vary", "Cookie");
-    res.sendFile(path.join(publicDir, file));
+    res.sendFile(path.join(publicDir, file), { lastModified: false, etag: false, cacheControl: false });
   };
   app.get("/", (req, res, next) => {
     if (!accessRequests || userStore.count() === 0 || req.query.invite !== undefined) return next();
