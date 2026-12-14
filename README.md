@@ -57,7 +57,8 @@ How requests are handled:
 - **Routes:** `POST /v1/chat/completions` and `GET /v1/models`, also under `/openai/v1`.
 - **Model:** `model: "default"` uses the connection's default model.
 - **Guardrails:** organisation and personal rules run before anything is sent.
-- **Vaults:** each key owner has their own vault.
+- **Vaults:** each key owner has their own vault. On the website each account also has its own workbench
+  vault, uploads and batch jobs: no other account, an admin's included, can decode or open them.
 - **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
   Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. PDF and Word files and uploaded
   file ids are refused.

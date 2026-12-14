@@ -1002,7 +1002,7 @@ test("22. Accounts: first-run admin, roles, personal guardrail rules layered on 
     const weakened = org.json.rules.map((r: { enabled: boolean }) => ({ ...r, enabled: false }));
     assert.equal((await call("/api/guardrails", { method: "PUT", cookie: priya, body: { rules: weakened } })).status, 403);
     assert.equal((await call("/api/guardrails/reset", { cookie: priya, body: {} })).status, 403);
-    assert.equal((await call("/api/vault/clear", { cookie: priya, body: {} })).status, 403);
+    assert.equal((await call("/api/vault/clear", { cookie: priya, body: {} })).status, 200, "her own vault only (test 113)");
     assert.equal((await call("/api/users", { cookie: priya })).status, 403);
 
     // ...but can add personal rules, which apply to their requests only
@@ -6160,6 +6160,105 @@ test("112. Name checks take turns between people: one person's long message does
     server.close();
     upstream.close();
     await mcpHttp?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("113. Accounts can't read each other's data on the website: own vault, uploads, jobs and runs", async () => {
+  const fs = (await import("node:fs")).default;
+  const os = (await import("node:os")).default;
+  const path = (await import("node:path")).default;
+  const crypto = (await import("node:crypto")).default;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-private-"));
+  const savedMock = process.env.CLOAK_ALLOW_MOCK;
+  process.env.CLOAK_ALLOW_MOCK = "1";
+  const password = crypto.randomBytes(12).toString("hex");
+  const start = () => {
+    const { app } = createApp({ auth: "required", persistPath: path.join(dir, "vault.enc"), persistPassphrase: "test-only-passphrase", workspaceDir: path.join(dir, "ws"), guest: true, turnstile: null, ssoProviders: [] });
+    const server = app.listen(0);
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = async (url: string, cookie = "", body?: unknown, method = body === undefined ? "GET" : "POST") => {
+      const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const text = await r.text();
+      let json: any;
+      try { json = JSON.parse(text); } catch { /* a file */ }
+      return { status: r.status, text, json, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] };
+    };
+    return { server, call };
+  };
+  let { server, call } = start();
+  const REAL = /Meera|meera\.iyer|98450/;
+  const rawText = "Full Name,Work Email,Phone\nMeera Iyer,meera.iyer@zentrix.example,+91 98450 12345\n";
+  try {
+    const admin = (await call("/api/auth/setup", "", { username: "boss", password })).cookie;
+    const signIn = async (username: string) => (await call("/api/auth/login", "", { username, password })).cookie;
+    const ids: Record<string, string> = {};
+    for (const username of ["alice", "bob"]) ids[username] = (await call("/api/users", admin, { username, password, role: "user" })).json.user.id;
+    const alice = await signIn("alice");
+    const bob = await signIn("bob");
+    const guest = (await call("/api/auth/me")).cookie;
+    assert.match(guest, /^cloak_guest=/);
+    const others: Array<[string, string]> = [["another user", bob], ["an admin", admin], ["a guest", guest]];
+
+    // Alice uses every way in: a table, a file as a payload, a question, a round trip, an upload and a job
+    const sheet = await call("/api/cloak", alice, { rawText, filename: "a.csv", exportFormat: "csv" });
+    assert.equal(sheet.status, 200);
+    assert.doesNotMatch(sheet.text, REAL);
+    const payload = (await call("/api/cloak", alice, { rawText, filename: "a.csv", exportFormat: "payload" })).json;
+    assert.equal((await call("/api/v1/chat", alice, { query: "Who is listed?", rawText, filename: "a.csv", provider: { provider: "mock", model: "m" } })).status, 200);
+    assert.equal((await call("/api/roundtrip", alice, { rawText, filename: "a.csv" })).status, 200);
+    const { datasetId } = (await call("/api/ingest", alice, { rawText, filename: "a.csv" })).json;
+    const { jobId } = (await call("/api/batch/start", alice, { datasetId })).json;
+    for (let i = 0; i < 100 && (await call(`/api/batch/${jobId}`, alice)).json.status === "running"; i++) await new Promise((r) => setTimeout(r, 20));
+
+    // it all works for Alice
+    assert.match((await call("/api/decode", alice, { text: sheet.text })).text, REAL);
+    assert.match((await call("/api/decode", alice, { payload })).text, REAL);
+    assert.match((await call(`/api/batch/${jobId}/download?format=decoded-csv`, alice)).text, REAL);
+    const size = (await call("/api/vault", alice)).json.size;
+    assert.ok(size >= 3);
+
+    // and gives nobody else anything: no stand-ins, no real values, no file, no job
+    for (const [who, cookie] of others) {
+      const vault = await call("/api/vault", cookie);
+      assert.equal(vault.json.size, 0, `${who}: vault`);
+      assert.equal((await call("/api/health", cookie)).json.vaultSize, 0, `${who}: health`);
+      assert.doesNotMatch((await call("/api/decode", cookie, { text: sheet.text })).text, REAL, `${who}: decode text`);
+      for (const token of sheet.text.split("\n")[1].split(",")) assert.doesNotMatch((await call("/api/decode", cookie, { token, allowHybridFuzzy: true })).text, REAL, `${who}: decode one`);
+      assert.doesNotMatch((await call("/api/decode", cookie, { payload })).text, REAL, `${who}: decode payload`);
+      if (who === "a guest") continue; // the routes below need an account
+      for (const url of ["/api/cloak", "/api/batch/start", "/api/roundtrip", "/api/v1/chat"]) {
+        const r = await call(url, cookie, { datasetId, query: "Who is listed?", rawText: "City\nPune", provider: { provider: "mock", model: "m" } });
+        assert.equal(r.status, 404, `${who}: ${url} with Alice's upload`);
+        assert.match(r.json.error, /Upload the file again/);
+      }
+      assert.equal((await call(`/api/batch/${jobId}`, cookie)).status, 404, `${who}: job`);
+      for (const f of ["csv", "xlsx", "payload", "decoded-csv", "decoded-xlsx", "proof"]) assert.equal((await call(`/api/batch/${jobId}/download?format=${f}`, cookie)).status, 404, `${who}: ${f}`);
+    }
+    // run figures: your own, and all of them for an admin
+    assert.equal((await call("/api/metrics", bob)).json.total, 0);
+    assert.equal((await call("/api/metrics", alice)).json.total, 1);
+    assert.equal((await call("/api/metrics", admin)).json.total, 1);
+
+    // clearing a vault clears your own
+    assert.equal((await call("/api/vault/clear", bob, {})).status, 200);
+    assert.equal((await call("/api/vault", alice)).json.size, size);
+
+    // after a restart Alice's is still hers alone; the file on disk shows no real value
+    await new Promise((r) => server.close(r));
+    ({ server, call } = start());
+    assert.match((await call("/api/decode", alice, { text: sheet.text })).text, REAL);
+    assert.doesNotMatch((await call("/api/decode", bob, { text: sheet.text })).text, REAL);
+    const file = path.join(dir, "owners", ids.alice, "workbench.enc");
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), REAL);
+
+    // deleting the account deletes the vault
+    assert.equal((await call(`/api/users/${ids.alice}`, admin, undefined, "DELETE")).status, 200);
+    assert.ok(!fs.existsSync(file));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    if (savedMock === undefined) delete process.env.CLOAK_ALLOW_MOCK; else process.env.CLOAK_ALLOW_MOCK = savedMock;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

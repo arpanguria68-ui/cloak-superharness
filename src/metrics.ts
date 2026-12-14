@@ -241,17 +241,20 @@ export class MetricsStore {
   private runs: RunMetrics[] = [];
   private blocked: BlockedRequest[] = [];
   private nextId = 1;
+  /** who made each run (kept out of the records themselves) */
+  private by = new WeakMap<RunMetrics | BlockedRequest, string>();
   constructor(private capacity = 200) {}
 
-  record(trace: WireTrace, tables: SheetTable[], state: CloakState): RunMetrics {
+  record(trace: WireTrace, tables: SheetTable[], state: CloakState, owner = ""): RunMetrics {
     const m = computeRunMetrics(this.nextId++, trace, tables, state);
+    this.by.set(m, owner);
     this.runs.push(m);
     if (this.runs.length > this.capacity) this.runs.splice(0, this.runs.length - this.capacity);
     return m;
   }
 
   /** A request stopped by a guardrail never produces a trace; keep a value-free record of it. */
-  recordBlocked(variant: string, report: GuardReport): BlockedRequest {
+  recordBlocked(variant: string, report: GuardReport, owner = ""): BlockedRequest {
     const b: BlockedRequest = {
       id: this.nextId++,
       ts: new Date().toISOString(),
@@ -260,6 +263,7 @@ export class MetricsStore {
       findings: report.totalFindings,
       byCategory: { ...report.byCategory }
     };
+    this.by.set(b, owner);
     this.blocked.push(b);
     if (this.blocked.length > this.capacity) this.blocked.splice(0, this.blocked.length - this.capacity);
     return b;
@@ -270,30 +274,34 @@ export class MetricsStore {
     this.blocked = [];
   }
 
-  snapshot(limit = 50) {
+  /** All runs, or one person's */
+  snapshot(limit = 50, owner?: string) {
+    const mine = <T extends RunMetrics | BlockedRequest>(list: T[]) => (owner === undefined ? list : list.filter((x) => this.by.get(x) === owner));
+    const runs = mine(this.runs);
+    const blocked = mine(this.blocked);
     const byVariant: Record<string, VariantSummary> = {};
     for (const v of ["v1", "v2", "v3"] as const) {
-      const rs = this.runs.filter((r) => r.variant === v);
+      const rs = runs.filter((r) => r.variant === v);
       if (rs.length) byVariant[v] = summarize(rs);
     }
     const findingsByCategory: Record<string, number> = {};
     const add = (cats: Record<string, number>) => {
       for (const [k, v] of Object.entries(cats)) findingsByCategory[k] = (findingsByCategory[k] ?? 0) + v;
     };
-    for (const r of this.runs) add(r.guardrails.byCategory);
-    for (const b of this.blocked) add(b.byCategory);
+    for (const r of runs) add(r.guardrails.byCategory);
+    for (const b of blocked) add(b.byCategory);
     return {
       capacity: this.capacity,
-      total: this.runs.length,
+      total: runs.length,
       guardrails: {
-        blockedRequests: this.blocked.length,
-        runsWithFindings: this.runs.filter((r) => r.guardrails.findings > 0).length,
+        blockedRequests: blocked.length,
+        runsWithFindings: runs.filter((r) => r.guardrails.findings > 0).length,
         findingsByCategory,
-        recentBlocked: this.blocked.slice(-10)
+        recentBlocked: blocked.slice(-10)
       },
-      summary: summarize(this.runs),
+      summary: summarize(runs),
       byVariant,
-      runs: this.runs.slice(-Math.max(1, Math.min(limit, this.capacity)))
+      runs: runs.slice(-Math.max(1, Math.min(limit, this.capacity)))
     };
   }
 }
