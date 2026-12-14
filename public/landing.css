@@ -98,6 +98,18 @@ b { font-weight: inherit; }
 .js .kinds li:has([aria-expanded="true"]) { background: var(--accent); color: var(--accent-ink); }
 .js .kinds li:has([aria-expanded="true"]) button:focus-visible { outline-color: #fff; }
 
+/* ---------- results: one square for each test message, misses left in view ---------- */
+.results { background: var(--pale); margin-top: var(--gap); padding-block: clamp(72px, 9vw, 136px); }
+.results + .tools { margin-top: 0; }
+.results-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(48px, 6vw, 88px) clamp(32px, 6vw, 104px); }
+.results-grid > .lead { max-width: 36ch; }
+.score { display: grid; gap: 12px; align-content: start; }
+.score p:not(.figure) { max-width: 50ch; }
+.figure { font-size: var(--head); font-weight: 600; line-height: 1; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.tally { display: block; width: 100%; max-width: 640px; margin-block: 12px; fill: var(--accent); }
+.tally .off { fill: #fff; }
+.fine { grid-column: 1 / -1; max-width: 72ch; }
+
 /* ---------- tools: the snippet holds still while the words change ---------- */
 .tools { background: var(--night); color: #fff; margin-top: var(--gap); padding-block: clamp(72px, 9vw, 136px); }
 .tools-grid { display: grid; gap: 56px; }
@@ -189,7 +201,9 @@ b { font-weight: inherit; }
   .record, .clause { grid-row: auto; }
   .clause { order: 1; max-width: 22ch; }
   .record { order: 2; justify-self: start; max-width: none; min-height: 0; }
-  .swaps-head { grid-template-columns: minmax(0, 1fr); }
+  .swaps-head, .results-grid { grid-template-columns: minmax(0, 1fr); }
+  .results-grid { gap: 48px; }
+  .results-grid > .lead { margin-top: -20px; }
   .kinds .eg { display: none; }
   .kinds button span:first-child { font-size: clamp(1.75rem, 8.2vw, 2.25rem); }
   .tiles summary { padding-inline: 20px; min-height: 64px; }
