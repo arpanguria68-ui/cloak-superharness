@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { AccessRequests } from "./access-requests.js";
 import { mountLegal } from "./legal.js";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
@@ -139,6 +140,8 @@ export function createApp(opts?: {
   ocr?: OcrClient;
   /** local model for unclear document types; null = none. Default from CLOAK_DOCUMENT_MODEL */
   documentModel?: DocModel | null;
+  /** public front page with a request-access form at / (CLOAK_LANDING; default off) */
+  landing?: boolean;
   /** guest mode for signed-out visitors (default: on unless CLOAK_GUEST=0) */
   guest?: boolean;
   /** Cloudflare Turnstile before a new guest sandbox (default: CLOAK_TURNSTILE_SITE_KEY + CLOAK_TURNSTILE_SECRET) */
@@ -373,6 +376,13 @@ export function createApp(opts?: {
   // Guest mode (src/guest.ts): signed-out visitors try Cloak in a sandbox of their own, up to a budget.
   // Each guest has their own vault, guardrails, hidden words and document policy; the organisation's
   // are never used for, or shown to, a guest.
+  const accessRequests =
+    !authOff && (opts?.landing ?? /^(1|true|on|yes)$/i.test(process.env.CLOAK_LANDING?.trim() ?? ""))
+      ? new AccessRequests({
+          filePath: usersPath ? path.join(path.dirname(usersPath), "access-requests.enc") : undefined,
+          secret: process.env.CLOAK_GATEWAY_SECRET
+        })
+      : undefined;
   const guests = !authOff && (opts?.guest ?? guestModeFromEnv(process.env)) ? new GuestStore(guestPricesFromEnv(process.env)) : undefined;
   if (guests) console.log(`[cloak] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (CLOAK_GUEST=0 to turn off)`);
   const turnstile = guests ? (opts?.turnstile === undefined ? turnstileFromEnv(process.env) : opts.turnstile ?? undefined) : undefined;
@@ -523,6 +533,23 @@ export function createApp(opts?: {
     next();
   });
   mountLegal(app, publicDir);
+  // Public front page (CLOAK_LANDING=1): signed-out visitors at / read what Cloak does and can ask for an
+  // account. /signin is the way in; links into the app (an invite, /v1) skip the page.
+  const appPage = (res: Response, file: string) => {
+    // one address, two pages: never let a shared cache mix them up
+    res.setHeader("Cache-Control", "private, no-cache");
+    res.setHeader("Vary", "Cookie");
+    res.sendFile(path.join(publicDir, file));
+  };
+  app.get("/", (req, res, next) => {
+    if (!accessRequests || userStore.count() === 0 || req.query.invite !== undefined) return next();
+    appPage(res, sessionUser(req) ? "index.html" : "landing.html");
+  });
+  app.get("/signin", (req, res) => {
+    if (authOff || sessionUser(req)) return res.redirect(302, "/");
+    appPage(res, "index.html");
+  });
+  app.get("/landing.html", (_req, res) => res.redirect(302, "/"));
   // liveness for uptime monitors: no details, no sign-in
   const startedAt = Date.now();
   app.get("/healthz", (_req, res) => {
@@ -738,6 +765,31 @@ export function createApp(opts?: {
     res.json({ user: { id: user.id, username: user.username, role: user.role } });
   });
 
+  // Anyone may ask for an account when the front page is on. The answer never says whether an address is
+  // already known. The plain-form branch serves visitors without JavaScript.
+  app.post("/api/access-requests", express.urlencoded({ extended: false, limit: "16kb" }), (req, res) => {
+    if (!accessRequests) {
+      res.status(404).json({ error: "This server doesn't take requests for access." });
+      return;
+    }
+    const body = (req.body ?? {}) as { email?: unknown; note?: unknown; website?: unknown };
+    // "website" is a field people never see; only a form-filling bot answers it
+    const result = body.website ? "ok" : accessRequests.add(body, req.ip ?? "unknown");
+    const plainForm = !!req.is("application/x-www-form-urlencoded");
+    if (result === "ok") {
+      if (plainForm) res.redirect(303, "/#asked");
+      else res.json({ ok: true });
+      return;
+    }
+    const [status, error] = {
+      "bad-email": [400, "That doesn't look like an email address. Check it and try again."],
+      "too-many": [429, "That's several requests from your network today. Try again tomorrow."],
+      full: [503, "The waiting list is full right now. Try again in a few days."]
+    }[result] as [number, string];
+    if (plainForm) res.status(status).type("text").send(error);
+    else res.status(status).json({ error });
+  });
+
   app.post("/api/auth/logout", (req, res) => {
     sessions.revoke(readCookie(req.headers.cookie, SESSION_COOKIE));
     res.setHeader("Set-Cookie", clearedSessionCookie());
@@ -884,6 +936,18 @@ export function createApp(opts?: {
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
     }
+  });
+
+  // Requests for access from the front page: read by admins, deleted once answered
+  app.get("/api/access-requests", requireAdmin, (_req, res) => {
+    res.json({ enabled: !!accessRequests, requests: accessRequests?.list() ?? [] });
+  });
+  app.delete("/api/access-requests/:id", requireAdmin, (req, res) => {
+    if (!accessRequests?.remove(String(req.params.id))) {
+      res.status(404).json({ error: "That request is gone already." });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // Reset one account's gateway / MCP vault (e.g. after a wrong column verdict taught it to swap an ordinary

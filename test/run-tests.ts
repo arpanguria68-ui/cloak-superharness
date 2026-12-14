@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { AccessRequests } from "../src/access-requests.js";
 import { CloakState } from "../src/cache.js";
 import { CloakEngine } from "../src/cloak.js";
 import { decodeAnswer, decodePayload, decodeText, decodeValue } from "../src/decoder.js";
@@ -6261,4 +6262,106 @@ test("113. Accounts can't read each other's data on the website: own vault, uplo
     if (savedMock === undefined) delete process.env.CLOAK_ALLOW_MOCK; else process.env.CLOAK_ALLOW_MOCK = savedMock;
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("114. Front page: signed-out visitors can ask for access; only admins read requests, and they are stored encrypted", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-landing-"));
+  const usersPath = path.join(dir, "users.json");
+  const boot = (landing: boolean) => {
+    const { app } = createApp({ salt: "landing", usersPath, landing, guest: false, gatewayPath: null, guardrailsPath: null });
+    const server = app.listen(0);
+    const at = () => `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const call = async (url: string, cookie = "", body?: unknown, method = body === undefined ? "GET" : "POST", type = "application/json") => {
+      const r = await fetch(at() + url, {
+        method,
+        redirect: "manual",
+        headers: { ...(cookie ? { cookie } : {}), ...(body === undefined ? {} : { "content-type": type }) },
+        body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body)
+      });
+      const text = await r.text();
+      let json: any;
+      try { json = JSON.parse(text); } catch { /* a page */ }
+      return { status: r.status, text, json, headers: r.headers, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] };
+    };
+    return { server, call };
+  };
+  let { server, call } = boot(true);
+  const stop = () => { server.closeAllConnections(); server.close(); };
+  const isLanding = (t: string) => t.includes('id="accessForm"');
+  const isApp = (t: string) => t.includes('id="authForm"');
+  try {
+    // before the first account exists, / is the setup page
+    assert.ok(isApp((await call("/")).text));
+    const admin = (await call("/api/auth/setup", "", { username: "admin", password: "correct horse 1" })).cookie;
+    await call("/api/users", admin, { username: "bob", password: "correct horse 2" });
+    const bob = (await call("/api/auth/login", "", { username: "bob", password: "correct horse 2" })).cookie;
+
+    const front = await call("/");
+    assert.ok(isLanding(front.text));
+    assert.match(front.headers.get("cache-control") ?? "", /private/);
+    assert.match(front.headers.get("vary") ?? "", /Cookie/i);
+    assert.doesNotMatch(front.text, /<script(?![^>]*src=)/); // the page's security policy refuses inline scripts
+    assert.ok(isApp((await call("/", bob)).text));
+    assert.ok(isApp((await call("/?invite=x")).text));
+    assert.ok(isApp((await call("/signin")).text));
+    assert.equal((await call("/signin", bob)).headers.get("location"), "/");
+    assert.equal((await call("/landing.html")).headers.get("location"), "/");
+
+    const ask = (body: unknown) => call("/api/access-requests", "", body);
+    for (const email of ["", "nope", "a@b", "a b@example.com", "x@y@example.com", "<i>@example.com", 5, null]) assert.equal((await ask({ email })).status, 400, String(email));
+    const first = await ask({ email: "Asha.Rao@example.com", note: "Support tickets" });
+    assert.deepEqual([first.status, first.json], [200, { ok: true }]);
+    // asking again, and a form-filling bot, get the same answer; neither changes what is stored
+    const again = await ask({ email: "asha.rao@EXAMPLE.com", note: "changed by someone else" });
+    assert.deepEqual([again.status, again.json], [200, { ok: true }]);
+    assert.deepEqual((await ask({ email: "bot@example.com", website: "http://spam" })).json, { ok: true });
+    // without JavaScript the form posts itself
+    const plain = await call("/api/access-requests", "", "email=dev%40example.com&note=", "POST", "application/x-www-form-urlencoded");
+    assert.deepEqual([plain.status, plain.headers.get("location")], [303, "/#asked"]);
+
+    // signed out: 401; a user: 403; an admin: the list
+    assert.equal((await call("/api/access-requests")).status, 401);
+    assert.equal((await call("/api/access-requests", bob)).status, 403);
+    const list = (await call("/api/access-requests", admin)).json;
+    assert.deepEqual(list.requests.map((r: any) => [r.email, r.note]), [["dev@example.com", ""], ["Asha.Rao@example.com", "Support tickets"]]);
+    assert.equal((await call(`/api/access-requests/${list.requests[0].id}`, bob, undefined, "DELETE")).status, 403);
+    assert.equal((await call(`/api/access-requests/${list.requests[0].id}`, admin, undefined, "DELETE")).status, 200);
+    assert.equal((await call(`/api/access-requests/${list.requests[0].id}`, admin, undefined, "DELETE")).status, 404);
+
+    // one address can't fill the list
+    const codes: number[] = [];
+    for (let i = 0; i < 6; i++) codes.push((await ask({ email: `p${i}@example.com` })).status);
+    assert.equal(codes.at(-1), 429);
+
+    // on disk: encrypted; after a restart: still there
+    const file = path.join(dir, "access-requests.enc");
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /Asha|example|Support/i);
+    stop();
+    ({ server, call } = boot(true));
+    assert.ok((await call("/api/access-requests", admin)).json.requests.some((r: any) => r.email === "Asha.Rao@example.com"));
+    stop();
+
+    // off (the default): the app at /, and nothing is collected
+    ({ server, call } = boot(false));
+    assert.ok(isApp((await call("/")).text));
+    assert.equal((await call("/api/access-requests", "", { email: "a@example.com" })).status, 404);
+    assert.equal((await call("/api/access-requests", admin)).json.enabled, false);
+  } finally {
+    stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 90 days, then gone; a full list says so and keeps what it has
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  const store = new AccessRequests({ now: () => now, max: 2, perIpPerDay: 99 });
+  assert.equal(store.add({ email: "a@example.com", note: "x".repeat(5000) }, "1"), "ok");
+  assert.equal(store.list()[0].note.length, 1000);
+  now += 60 * 86_400_000;
+  assert.equal(store.add({ email: "b@example.com" }, "1"), "ok");
+  assert.equal(store.add({ email: "c@example.com" }, "1"), "full");
+  now += 31 * 86_400_000;
+  assert.deepEqual(store.list().map((r) => r.email), ["b@example.com"]);
 });

@@ -30,6 +30,8 @@ restored and the same value always gets the same stand-in. It is encrypted at re
 latest 500 calls across the service (time, model, status, timings, number of values replaced, and the
 newest message and reply <em>as the model saw them, with stand-ins</em>). These call records are kept in
 memory only and are gone when the service restarts.</li>
+<li><strong>Requests for access:</strong> the email address and note you send from the front page, encrypted
+and visible to administrators only. Used to answer you, and for nothing else.</li>
 <li><strong>Quality review (when switched on):</strong> words the detector was unsure about, values you
 report as missed, and image lines the text reader may have misread, with a short excerpt or image crop
 around them. They are encrypted, visible to administrators only, used to improve detection, and deleted
@@ -59,6 +61,7 @@ invite sign-in steps. No analytics or tracking cookies.</p>
 <ul>
 <li>Vault: until you reset it (Reset vault) or your account is deleted.</li>
 <li>Monthly usage counts: 6 months.</li>
+<li>Requests for access: until answered, 90 days at most.</li>
 <li>Quality review items: {{REVIEW_DAYS}} days.</li>
 <li>Encrypted backups: {{BACKUP_DAYS}} days.</li>
 </ul>
