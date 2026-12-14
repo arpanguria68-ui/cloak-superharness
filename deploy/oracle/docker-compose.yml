@@ -58,6 +58,8 @@ services:
       # Guest mode: a Cloudflare Turnstile check before each new guest sandbox (both keys, or neither)
       - CLOAK_TURNSTILE_SITE_KEY=${CLOAK_TURNSTILE_SITE_KEY:-}
       - CLOAK_TURNSTILE_SECRET=${CLOAK_TURNSTILE_SECRET:-}
+      # Public front page with a request-access form at / for signed-out visitors (1 = on)
+      - CLOAK_LANDING=${CLOAK_LANDING:-}
       - CLOAK_GUEST=${CLOAK_GUEST:-}
       - CLOAK_GUEST_BUDGET_USD=${CLOAK_GUEST_BUDGET_USD:-15}
       # Requests per visitor per minute, all routes (0 = off)

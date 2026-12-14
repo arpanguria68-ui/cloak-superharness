@@ -8,7 +8,9 @@
 
 Local PII-swap pre-router and 3-variant RAG workbench for Excel, CSV/TSV, JSON, XML, SQL dumps, and chat workflows — supporting OpenAI-compatible APIs, Anthropic, and LM Studio.
 
-**Live test service:** https://cloak.arpan-guria.in. Try it without an account in a private sandbox with a $15 guest budget; when it runs out, sign in. Accounts are created by the admin, and admins get the admin view after signing in.
+**Live test service:** https://cloak.arpan-guria.in. It is a small, invited beta: accounts are created by the admin, and admins get the admin view after signing in.
+
+Running your own? `CLOAK_LANDING=1` gives signed-out visitors a front page with a request-access form (sign-in moves to `/signin`; requests wait under **Users & account**, encrypted, for 90 days at most). Guest mode (`CLOAK_GUEST`) lets visitors try Cloak without an account, in a private sandbox with a $15 budget.
 
 ## Architecture
 

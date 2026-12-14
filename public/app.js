@@ -1905,7 +1905,10 @@ function renderAccount(user) {
   document.dispatchEvent(new CustomEvent("cloak:user", { detail: user }));
   const admin = document.getElementById("usersAdmin");
   if (admin) admin.hidden = !isAdmin;
-  if (isAdmin) loadUsers();
+  if (isAdmin) {
+    loadUsers();
+    loadAccessRequests();
+  }
   loadWords();
 }
 
@@ -1943,6 +1946,69 @@ async function loadUsers() {
     })
     .join("")}</tbody></table></div>${data.signup ? `<div class="cell-sub" style="margin-top:8px;">New sign-ups: ${escapeHtml(data.signup)}${data.defaultMonthlyLimit ? `, ${data.defaultMonthlyLimit.toLocaleString()} calls a month each` : ", no monthly limit"}.</div>` : ""}`;
 }
+
+// ---------- Requests for access from the public front page ----------
+const ACCESS = { answering: null }; // the request the Add user form is being filled in for
+
+async function loadAccessRequests() {
+  const box = document.getElementById("accessRequests");
+  const res = await fetch("/api/access-requests").catch(() => null);
+  if (!box || !res?.ok) return;
+  const { enabled, requests } = await res.json();
+  box.hidden = !enabled;
+  if (!enabled) return;
+  box.innerHTML = `<h3 style="margin:18px 0 8px;">Requests for access (${requests.length})</h3>${
+    requests.length
+      ? `<div class="table-wrap" style="margin-top:0;"><table class="data-table compact"><thead><tr><th>Email</th><th>What for</th><th>Asked</th><th></th></tr></thead><tbody>${requests
+          .map(
+            (r) =>
+              `<tr><td>${escapeHtml(r.email)}</td><td style="white-space:pre-wrap;overflow-wrap:anywhere;min-width:180px;">${escapeHtml(r.note || "No note")}</td><td>${escapeHtml(r.at.slice(0, 10))}</td><td class="user-actions"><button class="btn small primary" data-req-add="${escapeHtml(r.id)}" data-email="${escapeHtml(r.email)}">Create account</button> <button class="btn small" data-req-del="${escapeHtml(r.id)}" data-email="${escapeHtml(r.email)}">Dismiss</button></td></tr>`
+          )
+          .join("")}</tbody></table></div><div class="cell-sub" style="margin:8px 0 18px;">Nothing is emailed for you: send the username and password yourself. Requests are deleted once answered, or after 90 days.</div>`
+      : `<div class="cell-sub" style="margin-bottom:18px;">No one is waiting.</div>`
+  }`;
+}
+
+// closing the form means this account isn't being made after all
+document.getElementById("addUserBox")?.addEventListener("toggle", (e) => {
+  if (e.target.open || !ACCESS.answering) return;
+  ACCESS.answering = null;
+  document.getElementById("userStatus").textContent = "";
+  const pass = document.getElementById("newUserPass");
+  pass.value = "";
+  pass.type = "password";
+});
+
+/** a temporary password that is easy to read out: no 0/O or 1/l/I */
+function tempPassword() {
+  const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 55 characters
+  let out = "";
+  while (out.length < 16) for (const b of crypto.getRandomValues(new Uint8Array(24))) if (b < 220 && out.length < 16) out += chars[b % 55];
+  return out;
+}
+
+document.getElementById("accessRequests")?.addEventListener("click", async (e) => {
+  const add = e.target.closest("[data-req-add]");
+  const del = e.target.closest("[data-req-del]");
+  const status = document.getElementById("userStatus");
+  if (add) {
+    ACCESS.answering = { id: add.dataset.reqAdd, email: add.dataset.email };
+    const name = add.dataset.email.split("@")[0].replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 32);
+    document.getElementById("newUserName").value = name.length < 3 ? `${name}-user` : name;
+    const pass = document.getElementById("newUserPass");
+    pass.type = "text"; // shown so it can be copied; hidden again once the account is made
+    pass.value = tempPassword();
+    document.getElementById("newUserRole").value = "user";
+    document.getElementById("addUserBox").open = true;
+    status.textContent = `Account for ${add.dataset.email}: check the username, copy the password, then click Add user.`;
+    document.getElementById("newUserName").focus();
+  } else if (del) {
+    if (!window.confirm(`Dismiss the request from ${del.dataset.email}? It is deleted, and they aren't told.`)) return;
+    const res = await fetch(`/api/access-requests/${encodeURIComponent(del.dataset.reqDel)}`, { method: "DELETE" });
+    status.textContent = res.ok ? "Request dismissed." : "That request is gone already.";
+    loadAccessRequests();
+  }
+});
 
 document.getElementById("userList")?.addEventListener("click", async (e) => {
   const limitBtn = e.target.closest("[data-limit]");
@@ -2014,9 +2080,18 @@ document.getElementById("newUserBtn")?.addEventListener("click", async () => {
     status.textContent = data.error || "Could not add the user.";
     return;
   }
+  const passBox = document.getElementById("newUserPass");
   status.textContent = `Added ${data.user.username} (${data.user.role}).`;
+  if (ACCESS.answering) {
+    const { id, email } = ACCESS.answering;
+    ACCESS.answering = null;
+    status.textContent = `Added ${data.user.username}. Send ${email} this username and temporary password now, it isn't shown again: ${passBox.value}`;
+    await fetch(`/api/access-requests/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+    loadAccessRequests();
+  }
   document.getElementById("newUserName").value = "";
-  document.getElementById("newUserPass").value = "";
+  passBox.value = "";
+  passBox.type = "password";
   loadUsers();
 });
 

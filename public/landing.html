@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cloak: give AI the work, not the names</title>
+  <meta name="description" content="Cloak swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply. Request access to the invited beta." />
+  <meta name="theme-color" content="#ffffff" />
+  <link rel="stylesheet" href="/landing.css" />
+  <script src="/landing.js"></script>
+</head>
+<body>
+<a class="skip" href="#access">Skip to the request form</a>
+
+<header class="bar wrap">
+  <a class="mark" href="/" aria-label="Cloak, top of page">CLOAK</a>
+  <nav aria-label="Page">
+    <a class="wide" href="#how">How it works</a>
+    <a class="wide" href="#swaps">What it swaps</a>
+    <a class="wide" href="#questions">Questions</a>
+    <a href="/signin">Sign in</a>
+    <a class="button small" href="#access">Request access</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero wrap">
+    <h1 data-rise>Give AI the work, not the names</h1>
+
+    <div class="hero-side" data-rise style="--i:1">
+      <p class="lead">Cloak swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply.</p>
+      <a class="button" href="#access">Request access</a>
+    </div>
+
+    <div class="demo" data-ui data-rise style="--i:1" role="group" aria-label="Example: change the name or email and see what the AI reads">
+      <div class="pane">
+        <p class="pane-title">You write</p>
+        <p>Write to <input id="dName" class="slot" value="Meera Nair" maxlength="28" aria-label="Name in the example" autocomplete="off" spellcheck="false" /> at <input id="dMail" class="slot" value="meera.nair@example.com" maxlength="40" aria-label="Email in the example" autocomplete="off" spellcheck="false" inputmode="email" />. The refund of ₹48,200 is late.</p>
+      </div>
+      <div class="pane seen">
+        <p class="pane-title">The AI reads</p>
+        <p aria-live="polite">Write to <b class="fake" data-fake="name">Diya Gupta</b> at <b class="fake" data-fake="mail">diya.gupta@example.in</b>. The refund of ₹48,200 is late.</p>
+      </div>
+      <div class="pane">
+        <p class="pane-title">You get back</p>
+        <p>Dear <b class="real" data-real="name">Meera Nair</b>, your refund of ₹48,200 is late, and we are sorry. We will confirm to <b class="real" data-real="mail">meera.nair@example.com</b> once it is paid.</p>
+      </div>
+      <p class="demo-note">Change the name or email. This example runs in your browser and sends nothing.</p>
+    </div>
+  </section>
+
+  <section id="how" class="strip" aria-labelledby="howTitle">
+    <div class="field f-ink">
+      <h2 id="howTitle">How it works</h2>
+      <div class="record" data-ui data-reveal>
+        <p class="record-title">Your record</p>
+        <dl>
+          <div><dt>Name</dt><dd>Meera Nair</dd></div>
+          <div><dt>Phone</dt><dd>+91 98450 11223</dd></div>
+          <div><dt>PAN</dt><dd>ABCPN4821K</dd></div>
+          <div><dt>Account</dt><dd>50100234567891</dd></div>
+          <div><dt>Balance</dt><dd>₹48,200</dd></div>
+        </dl>
+      </div>
+      <p class="clause">First, you send it as you always do.</p>
+    </div>
+    <div class="field f-blue">
+      <div class="record" data-ui data-reveal style="--i:1">
+        <p class="record-title">After the swap</p>
+        <dl>
+          <div><dt>Name</dt><dd><b class="fake">Diya Gupta</b></dd></div>
+          <div><dt>Phone</dt><dd><b class="fake">+916698048431</b></dd></div>
+          <div><dt>PAN</dt><dd><b class="fake">CCPPP4495N</b></dd></div>
+          <div><dt>Account</dt><dd><b class="fake">655419122396</b></dd></div>
+          <div><dt>Balance</dt><dd>₹48,200</dd></div>
+        </dl>
+      </div>
+      <p class="clause">Then Cloak swaps the private parts.</p>
+    </div>
+    <div class="field f-pale">
+      <div class="record" data-ui data-reveal style="--i:2">
+        <p class="record-title">The AI's reply</p>
+        <p class="record-text">Pay <b class="fake">Diya Gupta</b> ₹48,200 into account <b class="fake">655419122396</b>, then call <b class="fake">+916698048431</b> to confirm.</p>
+      </div>
+      <p class="clause">The AI answers using stand-ins.</p>
+    </div>
+    <div class="field f-white">
+      <div class="record" data-ui data-reveal style="--i:3">
+        <p class="record-title">What you read</p>
+        <p class="record-text">Pay <b class="real">Meera Nair</b> ₹48,200 into account <b class="real">50100234567891</b>, then call <b class="real">+91 98450 11223</b> to confirm.</p>
+      </div>
+      <p class="clause">Last, the real values come back to you.</p>
+    </div>
+  </section>
+
+  <section id="swaps" class="wrap swaps" aria-labelledby="swapsTitle">
+    <div class="swaps-head" data-reveal>
+      <h2 id="swapsTitle">What it swaps</h2>
+      <p>The same value always gets the same stand-in, so the AI can still count, compare and match. Choose one to see how it is handled.</p>
+    </div>
+    <ul id="swapList" class="kinds">
+      <li data-reveal><button type="button" aria-expanded="true" aria-controls="k1"><span>Names</span><span class="eg">Diya Gupta</span></button>
+        <p id="k1">Meera Nair becomes Diya Gupta in the message, in the file and in the email address, so the story still makes sense.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k2"><span>Emails and phones</span><span class="eg">diya.gupta@example.in</span></button>
+        <p id="k2">An email still looks like an email and a phone number like a phone number. The stand-in email matches the stand-in name.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k3"><span>Home addresses</span><span class="eg">189 Connaught Place</span></button>
+        <p id="k3">14 Lake View Road becomes another believable street. In a spreadsheet, the city changes too.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k4"><span>Cards and accounts</span><span class="eg">4929 1612 0441 6028</span></button>
+        <p id="k4">A card number still looks like a card number. Amounts are left alone, so the sums still work.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k5"><span>Government IDs</span><span class="eg">CCPPP4495N</span></button>
+        <p id="k5">Aadhaar, PAN, passport and tax numbers, from India and many other countries.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k6"><span>Passwords and keys</span><span class="eg">[REDACTED:secret]</span></button>
+        <p id="k6">Secrets get no stand-in. They are taken out before the message leaves.</p></li>
+      <li data-reveal><button type="button" aria-expanded="false" aria-controls="k7"><span>Words you choose</span><span class="eg">Clients, project names</span></button>
+        <p id="k7">Keep your own list of words to always hide, always leave alone, or stop from being sent at all.</p></li>
+    </ul>
+  </section>
+
+  <section id="tools" class="tools" aria-labelledby="toolsTitle">
+    <div class="wrap tools-grid" id="steps">
+      <h2 id="toolsTitle">Keep the tools you use</h2>
+      <div class="step is-on">
+        <div class="frag" data-ui>
+          <p class="frag-title">Terminal</p>
+          <pre><code>export ANTHROPIC_BASE_URL="<span data-origin>https://cloak.example.com</span>"
+export ANTHROPIC_AUTH_TOKEN="ck_..."
+claude</code></pre>
+        </div>
+        <div class="say"><h3>Coding assistants</h3><p>Two settings send Claude Code through Cloak. Prompts, files and command output are swapped on the way out. Cursor, VS Code and Codex can connect as well.</p></div>
+      </div>
+      <div class="step">
+        <div class="frag" data-ui>
+          <p class="frag-title">Python</p>
+          <pre><code>from openai import OpenAI
+
+client = OpenAI(
+    base_url="<span data-origin>https://cloak.example.com</span>/v1",
+    api_key="ck_...",
+)</code></pre>
+        </div>
+        <div class="say"><h3>Your own apps</h3><p>Change the address and the key, and leave the rest of your code as it is. Cloak answers the way the OpenAI and Anthropic services do, streaming included.</p></div>
+      </div>
+      <div class="step">
+        <div class="frag" data-ui>
+          <p class="frag-title">Add custom connector</p>
+          <dl class="connector">
+            <div><dt>Name</dt><dd>Cloak</dd></div>
+            <div><dt>Address</dt><dd><span data-origin>https://cloak.example.com</span>/mcp</dd></div>
+            <div><dt>Sign in</dt><dd>With your Cloak account</dd></div>
+          </dl>
+        </div>
+        <div class="say"><h3>Claude and ChatGPT</h3><p>Add Cloak as a connector and ask about files you keep in it. The assistant reads the swapped copy. What you type straight into the chat doesn't pass through Cloak.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="questions" class="wrap questions" aria-labelledby="qTitle">
+    <h2 id="qTitle" data-reveal>Fair questions</h2>
+    <div class="tiles">
+      <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. Cloak combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
+      <details name="faq" data-reveal><summary>Where are my real values kept?</summary><p>On the Cloak server, encrypted, in a store that belongs to your account. Other accounts can't read it, and you can clear it at any time. Whoever runs the server holds its keys. To hold them yourself, run your own copy.</p></details>
+      <details name="faq" data-reveal><summary>Which AI models can I use?</summary><p>OpenAI, Anthropic, and any service with an OpenAI-compatible address. You add your own key for it, which is stored encrypted and never shown again.</p></details>
+      <details name="faq" data-reveal><summary>Does it slow things down?</summary><p>A little. A short message usually takes a couple of seconds longer. Long messages take more, and the beta runs on one modest server.</p></details>
+      <details name="faq" data-reveal><summary>What files can it read?</summary><p>Excel, CSV, JSON, XML, plain text and SQL dumps. It can also cover personal details it finds in pictures of documents.</p></details>
+      <details name="faq" data-reveal><summary>Can I run it myself?</summary><p>Yes. The <a href="/source">source code</a> is public under the AGPL-3.0 licence, and it can run on a single computer.</p></details>
+    </div>
+  </section>
+
+  <section id="access" class="access" aria-labelledby="accessTitle">
+    <div class="wrap access-grid">
+      <div data-reveal>
+        <h2 id="accessTitle">Request access</h2>
+        <p class="lead">The beta is small and invited. A person reads every request. If there is room, you get a username and a password by email.</p>
+      </div>
+      <form id="accessForm" action="/api/access-requests" method="post" data-reveal>
+        <label for="aEmail">Email</label>
+        <input id="aEmail" name="email" type="email" required maxlength="254" autocomplete="email" aria-describedby="aStatus" />
+        <label for="aNote">What would you use it for? <span>Optional</span></label>
+        <textarea id="aNote" name="note" rows="3" maxlength="1000" aria-describedby="aHint"></textarea>
+        <p id="aHint" class="hint">Please leave out other people's details.</p>
+        <div class="trap" aria-hidden="true"><label for="aSite">Leave this empty</label><input id="aSite" name="website" tabindex="-1" autocomplete="off" /></div>
+        <button class="button" type="submit">Request access</button>
+        <p id="aStatus" class="status" role="status"></p>
+        <p class="hint">We keep your email and note encrypted, for 90 days at most, and use them only to answer you. <a href="/privacy">Privacy</a></p>
+      </form>
+      <div id="asked" class="done" tabindex="-1">
+        <h3>Request received</h3>
+        <p>Thank you. If there is room, the reply comes to the address you gave.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <p>Cloak, a privacy gateway for AI</p>
+  <nav aria-label="Footer"><a href="/source">Source code</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/signin">Sign in</a></nav>
+  <p>Invited beta, 2026</p>
+</footer>
+</body>
+</html>
