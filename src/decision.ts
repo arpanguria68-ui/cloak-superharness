@@ -252,11 +252,35 @@ const LOWER_PLACE = new RegExp(
 );
 /** "asha lives ...", "tanmay asked ...", "raju's documents": someone doing or owning something */
 const LOWER_SUBJECT = /(?<![\p{L}\p{M}\p{N}'’_-])(\p{Ll}[\p{Ll}\p{M}]{2,})(?=['’]s\s|[^\S\r\n]+(?:lives?|lived|stays?|stayed|moved|works?|worked|studies|banks|said|says|told|asked|wants|wanted|called|needs|sent|paid|bought|lost|left|joined|died|got|came|goes|went|thinks|likes|loves|hates)(?![\p{L}\p{M}]))/gu;
-/** a username: "@meera_k", "message pooja_k21", "arjun_dev on telegram" (not any snake_case word: "set max_tokens") */
-const HANDLE =
-  /(?<![\p{L}\p{N}@._-])@[A-Za-z][\w.]{2,}(?<!\.)|(?<=(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]{1,3}is)?:?[^\S\r\n]{1,3})[A-Za-z][A-Za-z0-9]*_\w+|(?<![\w@.-])[A-Za-z][A-Za-z0-9]*_\w+(?=[^\S\r\n]{1,3}on[^\S\r\n]{1,3}(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L}))/giu;
-/** snake_case that names a field, not a person ("ask user_id for each row") */
-const FIELD_NAME = /_(?:ids?|names?|keys?|counts?|types?|dates?|at|urls?|tokens?|tables?|data|codes?|numbers?|values?|status)$/i;
+/** "@meera_k", "@wahid.runs": a username wherever it stands */
+const AT_HANDLE = /(?<![\p{L}\p{N}@._-])@\p{L}[\p{L}\p{M}\p{N}_.]{2,200}(?<!\.)/gu;
+/** words joined by underscores: a username ("meera_k", "vik_codes", "x_kiran_x") or a field ("user_id") */
+const SNAKE = /(?<![\p{L}\p{M}\p{N}@._-])_{0,3}\p{L}[\p{L}\p{M}\p{N}]{0,60}(?:_{1,3}[\p{L}\p{M}\p{N}]{1,60}){1,8}(?![\p{L}\p{M}\p{N}])/gu;
+const BEFORE_HANDLE = /(?<!\p{L})(?:message|dm|text|ping|ask|tell|follow|contact|username|handle|user|id)(?:[^\S\r\n]{1,3}is)?:?[^\S\r\n]{1,3}$/iu;
+const ON_PLATFORM = /^[^\S\r\n]{1,3}on[^\S\r\n]{1,3}(?:instagram|insta|telegram|twitter|x|facebook|linkedin|discord|snapchat|signal|whatsapp|reddit|github|slack|teams|skype)(?!\p{L})/iu;
+/** the rest of a word that was cut short at an underscore or a digit ("vik" in "vik_codes", "raju" in "raju7") */
+const CUT_SHORT = /^[\p{L}\p{M}\p{N}]*(?:_+[\p{L}\p{M}\p{N}]+)*/u;
+/**
+ * Words that column, setting and function names are made of. A word joined by underscores is left
+ * alone only when every part is one of these ("user_id", "max_tokens"); one unknown part ("rahul" in
+ * "rahul_data") and the model is asked, so a name no list knows is never skipped.
+ */
+const TECH_WORDS = new Set(
+  ("id ids uid uuid guid key keys value values val name names full middle type types kind code codes status state states data date dates time times timestamp at ts url urls uri " +
+    "path paths file files dir token tokens table tables column columns col cols row rows field fields index idx count counts total sum avg min max mean number numbers num no " +
+    "user users admin owner customer client account order orders item items product products category price prices amount cost currency quantity qty tax discount invoice payment " +
+    "country state city zip postal pin address region zone lat lng phone mobile email message messages text title body subject description label labels tag tags note notes comment comments " +
+    "created updated modified deleted started ended expires is has can on off in out by of to from per with get set put post fetch parse load save read write send make create update delete remove add " +
+    "insert select find search filter sort group join split merge run start stop init test tests check validate build handle process render format convert encode decode " +
+    "input output request response req res error errors err exception result results config settings setting option options param params arg args env secret access refresh api auth session cookie header headers " +
+    "queue queues job jobs task tasks event events log logs cache db sql json csv xml html css http https app server client host port model models prompt temperature top batch size length limit offset page pages " +
+    "width height color image images video audio form forms button link links list lists array object string int integer float bool boolean null none true false default custom new old last next prev first second " +
+    "public private local global main base temp tmp src dest source target root parent child node class function method var const snake case camel lower upper version release issue pull branch commit repo " +
+    "start end begin finish open close active enabled disabled valid invalid required optional flag flags mode level score rate ratio percent day week month year hour minute ms sec").split(/\s+/)
+);
+/** "user_id", "order_status", "snake_case": a field or a function, not a username */
+const isField = (word: string): boolean =>
+  word.toLowerCase().split(/[_\d]+/).filter(Boolean).every((w) => TECH_WORDS.has(w) || (w.endsWith("s") && TECH_WORDS.has(w.slice(0, -1))));
 /** lower-case words that fit those places but are nobody and nowhere; they also end a run of words */
 const LOWER_PLAIN = new Set(
   ("near close there here home work touch peace person bed school college office clinic hospital time times turn house flat apartment rent place town city village " +
@@ -371,6 +395,7 @@ function likeliest(spans: Map<string, number>, max: number): string[] {
   return all.filter((c) => keep.has(c));
 }
 
+const plain = (w: string): boolean => STOP.has(w.toLowerCase()) || LOWER_PLAIN.has(w.toLowerCase());
 /** Every candidate of a text with how likely it is to be someone, in the order they appear */
 function rankedSpans(input: string): Map<string, number> {
   const text = maskTechnical(input);
@@ -421,7 +446,16 @@ function rankedSpans(input: string): Map<string, number> {
   for (const m of text.matchAll(CUES)) {
     const run = text.slice(m.index! + m[0].length).match(/^[\p{L}\p{M}'’.-]+(?:[^\S\r\n]+[\p{L}\p{M}'’.-]+){0,2}/u)?.[0] ?? "";
     const words: string[] = [];
-    for (const w of run.split(/\s+/)) {
+    // the run stopped inside a word: "vik" of "vik_codes", "raju" of "raju7". Asking about that piece
+    // hid half of a username, so the whole word is asked about, by itself
+    const end = m.index! + m[0].length + run.length;
+    const rest = /[\p{L}\p{M}]$/u.test(run) ? CUT_SHORT.exec(text.slice(end, end + 200))![0] : "";
+    const parts = run.split(/\s+/);
+    if (rest) {
+      const full = parts.pop()! + rest;
+      if (/^[\p{L}\p{M}]{3}/u.test(full) && !isField(full) && !parts.some((w) => STOP.has(w.toLowerCase()))) add(full, 3);
+    }
+    for (const w of parts) {
       if (!w || STOP.has(w.toLowerCase().replace(/[.,]$/, ""))) break;
       words.push(w);
       // a full stop after a word of 4+ letters ends the sentence ("for verification. Sneha"); initials and
@@ -431,7 +465,6 @@ function rankedSpans(input: string): Map<string, number> {
     if (words.length) add(words.join(" "), 3);
   }
   // lower-case places, employers and people, by the words around them ("she lives near koregaon park")
-  const plain = (w: string) => STOP.has(w.toLowerCase()) || LOWER_PLAIN.has(w.toLowerCase());
   for (const m of text.matchAll(LOWER_PLACE)) {
     const words = m[1].split(/\s+/);
     const end = words.findIndex((w) => plain(w) || /\p{Lu}/u.test(w)); // capitalised words are picked above
@@ -445,7 +478,15 @@ function rankedSpans(input: string): Map<string, number> {
     if (/^['’]s/.test(text.slice(m.index! + m[1].length))) owners.add(m[1]);
   }
   for (const m of text.matchAll(/(?<![\p{L}\p{M}\p{N}'’_@.-])\p{Ll}{3,}(?![\p{L}\p{M}\p{N}_-])/gu)) if (!plain(m[0]) && nameGender(m[0])) add(m[0], 1);
-  for (const m of text.matchAll(HANDLE)) if (!FIELD_NAME.test(m[0])) add(m[0].replace(/^@/, ""), 3);
+  for (const m of text.matchAll(AT_HANDLE)) add(m[0].slice(1), 3);
+  // a text with many of them is code: there only the ones standing where a username does
+  const snakes = [...text.matchAll(SNAKE)].filter((m) => !isField(m[0]));
+  const chat = new Set(snakes.map((m) => m[0])).size <= 3;
+  for (const m of snakes) {
+    const end = m.index! + m[0].length;
+    if (ON_PLATFORM.test(text.slice(end, end + 24)) || BEFORE_HANDLE.test(text.slice(Math.max(0, m.index! - 24), m.index!))) add(m[0], 3);
+    else if (chat) add(m[0], 1);
+  }
   // lower-case hyphenated words ("watanabe-sato"), with the word before when it isn't a common one ("haruka watanabe-sato")
   for (const m of text.matchAll(/(?<![\p{L}\p{M}'’-])(?:([\p{Ll}\p{M}'’]{2,})\s+)?(\p{Ll}[\p{Ll}\p{M}]+(?:-\p{Ll}[\p{Ll}\p{M}]+)+)(?![\p{L}\p{M}-])/gu)) {
     const word = m[2];

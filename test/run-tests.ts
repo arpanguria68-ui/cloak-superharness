@@ -6459,3 +6459,34 @@ test("115. A password an admin sets is temporary: nothing but choosing your own 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("116. A username is hidden whole, whatever its second half is called; field names stay readable", async () => {
+  const { candidateSpans, decisionTextDetector } = await import("../src/decision.js");
+  const { textModelSeeder } = await import("../src/text-model.js");
+  const fs = await import("node:fs");
+  type Case = { text: string; span: string; personal: boolean };
+  const cases: Case[] = JSON.parse(fs.readFileSync(new URL("../eval/decision/usernames.json", import.meta.url), "utf8")).cases;
+  assert.ok(cases.some((c) => c.personal) && cases.some((c) => !c.personal));
+  for (const { text, span, personal } of cases) {
+    const name = span.replace(/^@/, "");
+    assert.equal(candidateSpans(text).includes(name), personal, text);
+    // the model says yes to anything it is asked about: what matters is that it is asked about the whole word
+    const yes = judgeBy((s) => (s === name ? "CONTACT" : ""));
+    const state = new CloakState({ salt: "handles" });
+    await textModelSeeder(decisionTextDetector(yes as never), { required: true })([text], state);
+    const { cloaked } = await encodeText(text, state);
+    if (!personal) assert.ok(cloaked.includes(span), cloaked);
+    else for (const part of name.split(/[_.]+/).filter((p) => p.length > 2 && !text.replace(span, "").includes(p))) assert.ok(!cloaked.includes(part), `${part}: ${cloaked}`);
+  }
+
+  // in code only the words standing where a username does are asked about
+  const code = "let foo_bar = baz_qux + zig_zag * wob_ble; // message omkar_status if it breaks";
+  assert.deepEqual(candidateSpans(code), ["omkar_status"]);
+});
+
+test("117. A company's stand-in never keeps the real company's name", () => {
+  for (let i = 0; i < 300; i++) {
+    const fake = encodeValue("Apex Realty", "CompanyName", new CloakState({ salt: `co-${i}` }));
+    assert.doesNotMatch(fake, /apex/i);
+  }
+});

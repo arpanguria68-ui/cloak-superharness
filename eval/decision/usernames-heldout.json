@@ -1,0 +1,275 @@
+{
+ "about": "Held-back check for usernames: made up after the fix in src/decision.ts was written and before any model saw it. Don't tune on it.",
+ "cases": [
+  {
+   "text": "Please ask yusuf_orders why the parcel is late.",
+   "span": "yusuf_orders",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Tell chitra_token her visit moved to Tuesday.",
+   "span": "chitra_token",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "I got a rude note from bala_index last night.",
+   "span": "bala_index",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Message night_owl_88 on Discord about the game.",
+   "span": "night_owl_88",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Send devika_path a copy of the lease.",
+   "span": "devika_path",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Is gopal_log still living with his parents?",
+   "span": "gopal_log",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Meet hamid_test at the station at six.",
+   "span": "hamid_test",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "The review by sushma_eats was unfair to us.",
+   "span": "sushma_eats",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Thank Oscar_Lindgren for lending me the car.",
+   "span": "Oscar_Lindgren",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Text manoj22 that I am running late.",
+   "span": "manoj22",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Her account is pari_x0x on Snapchat.",
+   "span": "pari_x0x",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Notify kofi_mensah_gh about the new rent.",
+   "span": "kofi_mensah_gh",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Block ex_wife_of_ravi on Instagram please.",
+   "span": "ex_wife_of_ravi",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Reply to @lakshmi_files and say sorry.",
+   "span": "@lakshmi_files",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Contact ngozi.writes about the school fees.",
+   "span": "ngozi.writes",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "My cousin plays as tariq_zero every evening.",
+   "span": "tariq_zero",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Remind siddharth_limit to take his medicine.",
+   "span": "siddharth_limit",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Call priti_error, she is waiting at the clinic.",
+   "span": "priti_error",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Why did mei_ling_92 leave the group?",
+   "span": "mei_ling_92",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Invite søren_k to the wedding.",
+   "span": "søren_k",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Write to ajay__sharma about his loan.",
+   "span": "ajay__sharma",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask Reshma_HR if my leave was approved.",
+   "span": "Reshma_HR",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Follow vikrant_lens on Instagram for the photos.",
+   "span": "vikrant_lens",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Username is hetal_select, she forgot her password.",
+   "span": "hetal_select",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Give bob_the_plumber my flat number.",
+   "span": "bob_the_plumber",
+   "personal": true,
+   "label": "CONTACT"
+  },
+  {
+   "text": "Ask shipment_weight to be shown in kilos.",
+   "span": "shipment_weight",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Why is ward_number empty for some rows?",
+   "span": "ward_number",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Rename unit_cost to price in the sheet.",
+   "span": "unit_cost",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Call send_reminder once a day.",
+   "span": "send_reminder",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Tell me how retry_after works in this API.",
+   "span": "retry_after",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Message body_text should be under 200 letters.",
+   "span": "body_text",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Add a warehouse_zone column to the report.",
+   "span": "warehouse_zone",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Contact phone_verified is false by default.",
+   "span": "phone_verified",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Plot monthly_revenue as a line chart.",
+   "span": "monthly_revenue",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Use is_active to hide old products.",
+   "span": "is_active",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Follow the naming_rules in the guide.",
+   "span": "naming_rules",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Set dark_mode to true in the settings.",
+   "span": "dark_mode",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Email opt_in must be ticked first.",
+   "span": "opt_in",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "What does chunk_overlap do in this script?",
+   "span": "chunk_overlap",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Filter by delivery_status before the export.",
+   "span": "delivery_status",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Text wrap_lines is off in this editor.",
+   "span": "wrap_lines",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Compare gross_margin with last year.",
+   "span": "gross_margin",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Ask last_login to be sorted newest first.",
+   "span": "last_login",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Put the logo in brand_assets on Slack.",
+   "span": "brand_assets",
+   "personal": false,
+   "label": ""
+  },
+  {
+   "text": "Run clean_build before the release.",
+   "span": "clean_build",
+   "personal": false,
+   "label": ""
+  }
+ ]
+}
