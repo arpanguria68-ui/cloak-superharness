@@ -98,6 +98,26 @@ b { font-weight: inherit; }
 .js .kinds li:has([aria-expanded="true"]) { background: var(--accent); color: var(--accent-ink); }
 .js .kinds li:has([aria-expanded="true"]) button:focus-visible { outline-color: #fff; }
 
+/* ---------- the problem: the claim holds still, four everyday cases beside it ---------- */
+h4 { font-size: var(--body); font-weight: 600; line-height: 1.35; }
+.problem { padding-top: var(--gap); display: grid; gap: 40px var(--margin); }
+.problem-head { display: grid; gap: 24px; align-content: start; }
+.problem-head p { max-width: 44ch; }
+.problem-head .lead { max-width: 34ch; }
+.cases { display: grid; gap: 8px; }
+.cases div { background: var(--surface); padding: 28px clamp(20px, 2.4vw, 36px) 32px; display: grid; gap: 10px; }
+.cases dt { font-size: var(--lead); font-weight: 600; line-height: 1.25; letter-spacing: -0.015em; }
+.cases dd { max-width: 58ch; }
+
+/* ---------- features: five fields, the group's name beside its parts ---------- */
+.features { padding-top: var(--gap); }
+.groups { display: grid; gap: 8px; margin-top: clamp(32px, 4vw, 56px); }
+.group { background: var(--surface); padding: clamp(28px, 3vw, 44px) clamp(20px, 2.4vw, 36px); display: grid; gap: 24px var(--margin); }
+.group:nth-child(even) { background: var(--pale); }
+.group ul, .papers { list-style: none; padding: 0; display: grid; gap: 28px clamp(28px, 4vw, 64px); }
+.group li, .papers li { display: grid; gap: 4px; align-content: start; }
+.group li p { max-width: 46ch; }
+
 /* ---------- results: one square for each test message, misses left in view ---------- */
 .results { background: var(--pale); margin-top: var(--gap); padding-block: clamp(72px, 9vw, 136px); }
 .results + .tools { margin-top: 0; }
@@ -109,6 +129,42 @@ b { font-weight: inherit; }
 .tally { display: block; width: 100%; max-width: 640px; margin-block: 12px; fill: var(--accent); }
 .tally .off { fill: #fff; }
 .fine { grid-column: 1 / -1; max-width: 72ch; }
+
+.checks { grid-column: 1 / -1; display: grid; gap: 20px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: baseline; padding: 12px 24px 12px 0; font-weight: 400; }
+thead th { font-size: var(--small); font-weight: 600; }
+.checks td { white-space: nowrap; }
+.checks td:nth-child(2) { font-weight: 600; }
+
+/* ---------- the model: what it is, beside how it did ---------- */
+.model { padding-block: var(--gap); display: grid; gap: clamp(40px, 5vw, 72px); }
+.model h2 { max-width: 20ch; }
+.model-grid { display: grid; gap: 48px clamp(40px, 6vw, 104px); }
+.model-say, .bench { display: grid; gap: 18px; align-content: start; min-width: 0; }
+.model-say p:not(.lead) { max-width: 50ch; }
+.bench > p { max-width: 66ch; }
+.bench thead th { vertical-align: bottom; }
+.bench th:first-child { width: 38%; }
+.bench td { white-space: nowrap; }
+.meter { display: inline-block; width: calc(var(--v) * 0.75); min-width: 2px; height: 16px; margin-right: 10px; background: #a9b6d3; vertical-align: -2px; }
+.bench .ours th, .bench .ours td { font-weight: 600; }
+.ours .meter { background: var(--accent); }
+
+/* ---------- research: what others found, then what is ours ---------- */
+.research { background: var(--surface); padding-block: clamp(72px, 9vw, 136px); }
+.research + .tools { margin-top: 0; }
+.research-grid { display: grid; gap: clamp(40px, 5vw, 72px) clamp(32px, 6vw, 104px); }
+.research-grid > .lead { max-width: 40ch; }
+.papers { gap: 36px clamp(32px, 6vw, 104px); }
+.papers p { max-width: 54ch; }
+.papers .who { font-size: var(--small); color: var(--muted); }
+.ours-list { background: var(--accent); color: var(--accent-ink); padding: clamp(28px, 3.4vw, 52px); display: grid; gap: 32px; }
+.ours-list h3 { font-size: var(--head); letter-spacing: -0.035em; line-height: 1; }
+.ours-list dl { display: grid; gap: 28px clamp(32px, 5vw, 88px); }
+.ours-list dl div { display: grid; gap: 6px; align-content: start; }
+.ours-list dt { font-size: var(--lead); font-weight: 600; line-height: 1.25; }
+.ours-list dd, .ours-list > p { max-width: 56ch; }
 
 /* ---------- tools: the snippet holds still while the words change ---------- */
 .tools { background: var(--night); color: #fff; margin-top: var(--gap); padding-block: clamp(72px, 9vw, 136px); }
@@ -173,7 +229,17 @@ b { font-weight: inherit; }
   .tiles details:not([open]):hover { background: var(--pale); }
 }
 
+@media (min-width: 701px) {
+  .group ul, .papers, .ours-list dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (min-width: 900px) {
+  .problem { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+  .problem-head { position: sticky; top: 64px; align-self: start; }
+  .group { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
+  .research-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .papers { grid-column: 1 / -1; }
+  .ours-list { grid-column: 1 / -1; }
+  .model-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
   .js .tools-grid { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 0 clamp(40px, 6vw, 104px); }
   .js .tools-grid h2 { grid-column: 1 / -1; }
   .js .step { display: contents; }
@@ -192,8 +258,13 @@ b { font-weight: inherit; }
   .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field { min-height: 520px; padding-inline: var(--margin); }
 }
-@media (max-width: 700px) {
+@media (max-width: 960px) {
   .wide { display: none; }
+}
+@media (max-width: 700px) {
+  .checks th, .checks td, .bench th, .bench td { padding-right: 12px; }
+  .checks thead th:last-child, .checks td:last-child { display: none; }
+  .bench table { font-size: 1rem; }
   .bar { padding-block: 14px; }
   .demo .pane { padding: 16px 18px 18px; }
   .strip { grid-template-columns: minmax(0, 1fr); }

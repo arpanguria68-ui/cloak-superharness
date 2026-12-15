@@ -78,6 +78,18 @@ Live server, 14 December 2026 (`cloak-ft:e2b-q40`, threshold 0.855, server idle;
 The front page (`public/landing.html`, "How it scored") shows these numbers and the column results from
 `scripts/eval-column-classifier.ts`. Run both again and update it when the models or rules change.
 
+Where the page's other figures come from:
+
+| On the page | Source |
+|---|---|
+| "More checks we ran": restored messages | the table above |
+| Usernames and field names | "Usernames" below, the "After" column |
+| Connector checks, 34 of 34 | `npm run build`, then `node eval/mcp-harness/run-mcp-eval.mjs` (16 December 2026) |
+| Linked sheets, 20 of 26, 0 real values sent | `results/latest-lmstudio.md`, variant v3 (2 December 2026) |
+| "Seven small models": the bars | `score-models.mts` over `decision/model-bench`, "model only", held-out set, cut-off 0.3 for every model |
+| With the rules helping, 7 and 8 ordinary words | the same script, "with hints, cut-off tuned on dev", held-out set |
+| 1,754 training examples | lines in `decision/finetune/train.jsonl` |
+
 LM Studio: needed for `--provider lmstudio` (answers) and for the "Prompt injection (local model)"
 guardrail. Load the model once in LM Studio before running; the first call otherwise waits for it to load.
 

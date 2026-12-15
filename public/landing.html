@@ -16,8 +16,9 @@
   <a class="mark" href="/" aria-label="Swaparang, top of page">SWAPARANG</a>
   <nav aria-label="Page">
     <a class="wide" href="#how">How it works</a>
-    <a class="wide" href="#swaps">What it swaps</a>
+    <a class="wide" href="#features">Features</a>
     <a class="wide" href="#results">Results</a>
+    <a class="wide" href="#research">Research</a>
     <a class="wide" href="#questions">Questions</a>
     <a href="/signin">Sign in</a>
     <a class="button small" href="#access">Request access</a>
@@ -94,6 +95,20 @@
     </div>
   </section>
 
+  <section id="problem" class="wrap problem" aria-labelledby="probTitle">
+    <div class="problem-head" data-reveal>
+      <h2 id="probTitle">The problem it solves</h2>
+      <p class="lead">The messages where AI helps most are often full of other people's details. Deleting those by hand is slow, and blanking them out leaves the AI guessing who is who.</p>
+      <p>In a study of real ChatGPT conversations, personal details turned up in 48% of translation requests and 16% of code editing requests. <a href="#research">See the research</a></p>
+    </div>
+    <dl class="cases">
+      <div data-reveal><dt>Replying to a customer</dt><dd>The email holds a name, a phone number and an order history. The AI drafts the reply to a stand-in, and you read it with the right name.</dd></div>
+      <div data-reveal><dt>Asking about a spreadsheet</dt><dd>Hundreds of people sit in one file. Names and account numbers are swapped and amounts stay, so totals and rankings still come out right.</dd></div>
+      <div data-reveal><dt>Coding with an assistant</dt><dd>Assistants read logs, test data and settings files without asking. Personal details are swapped and passwords are taken out before they leave.</dd></div>
+      <div data-reveal><dt>Sharing a scanned document</dt><dd>A picture hides its details from ordinary filters. Swaparang reads it first, then covers what is private or stops the picture.</dd></div>
+    </dl>
+  </section>
+
   <section id="swaps" class="wrap swaps" aria-labelledby="swapsTitle">
     <div class="swaps-head" data-reveal>
       <h2 id="swapsTitle">What it swaps</h2>
@@ -115,6 +130,57 @@
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k7"><span>Words you choose</span><span class="eg">Clients, project names</span></button>
         <p id="k7">Keep your own list of words to always hide, always leave alone, or stop from being sent at all.</p></li>
     </ul>
+  </section>
+
+  <section id="features" class="wrap features" aria-labelledby="featTitle">
+    <h2 id="featTitle" data-reveal>Everything it does</h2>
+    <div class="groups">
+      <div class="group" data-reveal>
+        <h3>Chats and apps</h3>
+        <ul>
+          <li><h4>Works with OpenAI and Anthropic code</h4><p>Change the address and the key. Replies can stream in word by word, with the real values already back.</p></li>
+          <li><h4>Connects to Claude and ChatGPT</h4><p>Add it as a connector and ask about files you keep in Swaparang.</p></li>
+          <li><h4>Runs on your own computer too</h4><p>A terminal version keeps your provider's key and your real values on your machine.</p></li>
+          <li><h4>Shows what the AI saw</h4><p>Look up each call and read the exact text that was sent, stand-ins included.</p></li>
+        </ul>
+      </div>
+      <div class="group" data-reveal>
+        <h3>Files and pictures</h3>
+        <ul>
+          <li><h4>Reads the files you already have</h4><p>Excel, CSV, JSON, XML, SQL dumps and plain text.</p></li>
+          <li><h4>Answers across two sheets</h4><p>It can link a customer in one sheet to their orders in another, using stand-ins only.</p></li>
+          <li><h4>Covers details in pictures</h4><p>It recognises 18 kinds of document. ID cards, cheques and medical reports are stopped unless an admin allows them.</p></li>
+          <li><h4>Gives you the real file back</h4><p>Save the AI's letter, report or table with the real values in place.</p></li>
+        </ul>
+      </div>
+      <div class="group" data-reveal>
+        <h3>Your own rules</h3>
+        <ul>
+          <li><h4>Always hide</h4><p>List client names, project names or a pattern such as your staff numbers.</p></li>
+          <li><h4>Never hide</h4><p>Keep your product names readable, so the AI knows what you mean.</p></li>
+          <li><h4>Stop the message</h4><p>Choose words that must never be sent, even with a stand-in.</p></li>
+          <li><h4>Decide by column</h4><p>Hide, keep, round off or remove a column. Next month's file is treated the same way.</p></li>
+        </ul>
+      </div>
+      <div class="group" data-reveal>
+        <h3>Safety checks</h3>
+        <ul>
+          <li><h4>Catches hidden instructions</h4><p>Text planted in a file to trick the AI is taken out, and common attacks typed in a message are stopped.</p></li>
+          <li><h4>Takes out secrets</h4><p>Passwords and access keys are removed. They never get a stand-in.</p></li>
+          <li><h4>Removes leaking links</h4><p>Web links built to carry your data away are cut from files and replies.</p></li>
+          <li><h4>Can refuse when unsure</h4><p>If the checking model stops answering, the message is held back instead of being sent half checked.</p></li>
+        </ul>
+      </div>
+      <div class="group" data-reveal>
+        <h3>Teams and privacy law</h3>
+        <ul>
+          <li><h4>Keeps people apart</h4><p>Each account has its own encrypted store. Even an admin can't open someone else's in the app.</p></li>
+          <li><h4>Knows 15 privacy laws and standards</h4><p>GDPR, HIPAA, PCI DSS, India's DPDP and others. Some change what is hidden, and the rest label it for your reports. This helps with compliance but is not a certificate.</p></li>
+          <li><h4>Keeps a log with no personal data</h4><p>It records what kind of detail was protected and when, never the detail itself.</p></li>
+          <li><h4>Sets limits</h4><p>Give each key a monthly allowance, and see what has been used.</p></li>
+        </ul>
+      </div>
+    </div>
   </section>
 
   <section id="results" class="results" aria-labelledby="resTitle">
@@ -143,7 +209,75 @@
         <h3>Typical check of a short message</h3>
         <p>Nine in ten took under 1.2 seconds, with nobody else using the server. Long messages and busy times take longer.</p>
       </div>
-      <p class="fine" data-reveal>Measured on 14 December 2026. We wrote these tests, and we use the tables while building Swaparang, so expect real files to be harder.</p>
+      <div class="checks" data-reveal>
+        <h3>More checks we ran</h3>
+        <table>
+          <thead><tr><th scope="col">What we checked</th><th scope="col">Result</th><th scope="col">When</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Messages that came back with every real value in place</th><td>100 of 100</td><td>14 Dec 2026</td></tr>
+            <tr><th scope="row">Usernames hidden whole, in a new test written after a fix</th><td>25 of 25</td><td>14 Dec 2026</td></tr>
+            <tr><th scope="row">Ordinary field names left alone in that same test</th><td>15 of 20</td><td>14 Dec 2026</td></tr>
+            <tr><th scope="row">Connector checks on seven files, including a planted attack</th><td>34 of 34</td><td>16 Dec 2026</td></tr>
+            <tr><th scope="row">Questions and attacks on two linked sheets handled correctly, with a small local AI answering</th><td>20 of 26</td><td>2 Dec 2026</td></tr>
+            <tr><th scope="row">Real values sent to the AI during those questions</th><td>0</td><td>2 Dec 2026</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fine" data-reveal>The four figures at the top were measured on 14 December 2026. We wrote these tests, and we use the tables while building Swaparang, so expect real files to be harder.</p>
+    </div>
+  </section>
+
+  <section id="model" class="wrap model" aria-labelledby="modelTitle">
+    <h2 id="modelTitle" data-reveal>A small model, trained for one question</h2>
+    <div class="model-grid">
+      <div class="model-say" data-reveal>
+        <p class="lead">Is this word private? Fixed rules can't always tell, because Sunny can be the weather or somebody's nickname. A small model decides those.</p>
+        <p>We started from Gemma 4 E2B, an open model from Google, and trained it on 1,754 made-up examples. Words from our tests were kept out of them.</p>
+        <p>It answers with one letter, and Swaparang reads how sure it is. It can only add protection, never remove what the rules found.</p>
+        <p>It runs on the Swaparang server, without a graphics card. Your words don't go to another company to be checked.</p>
+      </div>
+      <div class="bench" data-reveal style="--i:1">
+        <h3>Seven small models, the same 100 words</h3>
+        <table>
+          <thead><tr><th scope="col">Model</th><th scope="col">Private words missed, of 54</th><th scope="col">Ordinary words hidden, of 46</th></tr></thead>
+          <tbody>
+            <tr class="ours"><th scope="row">Swaparang's model</th><td><span class="meter" style="--v:1.9%"></span>1</td><td><span class="meter" style="--v:19.6%"></span>9</td></tr>
+            <tr><th scope="row">Qwen 2.5 3B</th><td><span class="meter" style="--v:7.4%"></span>4</td><td><span class="meter" style="--v:34.8%"></span>16</td></tr>
+            <tr><th scope="row">Gemma 4 E2B, Google's 4-bit version</th><td><span class="meter" style="--v:18.5%"></span>10</td><td><span class="meter" style="--v:17.4%"></span>8</td></tr>
+            <tr><th scope="row">Qwen 3.5 4B</th><td><span class="meter" style="--v:35.2%"></span>19</td><td><span class="meter" style="--v:17.4%"></span>8</td></tr>
+            <tr><th scope="row">Gemma 4 E2B</th><td><span class="meter" style="--v:57.4%"></span>31</td><td><span class="meter" style="--v:0.0%"></span>0</td></tr>
+            <tr><th scope="row">Gemma 3 4B</th><td><span class="meter" style="--v:64.8%"></span>35</td><td><span class="meter" style="--v:2.2%"></span>1</td></tr>
+            <tr><th scope="row">Nemotron 3.5 Bolt</th><td><span class="meter" style="--v:66.7%"></span>36</td><td><span class="meter" style="--v:0.0%"></span>0</td></tr>
+          </tbody>
+        </table>
+        <p>Shorter bars are better. Each model worked alone, without Swaparang's rules, and got the same question and the same cut-off. We wrote that question while testing Gemma, which may favour it.</p>
+        <p>With the rules helping and each cut-off tuned, the gap nearly closes. Our model and Google's 4-bit version both missed none, and hid 7 and 8 ordinary words. Training helps most where the rules have nothing to go on.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="research" class="research" aria-labelledby="resrTitle">
+    <div class="wrap research-grid">
+      <h2 id="resrTitle" data-reveal>The research behind it</h2>
+      <p class="lead" data-reveal>Swapping private details and putting them back is not our invention. These papers show why it matters and what works. Their results are theirs, not ours.</p>
+      <ul class="papers">
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2407.11438" rel="noopener">Trust No Bot</a></h4><p class="who">Mireshghallah and others, 2024</p><p>People share personal details with chatbots in places you wouldn't expect, such as translation and code editing. It also warns that finding personal details is not enough to catch every sensitive topic.</p></li>
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2012.07805" rel="noopener">Extracting Training Data from Large Language Models</a></h4><p class="who">Carlini and others, 2020</p><p>Names, phone numbers and email addresses could be pulled back out of a model that had been trained on them.</p></li>
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2309.03057" rel="noopener">Hide and Seek</a></h4><p class="who">Chen and others, 2023</p><p>An early system that hides private details in a prompt, then uses a small local model to restore them in the reply.</p></li>
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2606.29567" rel="noopener">SurrogateShield</a></h4><p class="who">Jathanna, 2026</p><p>The closest work to ours. Text with believable stand-ins stayed nearer in meaning to the original than text with blank labels, scoring 94.85% against 81.59%. One author, not yet peer reviewed as far as we know.</p></li>
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2410.11876" rel="noopener">Rescriber</a></h4><p class="who">Zhou and others, 2024</p><p>In a small study of 12 people, a tool that cleans personal details from prompts was rated about the same with a small model as with GPT-4o.</p></li>
+        <li data-reveal><h4><a href="https://arxiv.org/abs/2106.09685" rel="noopener">LoRA</a></h4><p class="who">Hu and others, 2021</p><p>The method we used to train our model. It changes a small set of added numbers instead of the whole model.</p></li>
+      </ul>
+      <div class="ours-list" data-reveal>
+        <h3>What we add</h3>
+        <dl>
+          <div><dt>One person, one stand-in, everywhere</dt><dd>Meera Nair is the same stand-in in a chat, a spreadsheet, a scanned page and a connected tool, so the AI can follow one person across all of them.</dd></div>
+          <div><dt>Tables that still add up</dt><dd>Each column is understood before it is changed. Amounts stay exact, and two files still match on a swapped email or ID.</dd></div>
+          <div><dt>Numbers made to be safe</dt><dd>Stand-in ID numbers pass the same format checks as real ones. Where a country has numbers it never issues, such as some US and UK ones, we use those.</dd></div>
+          <div><dt>A trained check for the unclear words</dt><dd>Rules handle what they are sure of. Our model is asked only about the rest, one short question at a time.</dd></div>
+        </dl>
+        <p>Other tools do some of these. We haven't found one that does all four, but we haven't tested them all.</p>
+      </div>
     </div>
   </section>
 
