@@ -159,7 +159,7 @@ export function mixKinds(mix: ContentMix): string[] {
   return [...TEXT_KINDS.filter((k) => (mix.text[k] ?? 0) > 0), ...(mix.images ? ["image"] : []), ...Object.keys(mix.files).map((e) => `file:${e}`)];
 }
 
-/** Content routing is on unless CLOAK_CONTENT_ROUTING=0 (then the models read every text whole) */
+/** Content routing is on unless SWAPARANG_CONTENT_ROUTING=0 (then the models read every text whole) */
 export function contentRoutingFromEnv(env = process.env): boolean {
-  return !/^(0|false|no|off)$/i.test(env.CLOAK_CONTENT_ROUTING ?? "");
+  return !/^(0|false|no|off)$/i.test(env.SWAPARANG_CONTENT_ROUTING ?? "");
 }

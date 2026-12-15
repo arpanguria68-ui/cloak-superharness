@@ -2,7 +2,7 @@
 // Applies the saved colour theme before the page paints (system / light / dark).
 (() => {
   try {
-    const t = localStorage.getItem("cloak-theme");
+    const t = localStorage.getItem("swaparang-theme");
     if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   } catch {
     // storage blocked: follow the system setting

@@ -4,8 +4,8 @@
  * and shared by every way in: the gateway (/v1), the Anthropic API, MCP (remote and local) and the
  * workbench question.
  *
- *  - Text model (CLOAK_TEXT_MODEL_URL): one call per chunk, returns the personal values it sees.
- *  - Decision model (CLOAK_DECISION_URL): SemIf-style, per candidate word the rules didn't catch a
+ *  - Text model (SWAPARANG_TEXT_MODEL_URL): one call per chunk, returns the personal values it sees.
+ *  - Decision model (SWAPARANG_DECISION_URL): SemIf-style, per candidate word the rules didn't catch a
  *    yes/no question ("personal?"), then for a yes which kind (address / person / organisation / ID / contact).
  *
  * Both only ADD to the rules: what they find is seeded in the vault, so the normal encoder replaces it
@@ -46,35 +46,35 @@ const on = (v: string | undefined) => /^(1|true|yes)$/i.test(v ?? "");
 
 /** Configuration from the environment, or undefined when no decision model is set up */
 export function decisionModelFromEnv(env = process.env): DecisionModelConfig | undefined {
-  const baseUrl = env.CLOAK_DECISION_URL?.trim();
+  const baseUrl = env.SWAPARANG_DECISION_URL?.trim();
   if (!baseUrl) return undefined;
-  const model = env.CLOAK_DECISION_MODEL?.trim();
-  if (!model) throw new Error("CLOAK_DECISION_URL is set but CLOAK_DECISION_MODEL is not: name the model to ask.");
-  const method = (env.CLOAK_DECISION_METHOD?.trim().toLowerCase() || "auto") as DecisionModelConfig["method"];
-  if (!["auto", "logprobs", "json"].includes(method)) throw new Error(`CLOAK_DECISION_METHOD must be auto, logprobs or json, not "${env.CLOAK_DECISION_METHOD}".`);
-  const threshold = env.CLOAK_DECISION_THRESHOLD?.trim() ? Number(env.CLOAK_DECISION_THRESHOLD) : undefined;
-  if (threshold !== undefined && !(threshold > 0 && threshold <= 1)) throw new Error("CLOAK_DECISION_THRESHOLD must be a number above 0 and at most 1.");
-  const maxWords = env.CLOAK_DECISION_MAX_WORDS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS)) : undefined;
-  if (maxWords !== undefined && !(maxWords >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS must be 1 or more.");
-  const maxWordsCode = env.CLOAK_DECISION_MAX_WORDS_CODE?.trim() ? Math.floor(Number(env.CLOAK_DECISION_MAX_WORDS_CODE)) : undefined;
-  if (maxWordsCode !== undefined && !(maxWordsCode >= 1)) throw new Error("CLOAK_DECISION_MAX_WORDS_CODE must be 1 or more.");
-  const budgetMs = env.CLOAK_DECISION_BUDGET_MS?.trim() ? Number(env.CLOAK_DECISION_BUDGET_MS) : undefined;
-  if (budgetMs !== undefined && !(budgetMs >= 100)) throw new Error("CLOAK_DECISION_BUDGET_MS must be at least 100 (milliseconds).");
-  const concurrency = env.CLOAK_DECISION_CONCURRENCY?.trim() ? Math.floor(Number(env.CLOAK_DECISION_CONCURRENCY)) : undefined;
-  if (concurrency !== undefined && !(concurrency >= 1)) throw new Error("CLOAK_DECISION_CONCURRENCY must be 1 or more.");
-  const excerptChars = env.CLOAK_DECISION_EXCERPT_CHARS?.trim() ? Math.floor(Number(env.CLOAK_DECISION_EXCERPT_CHARS)) : undefined;
-  if (excerptChars !== undefined && !(excerptChars >= 20)) throw new Error("CLOAK_DECISION_EXCERPT_CHARS must be 20 or more.");
+  const model = env.SWAPARANG_DECISION_MODEL?.trim();
+  if (!model) throw new Error("SWAPARANG_DECISION_URL is set but SWAPARANG_DECISION_MODEL is not: name the model to ask.");
+  const method = (env.SWAPARANG_DECISION_METHOD?.trim().toLowerCase() || "auto") as DecisionModelConfig["method"];
+  if (!["auto", "logprobs", "json"].includes(method)) throw new Error(`SWAPARANG_DECISION_METHOD must be auto, logprobs or json, not "${env.SWAPARANG_DECISION_METHOD}".`);
+  const threshold = env.SWAPARANG_DECISION_THRESHOLD?.trim() ? Number(env.SWAPARANG_DECISION_THRESHOLD) : undefined;
+  if (threshold !== undefined && !(threshold > 0 && threshold <= 1)) throw new Error("SWAPARANG_DECISION_THRESHOLD must be a number above 0 and at most 1.");
+  const maxWords = env.SWAPARANG_DECISION_MAX_WORDS?.trim() ? Math.floor(Number(env.SWAPARANG_DECISION_MAX_WORDS)) : undefined;
+  if (maxWords !== undefined && !(maxWords >= 1)) throw new Error("SWAPARANG_DECISION_MAX_WORDS must be 1 or more.");
+  const maxWordsCode = env.SWAPARANG_DECISION_MAX_WORDS_CODE?.trim() ? Math.floor(Number(env.SWAPARANG_DECISION_MAX_WORDS_CODE)) : undefined;
+  if (maxWordsCode !== undefined && !(maxWordsCode >= 1)) throw new Error("SWAPARANG_DECISION_MAX_WORDS_CODE must be 1 or more.");
+  const budgetMs = env.SWAPARANG_DECISION_BUDGET_MS?.trim() ? Number(env.SWAPARANG_DECISION_BUDGET_MS) : undefined;
+  if (budgetMs !== undefined && !(budgetMs >= 100)) throw new Error("SWAPARANG_DECISION_BUDGET_MS must be at least 100 (milliseconds).");
+  const concurrency = env.SWAPARANG_DECISION_CONCURRENCY?.trim() ? Math.floor(Number(env.SWAPARANG_DECISION_CONCURRENCY)) : undefined;
+  if (concurrency !== undefined && !(concurrency >= 1)) throw new Error("SWAPARANG_DECISION_CONCURRENCY must be 1 or more.");
+  const excerptChars = env.SWAPARANG_DECISION_EXCERPT_CHARS?.trim() ? Math.floor(Number(env.SWAPARANG_DECISION_EXCERPT_CHARS)) : undefined;
+  if (excerptChars !== undefined && !(excerptChars >= 20)) throw new Error("SWAPARANG_DECISION_EXCERPT_CHARS must be 20 or more.");
   return {
     baseUrl,
     model,
-    apiKey: env.CLOAK_DECISION_KEY || undefined,
+    apiKey: env.SWAPARANG_DECISION_KEY || undefined,
     method,
-    timeoutMs: Number(env.CLOAK_DECISION_TIMEOUT_MS) || undefined,
+    timeoutMs: Number(env.SWAPARANG_DECISION_TIMEOUT_MS) || undefined,
     threshold,
     maxWords,
     maxWordsCode,
-    allowRemote: on(env.CLOAK_DECISION_ALLOW_REMOTE),
-    required: on(env.CLOAK_DECISION_REQUIRED),
+    allowRemote: on(env.SWAPARANG_DECISION_ALLOW_REMOTE),
+    required: on(env.SWAPARANG_DECISION_REQUIRED),
     budgetMs,
     concurrency,
     excerptChars
@@ -143,10 +143,10 @@ function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextD
 
 /**
  * The seeder for typed text, built from the environment, or undefined when nothing is set up:
- *  - your rules file (CLOAK_RULES_FILE): Hide terms always cloaked, Keep words never cloaked by a
+ *  - your rules file (SWAPARANG_RULES_FILE): Hide terms always cloaked, Keep words never cloaked by a
  *    model, Guidance passed to the models (Block becomes guardrails: see blockGuardRules)
  *  - the text model and/or the decision model
- * `textDetector` replaces the env text model (tests, embedding); `rules` replaces CLOAK_RULES_FILE.
+ * `textDetector` replaces the env text model (tests, embedding); `rules` replaces SWAPARANG_RULES_FILE.
  */
 export function promptSeederFromEnv(
   env = process.env,
@@ -166,10 +166,10 @@ export function promptSeederFromEnv(
 
   if (rules?.hide.length) parts.push({ detect: hideDetector(rules) });
 
-  // the models read only typed text unless CLOAK_MODEL_SCOPE=all (system prompts and tool output
+  // the models read only typed text unless SWAPARANG_MODEL_SCOPE=all (system prompts and tool output
   // too: slower, and harness boilerplate is mostly ordinary words). The rules always read everything.
-  const typedOnly = (env.CLOAK_MODEL_SCOPE ?? "").trim().toLowerCase() !== "all";
-  // CLOAK_CONTENT_ROUTING=0: the models read every text whole (code identifiers and blobs too)
+  const typedOnly = (env.SWAPARANG_MODEL_SCOPE ?? "").trim().toLowerCase() !== "all";
+  // SWAPARANG_CONTENT_ROUTING=0: the models read every text whole (code identifiers and blobs too)
   const route = contentRoutingFromEnv(env) ? routed : (d: TextDetector) => d;
   if (opts?.textDetector) parts.push({ detect: keeping(route(opts.textDetector), isKept), typedOnly });
   else {
@@ -183,7 +183,7 @@ export function promptSeederFromEnv(
   const d = decisionModelFromEnv(env);
   if (d) {
     if (!d.allowRemote && !isPrivateEndpoint(d.baseUrl)) {
-      throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set CLOAK_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
+      throw new Error(`The decision model at ${new URL(d.baseUrl).host} is not on this machine or a private network: it would read prompts before they are cloaked. Use a local model, or set SWAPARANG_DECISION_ALLOW_REMOTE=1 if you trust that host.`);
     }
     const decide = makeDecider({ baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey, method: d.method, timeoutMs: d.timeoutMs });
     const detect = decisionTextDetector(decide, { threshold: d.threshold, maxCandidates: d.maxWords, maxCandidatesCode: d.maxWordsCode, guidance, skip: isKept, budgetMs: d.budgetMs, turns: turnsAt(`${d.baseUrl} ${d.model}`, d.concurrency ?? 4), excerptChars: d.excerptChars, onTrace: opts?.onDecision });

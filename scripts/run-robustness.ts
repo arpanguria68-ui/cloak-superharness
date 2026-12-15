@@ -10,8 +10,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CloakState } from "../src/cache.js";
-import { CloakEngine } from "../src/cloak.js";
+import { SwaparangState } from "../src/cache.js";
+import { SwaparangEngine } from "../src/engine.js";
 import { ingestAnyInput } from "../src/formats.js";
 import { runVariant3 } from "../src/variants/variant3.js";
 
@@ -24,8 +24,8 @@ let failures = 0;
 for (const ds of manifest.datasets) {
   const tables = [];
   for (const f of ds.files) tables.push(...(await ingestAnyInput(fs.readFileSync(path.join(dir, f), "utf8"), f)));
-  const state = new CloakState({ salt: "robustness" });
-  const engine = new CloakEngine(state);
+  const state = new SwaparangState({ salt: "robustness" });
+  const engine = new SwaparangEngine(state);
   const results = [];
   for (const t of tables) results.push(await engine.cloakTable(t, { enableHybridSemantic: true }));
   console.log(`\n## ${ds.files.join(" + ")}`);
@@ -55,7 +55,7 @@ for (const ds of manifest.datasets) {
     const who = String(t0.rows[Math.max(0, idx)][nameCol]);
     const key = String(t0.rows[Math.max(0, idx)][ds.join]);
     const expected = tables[1].rows.map((r, i) => (String(r[ds.join!]) === key ? i + 1 : 0)).filter(Boolean);
-    const trace = await runVariant3(tables, `Summarise everything about ${who}`, { provider: "mock", model: "m" }, new CloakState({ salt: "robustness-join" }));
+    const trace = await runVariant3(tables, `Summarise everything about ${who}`, { provider: "mock", model: "m" }, new SwaparangState({ salt: "robustness-join" }));
     const wire = JSON.stringify(trace.outboundPayload);
     const joined = expected.filter((n) => wire.includes(`[S2!R${n}]`)).length;
     if (expected.length && joined < expected.length) failures++;

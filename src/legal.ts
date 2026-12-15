@@ -21,19 +21,19 @@ export interface LegalInfo {
 }
 
 export function legalInfoFromEnv(env: NodeJS.ProcessEnv = process.env): LegalInfo {
-  const operator = env.CLOAK_LEGAL_OPERATOR?.trim() ?? "";
-  const contact = env.CLOAK_LEGAL_CONTACT?.trim() ?? "";
+  const operator = env.SWAPARANG_LEGAL_OPERATOR?.trim() ?? "";
+  const contact = env.SWAPARANG_LEGAL_CONTACT?.trim() ?? "";
   return {
-    service: env.CLOAK_LEGAL_SERVICE?.trim() || "Cloaky",
+    service: env.SWAPARANG_LEGAL_SERVICE?.trim() || "Swaparang",
     operator: operator || "[operator name]",
     contact: contact || "privacy@example.com",
-    jurisdiction: env.CLOAK_LEGAL_JURISDICTION?.trim() || "India",
-    hosting: env.CLOAK_LEGAL_HOSTING?.trim() || "Oracle Cloud Infrastructure",
-    hostingRegion: env.CLOAK_LEGAL_HOSTING_REGION?.trim() || "[hosting region]",
-    source: env.CLOAK_SOURCE_URL?.trim() || "https://github.com/arpanguria68-ui/cloak-superharness",
-    updated: env.CLOAK_LEGAL_UPDATED?.trim() || "2026-12-11",
-    reviewDays: Number(env.CLOAK_REVIEW_TTL_DAYS) || 30,
-    backupDays: Number(env.CLOAK_BACKUP_KEEP_DAYS) || 14,
+    jurisdiction: env.SWAPARANG_LEGAL_JURISDICTION?.trim() || "India",
+    hosting: env.SWAPARANG_LEGAL_HOSTING?.trim() || "Oracle Cloud Infrastructure",
+    hostingRegion: env.SWAPARANG_LEGAL_HOSTING_REGION?.trim() || "[hosting region]",
+    source: env.SWAPARANG_SOURCE_URL?.trim() || "https://github.com/arpanguria68-ui/swaparang",
+    updated: env.SWAPARANG_LEGAL_UPDATED?.trim() || "2026-12-11",
+    reviewDays: Number(env.SWAPARANG_REVIEW_TTL_DAYS) || 30,
+    backupDays: Number(env.SWAPARANG_BACKUP_KEEP_DAYS) || 14,
     draft: !operator || !contact
   };
 }
@@ -55,7 +55,7 @@ export function renderLegal(template: string, info: LegalInfo): string {
   };
   const draft = info.draft
     ? `<p class="draft"><strong>Draft.</strong> The operator has not filled in their details yet ` +
-      `(CLOAK_LEGAL_OPERATOR, CLOAK_LEGAL_CONTACT). Have these terms reviewed by a lawyer before relying on them.</p>`
+      `(SWAPARANG_LEGAL_OPERATOR, SWAPARANG_LEGAL_CONTACT). Have these terms reviewed by a lawyer before relying on them.</p>`
     : "";
   return template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k: string) => (k === "DRAFT" ? draft : k in values ? esc(values[k]) : m));
 }

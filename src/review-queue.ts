@@ -5,13 +5,13 @@
  * fine-tuning rows for the decision model.
  *
  * Privacy:
- *  - off unless CLOAK_REVIEW_CAPTURE=1
- *  - the file is encrypted (AES-256-GCM, key CLOAK_REVIEW_SECRET or a key file next to it); items
- *    older than CLOAK_REVIEW_TTL_DAYS (default 30) are dropped; at most CLOAK_REVIEW_MAX items
+ *  - off unless SWAPARANG_REVIEW_CAPTURE=1
+ *  - the file is encrypted (AES-256-GCM, key SWAPARANG_REVIEW_SECRET or a key file next to it); items
+ *    older than SWAPARANG_REVIEW_TTL_DAYS (default 30) are dropped; at most SWAPARANG_REVIEW_MAX items
  *  - only admins read the queue (it holds the real text around each word)
  *  - a judge model that is not on this machine or a private network sees the text with the other
  *    personal values swapped for stand-ins and the word itself masked to its shape ("Xxxxx 9999"),
- *    unless CLOAK_REVIEW_JUDGE_ALLOW_CLEAR=1
+ *    unless SWAPARANG_REVIEW_JUDGE_ALLOW_CLEAR=1
  *  - exported training rows swap every personal value for a stand-in, the judged word too when it
  *    is personal, so the dataset can go to a training machine
  *  - image lines the OCR may have misread (src/ocr-review.ts) keep a crop of the real image: the OCR
@@ -20,7 +20,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { CloakState } from "./cache.js";
+import { SwaparangState } from "./cache.js";
 import {
   excerpt,
   decisionPrompt,
@@ -122,7 +122,7 @@ export class ReviewQueue {
 
   private static loadKey(filePath: string | undefined, secret: string | undefined): Buffer {
     if (secret && secret.length >= 16) return crypto.scryptSync(secret, "cloak-review-v1", 32);
-    if (secret) throw new Error("CLOAK_REVIEW_SECRET must be at least 16 characters.");
+    if (secret) throw new Error("SWAPARANG_REVIEW_SECRET must be at least 16 characters.");
     if (!filePath) return crypto.randomBytes(32);
     const keyFile = path.join(path.dirname(filePath), "review.key");
     if (fs.existsSync(keyFile)) {
@@ -356,8 +356,8 @@ export function shapeOf(span: string): string {
  * The item's text with the other personal values swapped for stand-ins (rules, in a scratch vault),
  * and the word itself as `mark(...)`. `word` is what goes in the mark: the word, its shape, or a stand-in.
  */
-async function safeContext(item: ReviewItem, word: (scratch: CloakState) => string, known: KnownPersonal[] = []): Promise<string> {
-  const scratch = new CloakState();
+async function safeContext(item: ReviewItem, word: (scratch: SwaparangState) => string, known: KnownPersonal[] = []): Promise<string> {
+  const scratch = new SwaparangState();
   // words answered personal elsewhere in the queue are stand-ins here too (the rules may not know them)
   for (const k of known) if (k.span !== item.span && item.context.includes(k.span)) encodeValue(k.span, conceptForLabel(k.kind ?? "PERSON"), scratch);
   const at = item.context.indexOf(item.span);
@@ -380,14 +380,14 @@ export interface JudgeConfig {
 }
 
 export function judgeConfigFromEnv(env = process.env): JudgeConfig | undefined {
-  const baseUrl = env.CLOAK_REVIEW_JUDGE_URL?.trim();
+  const baseUrl = env.SWAPARANG_REVIEW_JUDGE_URL?.trim();
   if (!baseUrl) return undefined;
   return {
     baseUrl,
-    model: env.CLOAK_REVIEW_JUDGE_MODEL?.trim() || "gpt-4o-mini",
-    apiKey: env.CLOAK_REVIEW_JUDGE_API_KEY?.trim() || undefined,
-    allowClear: /^(1|true|yes)$/i.test(env.CLOAK_REVIEW_JUDGE_ALLOW_CLEAR ?? ""),
-    timeoutMs: Number(env.CLOAK_REVIEW_JUDGE_TIMEOUT_MS) || 60_000
+    model: env.SWAPARANG_REVIEW_JUDGE_MODEL?.trim() || "gpt-4o-mini",
+    apiKey: env.SWAPARANG_REVIEW_JUDGE_API_KEY?.trim() || undefined,
+    allowClear: /^(1|true|yes)$/i.test(env.SWAPARANG_REVIEW_JUDGE_ALLOW_CLEAR ?? ""),
+    timeoutMs: Number(env.SWAPARANG_REVIEW_JUDGE_TIMEOUT_MS) || 60_000
   };
 }
 
@@ -526,13 +526,13 @@ export function likeOriginal(fake: string, original: string, kind?: string): str
 
 /** the queue from the environment, or undefined when capture is off */
 export function reviewQueueFromEnv(env = process.env, defaults?: { dir?: string }): ReviewQueue | undefined {
-  if (!/^(1|true|yes|on)$/i.test(env.CLOAK_REVIEW_CAPTURE ?? "")) return undefined;
-  const band = (env.CLOAK_REVIEW_BAND ?? "").split(",").map(Number);
+  if (!/^(1|true|yes|on)$/i.test(env.SWAPARANG_REVIEW_CAPTURE ?? "")) return undefined;
+  const band = (env.SWAPARANG_REVIEW_BAND ?? "").split(",").map(Number);
   return new ReviewQueue({
-    filePath: env.CLOAK_REVIEW_PATH?.trim() || (defaults?.dir ? path.join(defaults.dir, "review-queue.enc") : undefined),
-    secret: env.CLOAK_REVIEW_SECRET || undefined,
-    max: Number(env.CLOAK_REVIEW_MAX) || undefined,
-    ttlDays: Number(env.CLOAK_REVIEW_TTL_DAYS) || undefined,
+    filePath: env.SWAPARANG_REVIEW_PATH?.trim() || (defaults?.dir ? path.join(defaults.dir, "review-queue.enc") : undefined),
+    secret: env.SWAPARANG_REVIEW_SECRET || undefined,
+    max: Number(env.SWAPARANG_REVIEW_MAX) || undefined,
+    ttlDays: Number(env.SWAPARANG_REVIEW_TTL_DAYS) || undefined,
     band: band.length === 2 && band.every((n) => Number.isFinite(n) && n >= 0 && n <= 1) && band[0] <= band[1] ? [band[0], band[1]] : undefined
   });
 }

@@ -36,10 +36,10 @@ const PROVIDER_KINDS: ReadonlyArray<ProviderConfig["provider"]> = ["mock", "open
  */
 /**
  * Whether the built-in mock model (canned answers, no real model) may be used. Showcase and
- * production servers set CLOAK_ALLOW_MOCK=0 so every answer comes from a real model.
+ * production servers set SWAPARANG_ALLOW_MOCK=0 so every answer comes from a real model.
  */
 export function mockAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !/^(0|false|no|off)$/i.test((env.CLOAK_ALLOW_MOCK ?? "").trim());
+  return !/^(0|false|no|off)$/i.test((env.SWAPARANG_ALLOW_MOCK ?? "").trim());
 }
 
 export function providerConfigError(cfg: unknown): string | null {
@@ -52,7 +52,7 @@ export function providerConfigError(cfg: unknown): string | null {
     return `provider.provider must be one of: ${PROVIDER_KINDS.join(", ")}`;
   }
   if (kind === "mock" && !mockAllowed()) {
-    return "the mock model is turned off on this server (CLOAK_ALLOW_MOCK=0); choose a real provider";
+    return "the mock model is turned off on this server (SWAPARANG_ALLOW_MOCK=0); choose a real provider";
   }
   return null;
 }
@@ -74,7 +74,7 @@ export async function callLlmProvider(
       endpoint: "local://mock-llm",
       headers: { "content-type": "application/json" },
       body: {
-        model: config.model || "cloak-echo-sim-v1",
+        model: config.model || "swaparang-echo-sim-v1",
         system: systemPrompt,
         messages: [{ role: "user", content: userPrompt }]
       }
@@ -247,14 +247,14 @@ const EMBED_CACHE_MAX = 50_000;
 const embeddingCache = new Map<string, number[]>();
 
 /**
- * The model the Playground should start on when local models are reachable: CLOAK_PLAYGROUND_MODEL when it
+ * The model the Playground should start on when local models are reachable: SWAPARANG_PLAYGROUND_MODEL when it
  * is served, else the first chat model, skipping embedding models and the fine-tuned decision model (a
  * classifier, not a chat model).
  */
 export function pickPlaygroundModel(models: string[], env: NodeJS.ProcessEnv = process.env): string | null {
-  const wanted = env.CLOAK_PLAYGROUND_MODEL?.trim();
+  const wanted = env.SWAPARANG_PLAYGROUND_MODEL?.trim();
   if (wanted && models.includes(wanted)) return wanted;
-  const skip = new Set([env.CLOAK_DECISION_MODEL, env.CLOAK_TEXT_MODEL].filter(Boolean) as string[]);
+  const skip = new Set([env.SWAPARANG_DECISION_MODEL, env.SWAPARANG_TEXT_MODEL].filter(Boolean) as string[]);
   return models.find((m) => !/embed/i.test(m) && !skip.has(m)) ?? null;
 }
 

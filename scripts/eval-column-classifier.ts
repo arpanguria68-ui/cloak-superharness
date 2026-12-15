@@ -16,8 +16,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CloakState } from "../src/cache.js";
-import { applyRuleToProfile, CloakEngine } from "../src/cloak.js";
+import { SwaparangState } from "../src/cache.js";
+import { applyRuleToProfile, SwaparangEngine } from "../src/engine.js";
 import { openAiColumnClassifier, uncertainEvidence, verdictsToRules, type ColumnClassifier } from "../src/column-model.js";
 import { classifyColumns } from "../src/context.js";
 import { ingestAnyInput } from "../src/formats.js";
@@ -70,7 +70,7 @@ async function run(mode: string, classifier?: ColumnClassifier, samples = false)
       }
     }
     for (const p of profiles) if (rules[p.name]) applyRuleToProfile(p, rules[p.name]);
-    const out = await new CloakEngine(new CloakState({ salt: `cols-${mode}` })).cloakTable(table, { columnRules: rules });
+    const out = await new SwaparangEngine(new SwaparangState({ salt: `cols-${mode}` })).cloakTable(table, { columnRules: rules });
     for (const p of profiles) {
       const label = cols[p.name];
       if (!label || label.text) continue;

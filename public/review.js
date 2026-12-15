@@ -14,7 +14,7 @@
   ];
   let busy = false;
 
-  document.addEventListener("cloak:user", (e) => {
+  document.addEventListener("swaparang:user", (e) => {
     const nav = $("navReview");
     if (nav) nav.hidden = e.detail?.role !== "admin";
   });
@@ -73,7 +73,7 @@
     const kpis = $("reviewKpis");
     const host = $("reviewItems");
     if (!data.enabled) {
-      sub.textContent = "Off. Set CLOAK_REVIEW_CAPTURE=1 on the server to collect unsure words.";
+      sub.textContent = "Off. Set SWAPARANG_REVIEW_CAPTURE=1 on the server to collect unsure words.";
       kpis.innerHTML = "";
       host.innerHTML = "";
       $("reviewJudgeBtn").disabled = true;
@@ -93,7 +93,7 @@
       .join("");
     const jb = $("reviewJudgeBtn");
     jb.disabled = !data.judge || c.open === 0;
-    jb.title = data.judge ? "" : "Set CLOAK_REVIEW_JUDGE_URL and CLOAK_REVIEW_JUDGE_MODEL on the server";
+    jb.title = data.judge ? "" : "Set SWAPARANG_REVIEW_JUDGE_URL and SWAPARANG_REVIEW_JUDGE_MODEL on the server";
     if (!data.items.length) {
       host.innerHTML = `<div class="viz-empty">Nothing here yet. Unsure words show up as people use the gateway; you can also report a miss below.</div>`;
       return;

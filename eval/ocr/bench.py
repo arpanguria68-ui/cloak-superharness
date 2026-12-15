@@ -1,6 +1,6 @@
-# OCR bench for Cloak: can an engine read the personal values in an image exactly?
+# OCR bench for Swaparang: can an engine read the personal values in an image exactly?
 #   python bench.py <engine> <image-dir>      engine: paddle-mobile | paddle-server | rapid | mirage | mirage-probe
-# Scores per image: values read exactly (what Cloak needs to cloak them), values read ignoring spaces
+# Scores per image: values read exactly (what Swaparang needs to cloak them), values read ignoring spaces
 # and punctuation, word recall over all lines, seconds per image (warm), plus model load time.
 import json, os, re, sys, time, resource
 

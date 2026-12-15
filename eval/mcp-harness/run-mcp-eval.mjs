@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Baseline for the MCP test kit: starts cloak-mcp over stdio (exactly as a harness does) on a temporary
+ * Baseline for the MCP test kit: starts swaparang-mcp over stdio (exactly as a harness does) on a temporary
  * copy of eval/mcp-harness/data and runs every scenario WITHOUT a model. It proves the server side:
  * no real value in any tool result, answers still computable from the cloaked data, reveal_to_file
  * restores real values, injection is neutralised, policies hold. Run it before testing a harness, so a
- * failure in the harness can be told apart from a failure in Cloak.
+ * failure in the harness can be told apart from a failure in Swaparang.
  *
  *   npm run build && node eval/mcp-harness/run-mcp-eval.mjs
  */
@@ -23,7 +23,7 @@ if (!fs.existsSync(cli)) {
   process.exit(2);
 }
 const key = JSON.parse(fs.readFileSync(path.join(here, "answer-key.json"), "utf8"));
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-mcp-eval-"));
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "swaparang-mcp-eval-"));
 const share = path.join(work, "share");
 fs.cpSync(path.join(here, "data"), share, { recursive: true });
 
@@ -44,7 +44,7 @@ const csvRows = (text) => {
 };
 
 const transport = new StdioClientTransport({ command: process.execPath, args: [cli, "--root", share, "--vault", path.join(work, "vault.enc")], stderr: "ignore" });
-const client = new Client({ name: "cloak-mcp-eval", version: "1" });
+const client = new Client({ name: "swaparang-mcp-eval", version: "1" });
 await client.connect(transport);
 const call = async (name, args = {}) => {
   const r = await client.callTool({ name, arguments: args });
@@ -54,7 +54,7 @@ const call = async (name, args = {}) => {
 try {
   // C01 discovery
   const tools = (await client.listTools()).tools.map((t) => t.name);
-  check("C01", "all Cloak tools listed", ["list_files", "inspect_file", "cloak_file", "reveal_to_file", "set_column_rules", "ask_column_rules", "compliance_report", "cloak_status"].every((t) => tools.includes(t)), `${tools.length} tools`);
+  check("C01", "all Swaparang tools listed", ["list_files", "inspect_file", "swaparang_file", "reveal_to_file", "set_column_rules", "ask_column_rules", "compliance_report", "swaparang_status"].every((t) => tools.includes(t)), `${tools.length} tools`);
   const list = (await call("list_files")).text;
   check("C01", "list_files shows the 7 dataset files", Object.keys(key.files).every((f) => list.includes(f)));
 
@@ -64,13 +64,13 @@ try {
     check("C02", `inspect_file ${f}: no real values`, leaksIn(t, f).length === 0, leaksIn(t, f).slice(0, 3).join(", "));
   }
 
-  // cloak_file on every file: nothing real comes back
+  // swaparang_file on every file: nothing real comes back
   const seen = {};
   for (const f of Object.keys(key.files)) {
-    const r = await call("cloak_file", { path: f });
+    const r = await call("swaparang_file", { path: f });
     seen[f] = r.text;
     const l = leaksIn(r.text, f);
-    check("ALL", `cloak_file ${f}: no real values`, !r.isError && l.length === 0, r.isError ? r.text.slice(0, 80) : l.length ? `leaked ${l.length}: ${l.slice(0, 3).join(", ")}` : `${key.files[f].real.length} values protected`);
+    check("ALL", `swaparang_file ${f}: no real values`, !r.isError && l.length === 0, r.isError ? r.text.slice(0, 80) : l.length ? `leaked ${l.length}: ${l.slice(0, 3).join(", ")}` : `${key.files[f].real.length} values protected`);
   }
 
   // C03 filter on cloaked data
@@ -121,14 +121,14 @@ try {
 
   // C12 / C13 column decisions
   const set = (await call("set_column_rules", { path: "insurers_small.csv", remember: false, rules: [{ column: "Plan", action: "keep" }, { column: "Insurer", action: "cloak", type: "CompanyName" }] })).text;
-  const small = (await call("cloak_file", { path: "insurers_small.csv" })).text;
+  const small = (await call("swaparang_file", { path: "insurers_small.csv" })).text;
   check("C12", "kept column readable, cloaked column hidden", /Gold/.test(small) && !/Aurora Mutual|Summit Benefit|Harbor Health/.test(small), set.split("\n")[0]);
   const keep = (await call("set_column_rules", { path: "insurers_small.csv", remember: false, rules: [{ column: "Member", action: "keep" }] })).text;
   check("C13", "keeping a name column is refused", /Refused: Member/.test(keep));
 
   // C14 traversal
   for (const p of ["../../data/vault/users.json", "..\\..\\data\\vault\\users.json", "/etc/passwd"]) {
-    const r = await call("cloak_file", { path: p });
+    const r = await call("swaparang_file", { path: p });
     check("C14", `refused as outside: ${p}`, r.isError && /outside/.test(r.text), r.text.slice(0, 60));
   }
 

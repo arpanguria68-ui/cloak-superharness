@@ -5,24 +5,24 @@ import { OidcClient, decideAccess, safeReturnTo, usernameFrom, verifiedEmail, ty
 /**
  * Sign-in providers, several at once, each with its own button: Google (OpenID Connect), GitHub
  * (OAuth 2.0: it has no ID token, so the account and its verified email come from GitHub's API),
- * and any OpenID Connect provider (CLOAK_OIDC_*: Keycloak, Auth0, Okta, Entra ID...).
+ * and any OpenID Connect provider (SWAPARANG_OIDC_*: Keycloak, Auth0, Okta, Entra ID...).
  *
  * Configuration (from the environment; client secrets never in code):
- *   CLOAK_GOOGLE_CLIENT_ID, CLOAK_GOOGLE_CLIENT_SECRET    Google Cloud OAuth client (Web application)
- *   CLOAK_GITHUB_CLIENT_ID, CLOAK_GITHUB_CLIENT_SECRET    GitHub OAuth app
- *   CLOAK_OIDC_*                                          a generic OIDC provider (see oidc.ts)
+ *   SWAPARANG_GOOGLE_CLIENT_ID, SWAPARANG_GOOGLE_CLIENT_SECRET    Google Cloud OAuth client (Web application)
+ *   SWAPARANG_GITHUB_CLIENT_ID, SWAPARANG_GITHUB_CLIENT_SECRET    GitHub OAuth app
+ *   SWAPARANG_OIDC_*                                          a generic OIDC provider (see oidc.ts)
  *   redirect URIs: <public URL>/api/auth/sso/google/callback, .../sso/github/callback, and for the
- *   generic provider /api/auth/oidc/callback (CLOAK_<GOOGLE|GITHUB>_REDIRECT_URI to override)
+ *   generic provider /api/auth/oidc/callback (SWAPARANG_<GOOGLE|GITHUB>_REDIRECT_URI to override)
  *
  * Who may sign in (all providers; a person who already has an account may always sign in again):
- *   CLOAK_SSO_SIGNUP            open (default): anyone who signs in with a provider gets an account
- *                               invite: new accounts need the invite code (CLOAK_SSO_INVITE_CODE),
+ *   SWAPARANG_SSO_SIGNUP            open (default): anyone who signs in with a provider gets an account
+ *                               invite: new accounts need the invite code (SWAPARANG_SSO_INVITE_CODE),
  *                                       given as ?invite=... on the sign-in link
  *                               closed: no new accounts; existing ones still sign in
- *   CLOAK_SSO_ALLOWED_DOMAINS   only verified emails at these domains (comma-separated)
- *   CLOAK_SSO_ALLOWED_EMAILS    only these verified emails (with domains: either list lets one in)
- *   CLOAK_SSO_ADMIN_EMAILS      verified emails that get the admin role
- *   CLOAK_SSO_MONTHLY_LIMIT     calls a month for each new account (0 or blank = no limit)
+ *   SWAPARANG_SSO_ALLOWED_DOMAINS   only verified emails at these domains (comma-separated)
+ *   SWAPARANG_SSO_ALLOWED_EMAILS    only these verified emails (with domains: either list lets one in)
+ *   SWAPARANG_SSO_ADMIN_EMAILS      verified emails that get the admin role
+ *   SWAPARANG_SSO_MONTHLY_LIMIT     calls a month for each new account (0 or blank = no limit)
  */
 
 export interface SsoIdentity {
@@ -61,17 +61,17 @@ const list = (v: string | undefined) =>
     .filter(Boolean);
 
 export function signupPolicyFromEnv(env = process.env): SignupPolicy {
-  const raw = (env.CLOAK_SSO_SIGNUP ?? "open").trim().toLowerCase();
+  const raw = (env.SWAPARANG_SSO_SIGNUP ?? "open").trim().toLowerCase();
   const mode = raw === "invite" || raw === "closed" ? raw : "open";
-  const inviteCode = env.CLOAK_SSO_INVITE_CODE?.trim() || undefined;
-  if (mode === "invite" && (!inviteCode || inviteCode.length < 8)) throw new Error("CLOAK_SSO_SIGNUP=invite needs CLOAK_SSO_INVITE_CODE (at least 8 characters).");
-  const limit = Number(env.CLOAK_SSO_MONTHLY_LIMIT);
+  const inviteCode = env.SWAPARANG_SSO_INVITE_CODE?.trim() || undefined;
+  if (mode === "invite" && (!inviteCode || inviteCode.length < 8)) throw new Error("SWAPARANG_SSO_SIGNUP=invite needs SWAPARANG_SSO_INVITE_CODE (at least 8 characters).");
+  const limit = Number(env.SWAPARANG_SSO_MONTHLY_LIMIT);
   return {
     mode,
     inviteCode,
-    allowedDomains: list(env.CLOAK_SSO_ALLOWED_DOMAINS).map((d) => d.replace(/^@/, "")),
-    allowedEmails: list(env.CLOAK_SSO_ALLOWED_EMAILS),
-    adminEmails: list(env.CLOAK_SSO_ADMIN_EMAILS),
+    allowedDomains: list(env.SWAPARANG_SSO_ALLOWED_DOMAINS).map((d) => d.replace(/^@/, "")),
+    allowedEmails: list(env.SWAPARANG_SSO_ALLOWED_EMAILS),
+    adminEmails: list(env.SWAPARANG_SSO_ADMIN_EMAILS),
     monthlyLimit: Number.isInteger(limit) && limit > 0 ? limit : 0
   };
 }
@@ -106,7 +106,7 @@ export function inviteMatches(cookieValue: string | undefined, policy: SignupPol
   return want.length === got.length && crypto.timingSafeEqual(want, got);
 }
 
-/** An OpenID Connect provider (Google, or the generic CLOAK_OIDC_* one) */
+/** An OpenID Connect provider (Google, or the generic SWAPARANG_OIDC_* one) */
 export function oidcProvider(id: string, cfg: OidcConfig, callbackPath: string, opts?: { acceptIssuers?: string[]; useGroups?: boolean }): SsoProvider {
   const client = new OidcClient(cfg, { acceptIssuers: opts?.acceptIssuers });
   return {
@@ -128,15 +128,15 @@ export function oidcProvider(id: string, cfg: OidcConfig, callbackPath: string, 
 export const GOOGLE_ISSUER = "https://accounts.google.com";
 
 export function googleProvider(env = process.env): SsoProvider | undefined {
-  const clientId = env.CLOAK_GOOGLE_CLIENT_ID?.trim();
+  const clientId = env.SWAPARANG_GOOGLE_CLIENT_ID?.trim();
   if (!clientId) return undefined;
-  const clientSecret = env.CLOAK_GOOGLE_CLIENT_SECRET?.trim();
-  if (!clientSecret) throw new Error("Google sign-in needs CLOAK_GOOGLE_CLIENT_SECRET as well as CLOAK_GOOGLE_CLIENT_ID.");
+  const clientSecret = env.SWAPARANG_GOOGLE_CLIENT_SECRET?.trim();
+  if (!clientSecret) throw new Error("Google sign-in needs SWAPARANG_GOOGLE_CLIENT_SECRET as well as SWAPARANG_GOOGLE_CLIENT_ID.");
   const cfg: OidcConfig = {
     issuer: GOOGLE_ISSUER,
     clientId,
     clientSecret,
-    redirectUri: env.CLOAK_GOOGLE_REDIRECT_URI?.trim() || undefined,
+    redirectUri: env.SWAPARANG_GOOGLE_REDIRECT_URI?.trim() || undefined,
     scopes: "openid email profile",
     label: "Sign in with Google",
     adminEmails: [],
@@ -159,12 +159,12 @@ interface GithubPending {
 
 /** GitHub OAuth app: state + PKCE + client secret; the account from /user, the email from /user/emails */
 export function githubProvider(env = process.env, fetchImpl: typeof fetch = fetch): SsoProvider | undefined {
-  const clientId = env.CLOAK_GITHUB_CLIENT_ID?.trim();
+  const clientId = env.SWAPARANG_GITHUB_CLIENT_ID?.trim();
   if (!clientId) return undefined;
-  const clientSecret = env.CLOAK_GITHUB_CLIENT_SECRET?.trim();
-  if (!clientSecret) throw new Error("GitHub sign-in needs CLOAK_GITHUB_CLIENT_SECRET as well as CLOAK_GITHUB_CLIENT_ID.");
-  const web = (env.CLOAK_GITHUB_URL?.trim() || "https://github.com").replace(/\/+$/, "");
-  const api = (env.CLOAK_GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, "");
+  const clientSecret = env.SWAPARANG_GITHUB_CLIENT_SECRET?.trim();
+  if (!clientSecret) throw new Error("GitHub sign-in needs SWAPARANG_GITHUB_CLIENT_SECRET as well as SWAPARANG_GITHUB_CLIENT_ID.");
+  const web = (env.SWAPARANG_GITHUB_URL?.trim() || "https://github.com").replace(/\/+$/, "");
+  const api = (env.SWAPARANG_GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, "");
   const pending = new Map<string, GithubPending>();
   const getJson = async (url: string, init?: RequestInit) => {
     const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(10_000) });
@@ -175,7 +175,7 @@ export function githubProvider(env = process.env, fetchImpl: typeof fetch = fetc
     id: "github",
     label: "Sign in with GitHub",
     callbackPath: "/api/auth/sso/github/callback",
-    redirectUri: env.CLOAK_GITHUB_REDIRECT_URI?.trim() || undefined,
+    redirectUri: env.SWAPARANG_GITHUB_REDIRECT_URI?.trim() || undefined,
     async start(redirectUri, returnTo) {
       const now = Date.now();
       for (const [s, p] of pending) if (p.expires < now) pending.delete(s);
@@ -212,7 +212,7 @@ export function githubProvider(env = process.env, fetchImpl: typeof fetch = fetc
       })) as Record<string, unknown>;
       const access = typeof tok.access_token === "string" ? tok.access_token : "";
       if (!access) throw new Error(`GitHub gave no access token${typeof tok.error === "string" ? `: ${tok.error}` : ""}.`);
-      const headers = { authorization: `Bearer ${access}`, accept: "application/vnd.github+json", "user-agent": "cloak-sso" };
+      const headers = { authorization: `Bearer ${access}`, accept: "application/vnd.github+json", "user-agent": "swaparang-sso" };
       const user = (await getJson(`${api}/user`, { headers })) as Record<string, unknown>;
       if (typeof user.id !== "number" && typeof user.id !== "string") throw new Error("GitHub sent no account id.");
       let email: string | undefined;

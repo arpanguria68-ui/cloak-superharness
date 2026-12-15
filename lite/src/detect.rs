@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Pattern rules, ported from the Cloak server's `regex.ts`, plus user terms.
+//! Pattern rules, ported from the Swaparang server's `regex.ts`, plus user terms.
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use regex::Regex;

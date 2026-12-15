@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Custom model for personal data in free text: typed chat prompts, system prompts, tool inputs,
- * text files. A second detector next to Cloak's rules (patterns, checksums, name scanner). It can
+ * text files. A second detector next to Swaparang's rules (patterns, checksums, name scanner). It can
  * only ADD values to cloak, never keep one the rules would cloak, and every span it returns must
  * appear verbatim in the text, so a confused or manipulated model can over-mask at worst.
  *
@@ -16,7 +16,7 @@
  * refused when `required` is set).
  */
 import crypto from "node:crypto";
-import { CloakState } from "./cache.js";
+import { SwaparangState } from "./cache.js";
 import { isLocalEndpoint } from "./column-model.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
@@ -26,7 +26,7 @@ import { breathe } from "./limits.js";
 
 export interface TextSpan {
   text: string;
-  /** label from the model: PERSON, ORG, ADDRESS, ... (free form; mapped to a Cloak type) */
+  /** label from the model: PERSON, ORG, ADDRESS, ... (free form; mapped to a Swaparang type) */
   label: string;
 }
 /** `typed`: false for text the person didn't type (system prompt, tool output, attachments) */
@@ -51,7 +51,7 @@ export interface TextModelConfig {
   guidance?: string;
 }
 
-/** Model labels -> Cloak types. Unknown labels become a generic identifier (still cloaked). */
+/** Model labels -> Swaparang types. Unknown labels become a generic identifier (still cloaked). */
 const LABELS: Array<[RegExp, string]> = [
   [/^(person|per|name|full ?name|first ?name|last ?name|patient|customer|people)$/i, "PersonName"],
   [/^(org|organi[sz]ation|company|employer|business|bank|hospital|school)$/i, "CompanyName"],
@@ -68,7 +68,7 @@ const LABELS: Array<[RegExp, string]> = [
 ];
 const FALLBACK = "QuasiIdentifier";
 
-/** Cloak type for a model label */
+/** Swaparang type for a model label */
 export function conceptForLabel(label: string): string {
   const l = label.trim().replace(/[\s-]+/g, " ");
   const hit = LABELS.find(([rx]) => rx.test(l))?.[1];
@@ -168,7 +168,7 @@ export function isPrivateEndpoint(url: string): boolean {
 
 export function makeTextDetector(cfg: TextModelConfig): TextDetector {
   if (!cfg.allowRemote && !isPrivateEndpoint(cfg.baseUrl)) {
-    throw new Error(`The text model at ${new URL(cfg.baseUrl).host} is not on this machine: it would receive prompts before they are cloaked. Use a local model, or set allowRemote (CLOAK_TEXT_MODEL_ALLOW_REMOTE=1) if you trust that host.`);
+    throw new Error(`The text model at ${new URL(cfg.baseUrl).host} is not on this machine: it would receive prompts before they are cloaked. Use a local model, or set allowRemote (SWAPARANG_TEXT_MODEL_ALLOW_REMOTE=1) if you trust that host.`);
   }
   const timeout = cfg.timeoutMs ?? 20_000;
   const headers: Record<string, string> = { "content-type": "application/json", ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}) };
@@ -208,24 +208,24 @@ export function makeTextDetector(cfg: TextModelConfig): TextDetector {
 
 /** Configuration from the environment, or undefined when no text model is set up */
 export function textModelFromEnv(env = process.env): TextModelConfig | undefined {
-  const baseUrl = env.CLOAK_TEXT_MODEL_URL?.trim();
+  const baseUrl = env.SWAPARANG_TEXT_MODEL_URL?.trim();
   if (!baseUrl) return undefined;
   return {
-    kind: env.CLOAK_TEXT_MODEL_KIND === "ner" ? "ner" : "llm",
+    kind: env.SWAPARANG_TEXT_MODEL_KIND === "ner" ? "ner" : "llm",
     baseUrl,
-    model: env.CLOAK_TEXT_MODEL,
-    apiKey: env.CLOAK_TEXT_MODEL_KEY,
-    timeoutMs: Number(env.CLOAK_TEXT_MODEL_TIMEOUT_MS) || undefined,
-    allowRemote: env.CLOAK_TEXT_MODEL_ALLOW_REMOTE === "1",
-    required: env.CLOAK_TEXT_MODEL_REQUIRED === "1",
-    minScore: env.CLOAK_TEXT_MODEL_MIN_SCORE ? Number(env.CLOAK_TEXT_MODEL_MIN_SCORE) : undefined
+    model: env.SWAPARANG_TEXT_MODEL,
+    apiKey: env.SWAPARANG_TEXT_MODEL_KEY,
+    timeoutMs: Number(env.SWAPARANG_TEXT_MODEL_TIMEOUT_MS) || undefined,
+    allowRemote: env.SWAPARANG_TEXT_MODEL_ALLOW_REMOTE === "1",
+    required: env.SWAPARANG_TEXT_MODEL_REQUIRED === "1",
+    minScore: env.SWAPARANG_TEXT_MODEL_MIN_SCORE ? Number(env.SWAPARANG_TEXT_MODEL_MIN_SCORE) : undefined
   };
 }
 
 const STOP = new Set(["i", "me", "you", "we", "he", "she", "they", "it", "user", "customer", "client", "patient", "doctor", "sir", "madam", "team", "manager", "admin", "support", "assistant"]);
 
 /** A span worth cloaking: in the text verbatim, not a placeholder or an existing fake, not a common word */
-function usable(span: string, outside: string, state: CloakState): boolean {
+function usable(span: string, outside: string, state: SwaparangState): boolean {
   const s = span.trim();
   if (s.length < 3 || s.length > 120) return false;
   if (!/[\p{L}\p{N}]/u.test(s)) return false;
@@ -256,14 +256,14 @@ export interface TextModelRun {
 /** A required model gave no answers, so the text was not sent. Shown to the person who sent it. */
 export class ModelUnavailableError extends Error {
   constructor(reason: string) {
-    super(`Cloaky could not check this for personal data, so it was not sent. Please try again in a minute. (${reason})`);
+    super(`Swaparang could not check this for personal data, so it was not sent. Please try again in a minute. (${reason})`);
   }
 }
 
 export function textModelSeeder(detect: TextDetector, opts?: { required?: boolean; cacheSize?: number; onError?: (e: Error) => void }) {
   const cache = new Map<string, TextSpan[]>();
   const max = opts?.cacheSize ?? 2000;
-  const seed = async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
+  const seed = async (texts: SeedText[], state: SwaparangState): Promise<TextModelRun> => {
     const run: TextModelRun = { added: 0, failed: 0 };
     await Promise.all(
       texts.map(async (item) => {
@@ -300,7 +300,7 @@ export function textModelSeeder(detect: TextDetector, opts?: { required?: boolea
     );
     return run;
   };
-  return async (texts: SeedText[], state: CloakState): Promise<TextModelRun> => {
+  return async (texts: SeedText[], state: SwaparangState): Promise<TextModelRun> => {
     state.vault.beginBatch(); // a saved vault is written once, not for every value found
     try {
       return await seed(texts, state);

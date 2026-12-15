@@ -8,8 +8,8 @@
  * A request that waits longer than `waitMs`, or arrives when `maxWaiting` of that person's requests
  * are already waiting, is refused (HTTP 429) instead of piling up.
  *
- *   CLOAK_USER_CONCURRENCY   requests per person checked at once (default 2; 0 = no limit)
- *   CLOAK_USER_QUEUE         requests per person allowed to wait (default 10)
+ *   SWAPARANG_USER_CONCURRENCY   requests per person checked at once (default 2; 0 = no limit)
+ *   SWAPARANG_USER_QUEUE         requests per person allowed to wait (default 10)
  */
 
 export class GateBusyError extends Error {}
@@ -68,10 +68,10 @@ export class OwnerGate {
 }
 
 export function ownerGateFromEnv(env = process.env): OwnerGate | undefined {
-  const per = env.CLOAK_USER_CONCURRENCY?.trim() ? Number(env.CLOAK_USER_CONCURRENCY) : 2;
-  if (!Number.isInteger(per) || per < 0) throw new Error("CLOAK_USER_CONCURRENCY must be a whole number (0 = no limit).");
+  const per = env.SWAPARANG_USER_CONCURRENCY?.trim() ? Number(env.SWAPARANG_USER_CONCURRENCY) : 2;
+  if (!Number.isInteger(per) || per < 0) throw new Error("SWAPARANG_USER_CONCURRENCY must be a whole number (0 = no limit).");
   if (per === 0) return undefined;
-  const queue = env.CLOAK_USER_QUEUE?.trim() ? Number(env.CLOAK_USER_QUEUE) : 10;
-  if (!Number.isInteger(queue) || queue < 0) throw new Error("CLOAK_USER_QUEUE must be a whole number.");
+  const queue = env.SWAPARANG_USER_QUEUE?.trim() ? Number(env.SWAPARANG_USER_QUEUE) : 10;
+  if (!Number.isInteger(queue) || queue < 0) throw new Error("SWAPARANG_USER_QUEUE must be a whole number.");
   return new OwnerGate(per, queue);
 }

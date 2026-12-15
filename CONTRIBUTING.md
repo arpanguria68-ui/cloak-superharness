@@ -23,7 +23,7 @@ npm run dev         # local server on http://localhost:8787
 
 ## Licence and sign-off
 
-Cloaky is licensed under the GNU AGPL-3.0. By contributing, you agree that your contribution is licensed under the same terms.
+Swaparang is licensed under the GNU AGPL-3.0. By contributing, you agree that your contribution is licensed under the same terms.
 
 Sign off each commit to certify the [Developer Certificate of Origin](https://developercertificate.org/), that you wrote the change or have the right to submit it:
 

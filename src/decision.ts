@@ -11,7 +11,7 @@
  *    (LM Studio, Ollama), slower, and its numbers are the model's estimate, not its probabilities.
  * "auto" tries logprobs once and falls back to json for good if the server returns none.
  *
- * Cloak uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
+ * Swaparang uses it to judge words the rules didn't cloak in a typed prompt (decisionTextDetector):
  * per candidate a yes/no question ("personal?"), then for a yes a second one ("which kind?").
  */
 import { fairTurns, type Turns } from "./fair-turn.js";

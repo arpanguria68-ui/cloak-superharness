@@ -93,14 +93,14 @@ async function sendToLangfuse(
       {
         resource: {
           attributes: [
-            strAttr("service.name", "cloak-superharness"),
+            strAttr("service.name", "swaparang"),
             strAttr("service.version", "0.1.0"),
             strAttr("deployment.environment", process.env.NODE_ENV || "local")
           ]
         },
         scopeSpans: [
           {
-            scope: { name: "cloak-superharness", version: "0.1.0" },
+            scope: { name: "swaparang", version: "0.1.0" },
             spans: otlpSpans
           }
         ]
@@ -227,7 +227,7 @@ export async function tracePipelineWithLangfuse(
 
   const observations: LangfuseTraceReport["observations"] = [
     {
-      name: `cloak_agent_${trace.variant}`,
+      name: `swaparang_agent_${trace.variant}`,
       type: "agent",
       durationMs: trace.timingsMs.total,
       input: {
@@ -439,7 +439,7 @@ export async function traceRoundtripWithLangfuse(
 
   const observations: LangfuseTraceReport["observations"] = [
     {
-      name: "cloak_roundtrip_encode_decode",
+      name: "swaparang_roundtrip_encode_decode",
       type: "chain",
       durationMs: totalMs,
       input: {
@@ -602,7 +602,7 @@ export async function traceGatewayCallWithLangfuse(call: GatewayCallTraceInput):
   const meta = { privacyMode: "cloaked-only", api: call.api, key: call.keyName ?? "", provider: call.connectionName ?? "", status: call.status, httpStatus: call.httpStatus };
   const observations: LangfuseTraceReport["observations"] = [
     {
-      name: "cloak_gateway_call",
+      name: "swaparang_gateway_call",
       type: "chain",
       durationMs: call.ms,
       input: { model: call.model, provider: call.connectionName, valuesHidden: call.replaced, sent: call.sent ?? "" },
@@ -626,7 +626,7 @@ export async function traceGatewayCallWithLangfuse(call: GatewayCallTraceInput):
       strAttr("langfuse.observation.metadata.privacyMode", "cloaked-only")
     ];
     if (isRoot) {
-      attrs.push(strAttr("langfuse.trace.name", "cloak_gateway_call"), strAttr("langfuse.trace.session.id", call.keyName ?? "gateway"), strAttr("langfuse.trace.metadata", JSON.stringify(meta)));
+      attrs.push(strAttr("langfuse.trace.name", "swaparang_gateway_call"), strAttr("langfuse.trace.session.id", call.keyName ?? "gateway"), strAttr("langfuse.trace.metadata", JSON.stringify(meta)));
     }
     if (obs.type === "generation") {
       if (call.model) attrs.push(strAttr("langfuse.observation.model.name", call.model), strAttr("gen_ai.request.model", call.model));

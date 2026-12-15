@@ -11,8 +11,9 @@ import {
   type CallToolResult,
   type Tool
 } from "@modelcontextprotocol/sdk/types.js";
-import { CloakState } from "./cache.js";
-import { CloakEngine } from "./cloak.js";
+import { SwaparangState } from "./cache.js";
+import { SwaparangEngine } from "./engine.js";
+import { currentToolName, toolNames } from "./legacy-names.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -26,9 +27,9 @@ import { DEFAULT_RULES, evaluateText, guardRequest, type GuardRule } from "./gua
 import type { ColumnProfile, ColumnRule, Row, SheetTable } from "./types.js";
 
 /**
- * Cloak as an MCP server.
+ * Swaparang as an MCP server.
  *
- * Local tools: cloak_file reads a file from a shared folder and returns it with personal data swapped
+ * Local tools: swaparang_file reads a file from a shared folder and returns it with personal data swapped
  * for consistent fakes (the model never sees the real file); reveal_to_file writes the model's text
  * to a local file with the fakes turned back into real values (the real values never go back to the model).
  *
@@ -37,9 +38,9 @@ import type { ColumnProfile, ColumnRule, Row, SheetTable } from "./types.js";
  * is guarded (indirect prompt injection, secrets) and cloaked before the model sees it.
  */
 
-export interface CloakMcpOptions {
-  state: CloakState;
-  /** folders cloak_file may read from and reveal_to_file may write to; none = file tools refuse */
+export interface SwaparangMcpOptions {
+  state: SwaparangState;
+  /** folders swaparang_file may read from and reveal_to_file may write to; none = file tools refuse */
   roots?: string[];
   /** guardrails applied to files and wrapped tool results ("data" scope); defaults to the built-in set */
   rules?: GuardRule[];
@@ -71,7 +72,7 @@ export interface CloakMcpOptions {
   /** local text / decision model for free text: what it finds is cloaked along with the rules' finds */
   textModel?: TextModelSeeder;
   /** run over every cell of a spreadsheet before it is cloaked (the user's Always-hide words and patterns) */
-  tableSeeder?: (tables: SheetTable[], state: CloakState) => Promise<unknown>;
+  tableSeeder?: (tables: SheetTable[], state: SwaparangState) => Promise<unknown>;
 }
 
 /** One audit line per tool call. Never holds a value, a file path or a tool argument. */
@@ -99,7 +100,7 @@ export function jsonlAudit(file: string, maxBytes = 20 * 1024 * 1024): (r: Audit
       if (fs.existsSync(file) && fs.statSync(file).size > maxBytes) fs.renameSync(file, `${file}.1`);
       fs.appendFileSync(file, JSON.stringify(r) + "\n", { mode: 0o600 });
     } catch (err) {
-      console.error("[cloak-mcp] audit write failed:", (err as Error).message);
+      console.error("[swaparang-mcp] audit write failed:", (err as Error).message);
     }
   };
 }
@@ -117,10 +118,10 @@ const TEXT_EXT = /\.(txt|md|markdown|log)$/i;
 
 const LOCAL_TOOLS: Tool[] = [
   {
-    name: "cloak_file",
+    name: "swaparang_file",
     title: "Read a file with personal data hidden",
     description:
-      "Read a spreadsheet or text file from a folder shared with Cloaky (xlsx, csv, tsv, json, xml, sql, txt, md). " +
+      "Read a spreadsheet or text file from a folder shared with Swaparang (xlsx, csv, tsv, json, xml, sql, txt, md). " +
       "Names, emails, phones, IDs, account numbers and other personal values are replaced with consistent fakes, " +
       "and amounts become ranges, so you can analyse the data without seeing the real values. " +
       "The same real value always gets the same fake, so totals, joins and comparisons still work.",
@@ -155,26 +156,26 @@ const LOCAL_TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
   },
   {
-    name: "cloak_status",
-    title: "Cloaky status",
-    description: "Show the shared folders, the wrapped server's tools and how many values Cloaky is protecting.",
+    name: "swaparang_status",
+    title: "Swaparang status",
+    description: "Show the shared folders, the wrapped server's tools and how many values Swaparang is protecting.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
     name: "list_files",
-    title: "List files Cloaky can read",
-    description: "List the files in the folders shared with Cloaky (names, sizes, dates; no contents). Results saved with reveal_to_file appear here too.",
+    title: "List files Swaparang can read",
+    description: "List the files in the folders shared with Swaparang (names, sizes, dates; no contents). Results saved with reveal_to_file appear here too.",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
   },
   {
     name: "inspect_file",
-    title: "Show how Cloaky will treat each column",
+    title: "Show how Swaparang will treat each column",
     description:
-      "List the columns of a spreadsheet in a shared folder with the type Cloaky detected, how sure it is, how the column " +
+      "List the columns of a spreadsheet in a shared folder with the type Swaparang detected, how sure it is, how the column " +
       "will be handled, and the shape of its values (A = letter, 0 = digit). No real values are returned. Use it before " +
-      "cloak_file when the user wants to choose which columns are hidden, kept, generalised or removed.",
+      "swaparang_file when the user wants to choose which columns are hidden, kept, generalised or removed.",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string" }, sheet: { type: "string" } },
@@ -217,7 +218,7 @@ const LOCAL_TOOLS: Tool[] = [
     name: "ask_column_rules",
     title: "Ask the user how to treat columns",
     description:
-      "Ask the user directly (a form in their app, not through you) how to treat the columns Cloaky is unsure about, or all " +
+      "Ask the user directly (a form in their app, not through you) how to treat the columns Swaparang is unsure about, or all " +
       "columns. Their answers are saved like set_column_rules. If their app cannot show forms, you get the list of columns " +
       "to ask about in the chat instead.",
     inputSchema: {
@@ -235,18 +236,18 @@ const LOCAL_TOOLS: Tool[] = [
     name: "compliance_report",
     title: "Compliance report",
     description:
-      "Summarise, without any values, which kinds of personal data Cloaky has protected in this session, grouped by " +
+      "Summarise, without any values, which kinds of personal data Swaparang has protected in this session, grouped by " +
       "identifier type and by regulation (HIPAA Safe Harbor categories, GDPR, PCI DSS, DPDP and others).",
     inputSchema: { type: "object", properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false }
   }
 ];
-const LOCAL_NAMES = new Set(LOCAL_TOOLS.map((t) => t.name));
+const LOCAL_NAMES = new Set(LOCAL_TOOLS.flatMap((t) => toolNames(t.name)));
 
 const INSTRUCTIONS =
-  "Cloaky hides personal data. Names, emails, phone numbers, IDs and amounts in tool results are consistent fakes " +
+  "Swaparang hides personal data. Names, emails, phone numbers, IDs and amounts in tool results are consistent fakes " +
   "(the same person always has the same fake). Use those values exactly as given, including in later tool calls: " +
-  "Cloaky turns them back into the real values before the wrapped tool runs. Never guess or ask for the real values. " +
+  "Swaparang turns them back into the real values before the wrapped tool runs. Never guess or ask for the real values. " +
   "When the user needs a document with the real details, write it with the fake values and save it with reveal_to_file.";
 
 class ToolError extends Error {}
@@ -296,24 +297,25 @@ function renderSheet(file: string, sheet: string, csv: string, shown: number, to
   return `[File: ${file}, sheet "${sheet}" (${note})]\n${csv}`;
 }
 
-export function createCloakMcpServer(opts: CloakMcpOptions): Server {
+export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
   const { state, downstream } = opts;
   const rules = opts.rules ?? DEFAULT_RULES;
   const dataRules = rules.filter((r) => r.enabled && r.scopes.includes("data"));
   const roots = (opts.roots ?? []).map((r) => fs.realpathSync(path.resolve(r)));
   // as given and as resolved (a root reached through a link or junction is accepted both ways)
   const anyRoots = [...roots, ...(opts.roots ?? []).map((r) => path.resolve(r))];
-  const engine = new CloakEngine(state);
+  const engine = new SwaparangEngine(state);
   const stats = { files: 0, reveals: 0, proxiedCalls: 0, argsRestored: 0, guardFindings: 0, denied: 0 };
   /** distinct values protected per identifier type, summed over calls (for compliance_report) */
   const sessionCounts: Record<string, number> = {};
   const allow = (opts.allowTools ?? []).map(globToRegex);
   const deny = (opts.denyTools ?? []).map(globToRegex);
-  const ALWAYS = new Set(["cloak_status", "compliance_report"]);
+  const ALWAYS = new Set(["swaparang_status", "compliance_report"]);
   const permitted = (name: string, tool?: Tool) => {
     if (ALWAYS.has(name)) return true;
-    if (deny.some((r) => r.test(name))) return false;
-    if (allow.length > 0 && !allow.some((r) => r.test(name))) return false;
+    // rules written for a tool's old name still apply to it
+    if (deny.some((r) => toolNames(name).some((n) => r.test(n)))) return false;
+    if (allow.length > 0 && !allow.some((r) => toolNames(name).some((n) => r.test(n)))) return false;
     if (opts.readOnly && (name === "reveal_to_file" || (!LOCAL_NAMES.has(name) && tool?.annotations?.readOnlyHint !== true))) return false;
     return true;
   };
@@ -325,32 +327,32 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   let downstreamNames = new Map<string, string>();
 
   const server = new Server(
-    { name: "cloak", title: "Cloaky privacy layer", version: opts.version ?? "0.1.0" },
+    { name: "swaparang", title: "Swaparang privacy layer", version: opts.version ?? "0.1.0" },
     { capabilities: { tools: { listChanged: true } }, instructions: INSTRUCTIONS }
   );
 
   // ------------------------------------------------------------- paths
 
   function resolveExisting(p: string): string {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky. Start it with --root <folder>.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Swaparang. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
     // Refuse paths outside the shared folders before touching the disk, so the answer never says
     // whether a file outside them exists
-    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloaky.");
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Swaparang.");
     let real: string;
     try {
       real = fs.realpathSync(abs);
     } catch {
       throw new ToolError(`File not found: ${p}`);
     }
-    if (!roots.some((r) => isInside(r, real))) throw new ToolError("That path is outside the folders shared with Cloaky.");
+    if (!roots.some((r) => isInside(r, real))) throw new ToolError("That path is outside the folders shared with Swaparang.");
     return real;
   }
 
   function resolveTarget(p: string): string {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky. Start it with --root <folder>.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Swaparang. Start it with --root <folder>.");
     const abs = path.isAbsolute(p) ? p : path.resolve(roots[0], p);
-    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Cloaky.");
+    if (!anyRoots.some((r) => isInside(r, path.resolve(abs)))) throw new ToolError("That path is outside the folders shared with Swaparang.");
     let dir: string;
     try {
       dir = fs.realpathSync(path.dirname(abs));
@@ -358,7 +360,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       throw new ToolError(`Folder not found: ${path.dirname(p)}`);
     }
     const target = path.join(dir, path.basename(abs));
-    if (!roots.some((r) => isInside(r, target)) || target === dir) throw new ToolError("That path is outside the folders shared with Cloaky.");
+    if (!roots.some((r) => isInside(r, target)) || target === dir) throw new ToolError("That path is outside the folders shared with Swaparang.");
     if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) throw new ToolError("Refusing to write through a symbolic link.");
     return target;
   }
@@ -370,7 +372,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const ev = dataRules.length ? evaluateText(input, "data", dataRules) : { text: input, findings: [], blocked: false, blockedBy: undefined };
     stats.guardFindings += ev.findings.length;
     call.guardFindings += ev.findings.length;
-    if (ev.blocked) throw new ToolError(`[Withheld by Cloaky guardrail: ${ev.blockedBy?.name}]`);
+    if (ev.blocked) throw new ToolError(`[Withheld by Swaparang guardrail: ${ev.blockedBy?.name}]`);
     const t = ev.text;
     const trimmed = t.trim();
     if (trimmed.startsWith("[")) {
@@ -422,7 +424,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   }
 
   async function cloakResult(res: CallToolResult): Promise<CallToolResult> {
-    const withheld = (what: string) => ({ type: "text" as const, text: `[${what} withheld by Cloaky]` });
+    const withheld = (what: string) => ({ type: "text" as const, text: `[${what} withheld by Swaparang]` });
     const content: CallToolResult["content"] = [];
     for (const item of res.content ?? []) {
       if (item.type === "text") content.push({ ...item, text: await cloakData(item.text) });
@@ -466,7 +468,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       return {
         ...rest,
         name,
-        description: `${t.description ?? ""}\n\n(Through Cloaky: personal data in the result is replaced with consistent fakes; pass those fakes back as-is and Cloaky restores them for this tool.)`.trim()
+        description: `${t.description ?? ""}\n\n(Through Swaparang: personal data in the result is replaced with consistent fakes; pass those fakes back as-is and Swaparang restores them for this tool.)`.trim()
       };
     });
     downstreamNames = new Map([...names].filter(([n]) => exposed.some((t) => t.name === n)));
@@ -515,7 +517,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
           model = verdictsToRules(await opts.classifier(ev), profiles, 0.6, ev);
           ruleStats.modelColumns += Object.keys(model).length;
         } catch (err) {
-          console.error("[cloak-mcp] column classifier unavailable:", (err as Error).message);
+          console.error("[swaparang-mcp] column classifier unavailable:", (err as Error).message);
         }
       }
     }
@@ -536,7 +538,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const identifying = p.tier >= 3 && p.handling !== "passthrough" && p.concept !== "FreeText" && p.action !== "ignore";
     if (r.action === "keep" && (enforced || identifying || modelFlagged)) {
       const why = modelFlagged && !identifying && !enforced ? "the local model flagged it as personal data" : `detected as ${labelFor(p.concept)}`;
-      return `${why}; sending it unmasked is not allowed by the Cloaky policy`;
+      return `${why}; sending it unmasked is not allowed by the Swaparang policy`;
     }
     if ((r.action === "cloak" || r.action === "generalise") && p.handling === "suppress") return `${labelFor(p.concept)} is always removed`;
     return null;
@@ -552,7 +554,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const looksPersonal = async (column: string) => {
       const vals = t.rows.map((r) => r[column]).filter((v) => v !== null && v !== undefined && String(v).trim() !== "").slice(0, 20).map(String);
       if (vals.length === 0) return false;
-      const probe = new CloakState({ salt: "keep-probe" });
+      const probe = new SwaparangState({ salt: "keep-probe" });
       let changed = 0;
       for (const v of vals) if ((await encodeText(v, probe)).cloaked !== v) changed++;
       return changed / vals.length >= 0.5;
@@ -572,7 +574,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const rule: ColumnRule = { action: raw.action, ...(raw.type ? { concept: raw.type } : {}), source: "user" };
       let why = refusal(p, rule, flagged.has(raw.column));
       if (!why && rule.action === "keep" && !opts.allowKeepSensitive && (await looksPersonal(raw.column))) {
-        why = "its values look like personal data; sending it unmasked is not allowed by the Cloaky policy";
+        why = "its values look like personal data; sending it unmasked is not allowed by the Swaparang policy";
       }
       if (why) refused.push(`${raw.column}: ${why}`);
       else accepted[raw.column] = rule;
@@ -613,7 +615,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   }
 
   function listFiles(): CallToolResult {
-    if (roots.length === 0) throw new ToolError("No folders are shared with Cloaky.");
+    if (roots.length === 0) throw new ToolError("No folders are shared with Swaparang.");
     const out = roots.map((root) => ({
       folder: roots.length > 1 ? root : undefined,
       files: fs.readdirSync(root, { withFileTypes: true })
@@ -678,7 +680,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       properties[`c${i}`] = {
         type: "string",
         title: p.name,
-        description: `Cloaky thinks: ${labelFor(p.concept)} (${Math.round(p.confidence * 100)}% sure). Values look like: ${(shapes.get(p.name) ?? []).join("  |  ")}`,
+        description: `Swaparang thinks: ${labelFor(p.concept)} (${Math.round(p.confidence * 100)}% sure). Values look like: ${(shapes.get(p.name) ?? []).join("  |  ")}`,
         oneOf: ACTION_CHOICES,
         default: "cloak"
       };
@@ -687,7 +689,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     ruleStats.asked++;
     const res = await server.elicitInput({
       mode: "form",
-      message: `How should Cloaky treat ${targets.length} column(s) of ${name} (sheet "${t.sheetName}")? The AI model never sees these values or this form.`,
+      message: `How should Swaparang treat ${targets.length} column(s) of ${name} (sheet "${t.sheetName}")? The AI model never sees these values or this form.`,
       requestedSchema: { type: "object", properties } as never
     });
     if (res.action !== "accept" || !res.content) return "The user did not choose; uncertain columns stay scanned cell by cell.";
@@ -712,7 +714,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       lines.push(
         `${t.sheetName}: the user's app cannot show forms. Ask the user in the chat how to treat these columns ` +
           `(cloak, keep, generalise or remove), then call set_column_rules with their answers:\n` +
-          cols.map((c) => `- ${c.column}: Cloaky thinks ${c.detected} (${c.certainty}), looks like ${c.looksLike.join(" | ")}`).join("\n")
+          cols.map((c) => `- ${c.column}: Swaparang thinks ${c.detected} (${c.certainty}), looks like ${c.looksLike.join(" | ")}`).join("\n")
       );
     }
     return text(lines.join("\n\n"));
@@ -734,7 +736,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const shown = body.length > MAX_CHARS ? body.slice(0, MAX_CHARS) : body;
       return text(`[File: ${name} (${shown.length < body.length ? `first ${MAX_CHARS} of ` : ""}${body.length} characters)]\n${shown}`);
     }
-    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Cloaky reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, txt and md.");
+    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Swaparang reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, txt and md.");
 
     const tables = await ingestAnyInput(fs.readFileSync(real), name);
     const wanted = pickSheets(tables, args.sheet);
@@ -744,7 +746,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
     const pre = guardRequest("", limited, rules);
     stats.guardFindings += pre.report.totalFindings;
     call.guardFindings += pre.report.totalFindings;
-    if (pre.report.blocked) throw new ToolError(`[Withheld by Cloaky guardrail: ${pre.report.blockedBy}]`);
+    if (pre.report.blocked) throw new ToolError(`[Withheld by Swaparang guardrail: ${pre.report.blockedBy}]`);
 
     const parts: string[] = [];
     for (let i = 0; i < pre.tables.length; i++) {
@@ -759,20 +761,20 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       const out = await engine.cloakTable(t, { columnRules });
       const csv = serializeToCsv(out.columns.map((c) => c.name), out.cloakedRows);
       parts.push(renderSheet(name, wanted[i].sheetName, csv, out.cloakedRows.length, wanted[i].rows.length));
-      if (fromUser || fromModel) parts.push(`[Cloaky column rules: ${fromUser} set by the user, ${fromModel} from the local model]`);
+      if (fromUser || fromModel) parts.push(`[Swaparang column rules: ${fromUser} set by the user, ${fromModel} from the local model]`);
       const open = unsure().filter((p) => !columnRules[p.name]);
       const scanned = open.filter((p) => p.action === "ignore").map((p) => p.name);
       const probable = open.filter((p) => p.action !== "ignore").map((p) => `${p.name} as ${labelFor(p.concept)}`);
       if (scanned.length > 0 || probable.length > 0) {
         parts.push(
-          `[Cloaky is not sure about some columns.` +
+          `[Swaparang is not sure about some columns.` +
             (scanned.length ? ` Scanned cell by cell (only values that look personal are swapped): ${scanned.join(", ")}.` : "") +
             (probable.length ? ` Swapped by their probable type: ${probable.join(", ")}.` : "") +
             ` The user can decide with ask_column_rules or set_column_rules.]`
         );
       }
     }
-    if (pre.report.totalFindings > 0) parts.push(`[Cloaky guardrails: ${pre.report.totalFindings} finding(s) in the data were redacted or flagged]`);
+    if (pre.report.totalFindings > 0) parts.push(`[Swaparang guardrails: ${pre.report.totalFindings} finding(s) in the data were redacted or flagged]`);
     return text(parts.join("\n\n"));
   }
 
@@ -839,7 +841,7 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (req) => {
-    const { name } = req.params;
+    const name = currentToolName(req.params.name);
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
     const local = LOCAL_NAMES.has(name);
     const t0 = Date.now();
@@ -850,10 +852,10 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       if (local ? !permitted(name) : await deniedWrapped(name)) {
         stats.denied++;
         outcome = "denied";
-        res = text(`The tool "${name}" is blocked by the Cloaky policy set by your administrator.`, true);
-      } else if (name === "cloak_file") res = await cloakFile(args);
+        res = text(`The tool "${name}" is blocked by the Swaparang policy set by your administrator.`, true);
+      } else if (name === "swaparang_file") res = await cloakFile(args);
       else if (name === "reveal_to_file") res = revealToFile(args);
-      else if (name === "cloak_status") res = await status();
+      else if (name === "swaparang_status") res = await status();
       else if (name === "compliance_report") res = complianceReport();
       else if (name === "inspect_file") res = await inspectFile(args);
       else if (name === "list_files") res = listFiles();
@@ -862,17 +864,17 @@ export function createCloakMcpServer(opts: CloakMcpOptions): Server {
       else res = await callDownstream(name, args);
     } catch (err) {
       if (err instanceof ToolError) {
-        outcome = err.message.startsWith("[Withheld by Cloaky guardrail") ? "guardrail_blocked" : "error";
+        outcome = err.message.startsWith("[Withheld by Swaparang guardrail") ? "guardrail_blocked" : "error";
         res = text(err.message, true);
       } else {
         // unexpected errors: no message (it may hold file contents or real values)
-        console.error("[cloak-mcp]", err);
+        console.error("[swaparang-mcp]", err);
         outcome = "error";
-        res = text("Cloaky could not complete this call. See the Cloaky server log for details.", true);
+        res = text("Swaparang could not complete this call. See the Swaparang server log for details.", true);
       }
     }
     if (outcome === "ok" && res.isError) outcome = "error";
-    const counted = !["cloak_status", "compliance_report", "reveal_to_file", "inspect_file", "set_column_rules", "ask_column_rules", "list_files"].includes(name);
+    const counted = !["swaparang_status", "compliance_report", "reveal_to_file", "inspect_file", "set_column_rules", "ask_column_rules", "list_files"].includes(name);
     const { counts, suppressed } = counted ? tally(res) : { counts: {}, suppressed: 0 };
     for (const [k, n] of Object.entries(counts)) sessionCounts[k] = (sessionCounts[k] ?? 0) + n;
     opts.audit?.({

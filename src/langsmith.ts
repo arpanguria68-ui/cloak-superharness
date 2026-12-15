@@ -21,7 +21,7 @@ interface LangSmithRunPayload {
 export function getLangSmithEnvStatus() {
   const apiKey = process.env.LANGSMITH_API_KEY || "";
   const enabled = process.env.LANGSMITH_TRACING === "true";
-  const project = process.env.LANGSMITH_PROJECT || "cloak-superharness";
+  const project = process.env.LANGSMITH_PROJECT || "swaparang";
   const endpoint = trimTrailingSlashes(process.env.LANGSMITH_ENDPOINT || "https://api.smith.langchain.com");
   return {
     enabled,
@@ -181,7 +181,7 @@ export async function tracePipelineWithLangSmith(
   ];
 
   const rootSummary: LangSmithSpanSummary = {
-    name: `cloak_pipeline_${trace.variant}`,
+    name: `swaparang_pipeline_${trace.variant}`,
     runType: "chain",
     durationMs: trace.timingsMs.total,
     inputs: {
@@ -303,7 +303,7 @@ export async function traceRoundtripWithLangSmith(
 
   const spans: LangSmithSpanSummary[] = [
     {
-      name: "cloak_roundtrip_encode_decode",
+      name: "swaparang_roundtrip_encode_decode",
       runType: "chain",
       durationMs: totalMs,
       inputs: {
@@ -409,7 +409,7 @@ export async function traceGatewayCallWithLangSmith(call: {
       {
         id: rootId,
         trace_id: rootId,
-        name: "cloak_gateway_call",
+        name: "swaparang_gateway_call",
         run_type: "chain",
         inputs: { model: call.model, provider: call.connectionName, sent: call.sent ?? "" },
         outputs: failed ? { status: call.status } : { reply: call.reply ?? "" },

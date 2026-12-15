@@ -1,4 +1,4 @@
-"""Asks Cactus Needle 3 the same question Cloak asks its decision model, on cases.json.
+"""Asks Cactus Needle 3 the same question Swaparang asks its decision model, on cases.json.
 python bench-needle.py cases.json > needle.json   (needs: pip install cactus-compute)
 Needle only calls tools, so the six options are one tool with a fixed choice."""
 import json

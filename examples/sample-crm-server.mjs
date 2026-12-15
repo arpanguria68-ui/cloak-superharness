@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Sample "CRM" MCP server over stdio with made-up customer data, for trying cloak-mcp proxy mode. Logs what it receives to stderr.
+// Sample "CRM" MCP server over stdio with made-up customer data, for trying swaparang-mcp proxy mode. Logs what it receives to stderr.
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";

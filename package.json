@@ -1,12 +1,15 @@
 {
-  "name": "cloak-superharness",
+  "name": "swaparang",
   "version": "0.2.0",
   "license": "AGPL-3.0-only",
-  "description": "Cloaky: a privacy layer for AI. Swaps personal data for consistent fakes before it reaches a model and restores it in replies; MCP server, OpenAI- and Anthropic-compatible gateway.",
+  "description": "Swaparang: a privacy layer for AI. Swaps personal data for consistent fakes before it reaches a model and restores it in replies; MCP server, OpenAI- and Anthropic-compatible gateway.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
+    "swaparang-mcp": "./dist/mcp-cli.js",
+    "swaparang-chat": "./dist/chat-cli.js",
+    "swaparang-gateway": "./dist/gateway-cli.js",
     "cloak-mcp": "./dist/mcp-cli.js",
     "cloak-chat": "./dist/chat-cli.js",
     "cloak-gateway": "./dist/gateway-cli.js"

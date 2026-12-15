@@ -8,18 +8,18 @@ import crypto from "node:crypto";
  * are a few requests and node:crypto.
  *
  * Configuration (all from the environment, secrets never in code):
- *   CLOAK_OIDC_ISSUER            issuer URL, e.g. https://cloak.example.com/kc/realms/cloak
- *   CLOAK_OIDC_CLIENT_ID         client registered at the provider
- *   CLOAK_OIDC_CLIENT_SECRET     its secret (confidential client); blank for a public client (PKCE only)
- *   CLOAK_OIDC_REDIRECT_URI      default <CLOAK_PUBLIC_URL or request origin>/api/auth/oidc/callback
- *   CLOAK_OIDC_SCOPES            default "openid profile email"
- *   CLOAK_OIDC_LABEL             button text, default "Sign in with SSO"
- *   CLOAK_OIDC_ADMIN_EMAILS      verified emails that get the admin role (comma-separated)
- *   CLOAK_OIDC_ADMIN_GROUPS      group / role values in CLOAK_OIDC_GROUPS_CLAIM that get admin
- *   CLOAK_OIDC_GROUPS_CLAIM      claim holding groups or roles, default "groups" (dot path allowed,
+ *   SWAPARANG_OIDC_ISSUER            issuer URL, e.g. https://swaparang.example.com/kc/realms/swaparang
+ *   SWAPARANG_OIDC_CLIENT_ID         client registered at the provider
+ *   SWAPARANG_OIDC_CLIENT_SECRET     its secret (confidential client); blank for a public client (PKCE only)
+ *   SWAPARANG_OIDC_REDIRECT_URI      default <SWAPARANG_PUBLIC_URL or request origin>/api/auth/oidc/callback
+ *   SWAPARANG_OIDC_SCOPES            default "openid profile email"
+ *   SWAPARANG_OIDC_LABEL             button text, default "Sign in with SSO"
+ *   SWAPARANG_OIDC_ADMIN_EMAILS      verified emails that get the admin role (comma-separated)
+ *   SWAPARANG_OIDC_ADMIN_GROUPS      group / role values in SWAPARANG_OIDC_GROUPS_CLAIM that get admin
+ *   SWAPARANG_OIDC_GROUPS_CLAIM      claim holding groups or roles, default "groups" (dot path allowed,
  *                                e.g. realm_access.roles, or a full URL claim name for Auth0)
- *   CLOAK_OIDC_ALLOWED_DOMAINS   only verified emails at these domains may sign in (optional)
- *   CLOAK_OIDC_ALLOWED_GROUPS    only members of these groups may sign in (optional)
+ *   SWAPARANG_OIDC_ALLOWED_DOMAINS   only verified emails at these domains may sign in (optional)
+ *   SWAPARANG_OIDC_ALLOWED_GROUPS    only members of these groups may sign in (optional)
  */
 
 export interface OidcConfig {
@@ -57,27 +57,27 @@ const list = (v: string | undefined) =>
 
 /** Configuration from the environment, or undefined when OIDC sign-in is not set up */
 export function oidcFromEnv(env = process.env): OidcConfig | undefined {
-  const issuer = env.CLOAK_OIDC_ISSUER?.trim();
-  const clientId = env.CLOAK_OIDC_CLIENT_ID?.trim();
+  const issuer = env.SWAPARANG_OIDC_ISSUER?.trim();
+  const clientId = env.SWAPARANG_OIDC_CLIENT_ID?.trim();
   if (!issuer && !clientId) return undefined;
-  if (!issuer || !clientId) throw new Error("OIDC sign-in needs both CLOAK_OIDC_ISSUER and CLOAK_OIDC_CLIENT_ID.");
+  if (!issuer || !clientId) throw new Error("OIDC sign-in needs both SWAPARANG_OIDC_ISSUER and SWAPARANG_OIDC_CLIENT_ID.");
   const url = new URL(issuer);
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && (loopback || env.CLOAK_OIDC_ALLOW_HTTP === "1"))) {
-    throw new Error("CLOAK_OIDC_ISSUER must be https (http only for localhost, or with CLOAK_OIDC_ALLOW_HTTP=1 on a private network).");
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && (loopback || env.SWAPARANG_OIDC_ALLOW_HTTP === "1"))) {
+    throw new Error("SWAPARANG_OIDC_ISSUER must be https (http only for localhost, or with SWAPARANG_OIDC_ALLOW_HTTP=1 on a private network).");
   }
   return {
     issuer: issuer.replace(/\/+$/, ""),
     clientId,
-    clientSecret: env.CLOAK_OIDC_CLIENT_SECRET || undefined,
-    redirectUri: env.CLOAK_OIDC_REDIRECT_URI?.trim() || undefined,
-    scopes: env.CLOAK_OIDC_SCOPES?.trim() || "openid profile email",
-    label: env.CLOAK_OIDC_LABEL?.trim() || "Sign in with SSO",
-    adminEmails: list(env.CLOAK_OIDC_ADMIN_EMAILS).map((e) => e.toLowerCase()),
-    adminGroups: list(env.CLOAK_OIDC_ADMIN_GROUPS),
-    groupsClaim: env.CLOAK_OIDC_GROUPS_CLAIM?.trim() || "groups",
-    allowedDomains: list(env.CLOAK_OIDC_ALLOWED_DOMAINS).map((d) => d.toLowerCase().replace(/^@/, "")),
-    allowedGroups: list(env.CLOAK_OIDC_ALLOWED_GROUPS)
+    clientSecret: env.SWAPARANG_OIDC_CLIENT_SECRET || undefined,
+    redirectUri: env.SWAPARANG_OIDC_REDIRECT_URI?.trim() || undefined,
+    scopes: env.SWAPARANG_OIDC_SCOPES?.trim() || "openid profile email",
+    label: env.SWAPARANG_OIDC_LABEL?.trim() || "Sign in with SSO",
+    adminEmails: list(env.SWAPARANG_OIDC_ADMIN_EMAILS).map((e) => e.toLowerCase()),
+    adminGroups: list(env.SWAPARANG_OIDC_ADMIN_GROUPS),
+    groupsClaim: env.SWAPARANG_OIDC_GROUPS_CLAIM?.trim() || "groups",
+    allowedDomains: list(env.SWAPARANG_OIDC_ALLOWED_DOMAINS).map((d) => d.toLowerCase().replace(/^@/, "")),
+    allowedGroups: list(env.SWAPARANG_OIDC_ALLOWED_GROUPS)
   };
 }
 
@@ -102,16 +102,16 @@ export function decideAccess(claims: Claims, cfg: OidcConfig): { allowed: true; 
   const email = verifiedEmail(claims);
   const groups = groupsOf(claims, cfg.groupsClaim);
   if (cfg.allowedDomains.length && !(email && cfg.allowedDomains.includes(email.split("@")[1]))) {
-    return { allowed: false, reason: "Your account's email domain is not allowed to sign in to Cloaky." };
+    return { allowed: false, reason: "Your account's email domain is not allowed to sign in to Swaparang." };
   }
   if (cfg.allowedGroups.length && !groups.some((g) => cfg.allowedGroups.includes(g))) {
-    return { allowed: false, reason: "Your account is not in a group that may sign in to Cloaky." };
+    return { allowed: false, reason: "Your account is not in a group that may sign in to Swaparang." };
   }
   const admin = (!!email && cfg.adminEmails.includes(email)) || groups.some((g) => cfg.adminGroups.includes(g));
   return { allowed: true, admin };
 }
 
-/** A Cloak username (3-32 of A-Z a-z 0-9 . _ -) from the provider's name for the person */
+/** A Swaparang username (3-32 of A-Z a-z 0-9 . _ -) from the provider's name for the person */
 export function usernameFrom(claims: Claims): string {
   const raw = [claims.preferred_username, claims.nickname, typeof claims.email === "string" ? claims.email.split("@")[0] : undefined, claims.name]
     .find((v): v is string => typeof v === "string" && v.trim() !== "") ?? "user";
@@ -300,7 +300,7 @@ export class OidcClient {
   }
 }
 
-export const OIDC_COOKIE = "cloak_oidc";
+export const OIDC_COOKIE = "swaparang_oidc";
 
 /** Ties the sign-in to this browser. Lax (not Strict): it must come back on the provider's redirect.
  *  Path /api/auth: every provider's callback (/api/auth/oidc/..., /api/auth/sso/<id>/...) sees it */
@@ -312,7 +312,7 @@ export function clearedOidcCookie(): string {
   return `${OIDC_COOKIE}=; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=0`;
 }
 
-export const INVITE_COOKIE = "cloak_invite";
+export const INVITE_COOKIE = "swaparang_invite";
 /** The invite a sign-in link carried, kept while the person is at the provider (a hash, not the code) */
 export function inviteCookie(value: string, secure: boolean): string {
   return `${INVITE_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=900${secure ? "; Secure" : ""}`;

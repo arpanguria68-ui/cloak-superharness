@@ -1,4 +1,4 @@
-// Runs eval/prompts/golden-prompts.json through Cloak's typed-prompt path: the prompt seeder (rules file,
+// Runs eval/prompts/golden-prompts.json through Swaparang's typed-prompt path: the prompt seeder (rules file,
 // text model, decision model, as set up in the environment), then encodeText, then decodeText.
 //
 // Inside the cloak container (live models):  node check-prompts.mjs golden-prompts.json
@@ -12,7 +12,7 @@ import { pathToFileURL } from "node:url";
 const dist = process.env.DIST ? path.resolve(process.env.DIST) : "/app/dist";
 const ext = fs.existsSync(path.join(dist, "cache.ts")) ? ".ts" : ".js";
 const load = (m) => import(pathToFileURL(path.join(dist, m + ext)).href);
-const { CloakState } = await load("cache");
+const { SwaparangState } = await load("cache");
 const { encodeText } = await load("encoder");
 const { decodeText } = await load("decoder");
 const { promptSeederFromEnv } = await load("prompt-models");
@@ -34,7 +34,7 @@ let falseFlags = 0;
 const byGroup = new Map();
 for (const c of cases) {
   if (only && !only.has(c.id)) continue;
-  const state = new CloakState({ salt: `golden-${c.id}-${Date.now()}` });
+  const state = new SwaparangState({ salt: `golden-${c.id}-${Date.now()}` });
   const problems = [];
   const notes = [];
   const t0 = Date.now();

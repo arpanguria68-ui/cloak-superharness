@@ -9,9 +9,9 @@ export const breathe = () => new Promise<void>((resolve) => setImmediate(resolve
 
 const DEFAULT_MAX_TEXT = 2_000_000;
 
-/** Most characters of text in one request (CLOAK_MAX_TEXT_CHARS). Images and spreadsheets have their own limits. */
+/** Most characters of text in one request (SWAPARANG_MAX_TEXT_CHARS). Images and spreadsheets have their own limits. */
 export function maxTextChars(): number {
-  const n = Number(process.env.CLOAK_MAX_TEXT_CHARS);
+  const n = Number(process.env.SWAPARANG_MAX_TEXT_CHARS);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_TEXT;
 }
 

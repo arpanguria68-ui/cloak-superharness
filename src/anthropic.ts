@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
-import type { CloakState } from "./cache.js";
+import type { SwaparangState } from "./cache.js";
 import { decodeText } from "./decoder.js";
 import { runFor } from "./fair-turn.js";
 import { encodeText } from "./encoder.js";
@@ -20,8 +20,8 @@ import { cloakImage, DocumentBlockedError, type OcrClient } from "./image-cloak.
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 
 /**
- * Anthropic Messages API (/v1/messages) through Cloak, so Claude Code (ANTHROPIC_BASE_URL), the
- * Anthropic SDKs and any harness built on them can use Cloak as their endpoint with a Cloak key.
+ * Anthropic Messages API (/v1/messages) through Swaparang, so Claude Code (ANTHROPIC_BASE_URL), the
+ * Anthropic SDKs and any harness built on them can use Swaparang as their endpoint with a Swaparang key.
  *
  * Request: system prompt, text blocks, tool results and tool inputs are guarded and cloaked; signed
  * thinking blocks pass through untouched (changing them would break their signatures); images and
@@ -43,7 +43,7 @@ export interface AnthropicCtx {
   ownerGate?: import("./owner-gate.js").OwnerGate;
   report: (key: InternalKey, req: Request, info: { keyId: string; owner: string; replaced: number; blocked?: string; ms: number; stream: boolean }) => void;
   upstream: (conn: Connection) => { base: string; headers: Record<string, string> };
-  vaultFor: (owner: string) => CloakState;
+  vaultFor: (owner: string) => SwaparangState;
   rulesFor: (owner: string) => GuardRule[];
   classify: InjectionClassifier;
   /** optional custom model for personal data in typed text */
@@ -56,7 +56,7 @@ export interface AnthropicCtx {
   systemNote?: string;
   /** gateway error class (status, message, type, code) */
   makeError: (status: number, message: string, type?: string, code?: string) => Error & { status: number };
-  StreamDecoder: new (state: CloakState, holdback: number, decode: (s: string) => string) => { push(s: string): string; flush(): string };
+  StreamDecoder: new (state: SwaparangState, holdback: number, decode: (s: string) => string) => { push(s: string): string; flush(): string };
 }
 
 type Block = {
@@ -167,7 +167,7 @@ async function mapStrings(v: unknown, fn: (s: string) => Promise<string> | strin
   return v;
 }
 
-function decodeDeep(v: unknown, state: CloakState): unknown {
+function decodeDeep(v: unknown, state: SwaparangState): unknown {
   if (typeof v === "string") return decodeText(v, state).restored;
   if (Array.isArray(v)) return v.map((x) => decodeDeep(x, state));
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decodeDeep(x, state)]));
@@ -175,7 +175,7 @@ function decodeDeep(v: unknown, state: CloakState): unknown {
 }
 
 /** Decode a complete JSON text (tool input) structurally, so a restored value can't break the JSON */
-function decodeJsonText(json: string, state: CloakState): string {
+function decodeJsonText(json: string, state: SwaparangState): string {
   if (!json.trim()) return json;
   try {
     return JSON.stringify(decodeDeep(JSON.parse(json), state));
@@ -242,7 +242,7 @@ export function toChatCompletions(body: Record<string, unknown>, model: string):
 }
 
 const STOP: Record<string, string> = { stop: "end_turn", length: "max_tokens", tool_calls: "tool_use", function_call: "tool_use", content_filter: "refusal" };
-const msgId = () => `msg_cloak_${crypto.randomBytes(12).toString("hex")}`;
+const msgId = () => `msg_swaparang_${crypto.randomBytes(12).toString("hex")}`;
 
 export function fromChatCompletion(json: Record<string, unknown>, model: string): Record<string, unknown> {
   const choice = (json.choices as Array<{ message?: OAIMessage; finish_reason?: string }> | undefined)?.[0];
@@ -307,7 +307,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
   const { makeError } = ctx;
 
   /** Guard, cloak, and say how many values were replaced */
-  const prepare = async (req: Request, key: InternalKey, state: CloakState) => {
+  const prepare = async (req: Request, key: InternalKey, state: SwaparangState) => {
     let leave: () => void = () => {};
     if (ctx.ownerGate) {
       try {
@@ -322,7 +322,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       leave();
     }
   };
-  const prepareInner = async (req: Request, key: InternalKey, state: CloakState) => {
+  const prepareInner = async (req: Request, key: InternalKey, state: SwaparangState) => {
     const body = req.body as Record<string, unknown>;
     if (!Array.isArray(body.messages) || body.messages.length === 0) throw makeError(400, "messages: must be a non-empty list.");
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
@@ -495,7 +495,9 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         if (rec) rec.providerDoneAt = Date.now();
       };
 
-      res.setHeader("x-cloak-values-replaced", String(prep.replaced));
+      res.setHeader("x-swaparang-values-replaced", String(prep.replaced));
+
+      res.setHeader("x-cloak-values-replaced", String(prep.replaced)); // the old name, for apps that read it
       let up: globalThis.Response;
       // the gateway's system prompt goes in after cloaking: never checked, cloaked or traced as the person's text
       const fwd = withAnthropicSystemNote(req.body, ctx.systemNote);

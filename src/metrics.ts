@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { escapeRegExp } from "@openmasq/redact";
-import { CloakState } from "./cache.js";
+import { SwaparangState } from "./cache.js";
 import { detectRegexHits } from "./regex.js";
 import { GUARD_MARKER_RX, type GuardReport } from "./guardrails.js";
 import { SheetTable, WireTrace } from "./types.js";
@@ -50,7 +50,7 @@ function wordHit(text: string, value: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(value)}(?![A-Za-z0-9])`).test(text);
 }
 
-export function computeRunMetrics(id: number, trace: WireTrace, tables: SheetTable[], state: CloakState): RunMetrics {
+export function computeRunMetrics(id: number, trace: WireTrace, tables: SheetTable[], state: SwaparangState): RunMetrics {
   const vault = state.vault;
   const outbound = trace.outboundPayload as { body?: unknown } | undefined;
   // Model-visible content only (endpoint/headers are not data and the key is already redacted)
@@ -245,7 +245,7 @@ export class MetricsStore {
   private by = new WeakMap<RunMetrics | BlockedRequest, string>();
   constructor(private capacity = 200) {}
 
-  record(trace: WireTrace, tables: SheetTable[], state: CloakState, owner = ""): RunMetrics {
+  record(trace: WireTrace, tables: SheetTable[], state: SwaparangState, owner = ""): RunMetrics {
     const m = computeRunMetrics(this.nextId++, trace, tables, state);
     this.by.set(m, owner);
     this.runs.push(m);

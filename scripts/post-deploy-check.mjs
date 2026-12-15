@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Safe post-deploy check for a Cloak server. Read-mostly: it needs a normal Cloak key (not the admin
+ * Safe post-deploy check for a Swaparang server. Read-mostly: it needs a normal Swaparang key (not the admin
  * password), uses about 6 metered calls on that key, and deletes the temporary files it uploads.
  * It never prints the key and sends only made-up sample data.
  *
- *   From your laptop:   CLOAK_CHECK_KEY=ck_... node scripts/post-deploy-check.mjs https://cloak.example.com
- *   On the VM:          docker compose exec -e CLOAK_CHECK_KEY=ck_... cloak node scripts/post-deploy-check.mjs https://<domain>
+ *   From your laptop:   SWAPARANG_CHECK_KEY=swp_... node scripts/post-deploy-check.mjs https://swaparang.example.com
+ *   On the VM:          docker compose exec -e SWAPARANG_CHECK_KEY=swp_... cloak node scripts/post-deploy-check.mjs https://<domain>
  *
- * Inside the Cloak container it also checks the server itself: non-root user, writable data folder,
+ * Inside the Swaparang container it also checks the server itself: non-root user, writable data folder,
  * secrets set, free disk, and that the bundled models answer.
  * Options: --no-chat (skip the chat round trip), --insecure (self-signed certificates, local tests only)
  * Exit code 1 when any check fails.
@@ -17,11 +17,13 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 
 const args = process.argv.slice(2);
-const base = (args.find((a) => /^https?:\/\//.test(a)) ?? process.env.CLOAK_CHECK_URL ?? "").replace(/\/+$/, "");
-const key = process.env.CLOAK_CHECK_KEY ?? "";
+// settings under the old name (CLOAK_*) still work
+for (const [k, v] of Object.entries(process.env)) if (v && k.startsWith("CLOAK_")) process.env[`SWAPARANG_${k.slice(6)}`] ||= v;
+const base = (args.find((a) => /^https?:\/\//.test(a)) ?? process.env.SWAPARANG_CHECK_URL ?? "").replace(/\/+$/, "");
+const key = process.env.SWAPARANG_CHECK_KEY ?? "";
 if (args.includes("--insecure")) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-if (!base || !key.startsWith("ck_")) {
-  console.error("Usage: CLOAK_CHECK_KEY=ck_... node scripts/post-deploy-check.mjs https://<your-domain> [--no-chat] [--insecure]");
+if (!base || !key.startsWith("swp_")) {
+  console.error("Usage: SWAPARANG_CHECK_KEY=swp_... node scripts/post-deploy-check.mjs https://<your-domain> [--no-chat] [--insecure]");
   process.exit(2);
 }
 
@@ -40,15 +42,15 @@ const safe = async (fn) => {
   }
 };
 
-// Made-up sample people: the check passes only if none of these come back from cloak_file
+// Made-up sample people: the check passes only if none of these come back from swaparang_file
 const SAMPLE = ["Aarav Sharma", "Priya Nair", "aarav.sharma@acmecorp.in", "+919876543210", "ABCDE1234F"];
 const tag = crypto.randomBytes(3).toString("hex");
-const fileName = `cloak-check-${tag}.csv`;
-const letterName = `cloak-check-${tag}-letter.txt`;
+const fileName = `swaparang-check-${tag}.csv`;
+const letterName = `swaparang-check-${tag}-letter.txt`;
 
 // process.exitCode instead of process.exit(): exiting while sockets close crashes Node on Windows
 async function main() {
-  console.log(`Cloaky post-deploy check: ${base}\n`);
+  console.log(`Swaparang post-deploy check: ${base}\n`);
 
   // ---------- 1. HTTPS and headers
   const root = await safe(() => fetch(`${base}/`));
@@ -109,7 +111,7 @@ async function main() {
     );
     const body = chat.ok ? await chat.json() : undefined;
     const reply = body?.choices?.[0]?.message?.content ?? "";
-    check("chat: values cloaked on the way out and restored in the reply", !!body && Number(chat.headers.get("x-cloak-values-replaced")) > 0, `${Date.now() - t0} ms, ${chat.headers?.get("x-cloak-values-replaced") ?? 0} values replaced${chat.error ? `, ${chat.error}` : ""}`);
+    check("chat: values cloaked on the way out and restored in the reply", !!body && Number(chat.headers.get("x-swaparang-values-replaced")) > 0, `${Date.now() - t0} ms, ${chat.headers?.get("x-swaparang-values-replaced") ?? 0} values replaced${chat.error ? `, ${chat.error}` : ""}`);
     if (body && !reply.includes("Aarav")) warn("the model's reply did not use the name", "fine if the model rephrased; the round trip itself worked");
   }
 
@@ -126,15 +128,15 @@ async function main() {
   try {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
-    const client = new Client({ name: "cloak-post-deploy-check", version: "1" });
+    const client = new Client({ name: "swaparang-post-deploy-check", version: "1" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: auth } }));
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    check("MCP session opens and lists Cloaky's tools", ["cloak_file", "reveal_to_file", "list_files"].every((n) => tools.includes(n)), `${tools.length} tools`);
+    check("MCP session opens and lists Swaparang's tools", ["swaparang_file", "reveal_to_file", "list_files"].every((n) => tools.includes(n)), `${tools.length} tools`);
     const t0 = Date.now();
-    const res = await client.callTool({ name: "cloak_file", arguments: { path: fileName } });
+    const res = await client.callTool({ name: "swaparang_file", arguments: { path: fileName } });
     const text = res.content.map((c) => c.text ?? "").join("\n");
     const leaked = SAMPLE.filter((s) => text.includes(s));
-    check("cloak_file returns no real values", !res.isError && leaked.length === 0, `${Date.now() - t0} ms${leaked.length ? `, leaked: ${leaked.join(", ")}` : ""}`);
+    check("swaparang_file returns no real values", !res.isError && leaked.length === 0, `${Date.now() - t0} ms${leaked.length ? `, leaked: ${leaked.join(", ")}` : ""}`);
     if (/Gold/.test(text) && /Platinum/.test(text)) check("non-personal column stays readable", true);
     else warn("a non-personal column was hidden", "over-hiding, not a leak: a local-model verdict or this account's vault treats a category word as personal; an admin can reset the account's vault");
     const fake = text.split("\n")[2]?.split(",")[0] ?? "";
@@ -148,21 +150,21 @@ async function main() {
   }
   for (const name of [fileName, letterName]) await safe(() => fetch(`${base}/v1/workspace/files/${encodeURIComponent(name)}`, { method: "DELETE", headers: auth }));
   const after = await safe(() => fetch(`${base}/v1/workspace/files`, { headers: auth }).then((r) => r.json()));
-  check("temporary files removed", !(after.files ?? []).some((f) => f.name.startsWith(`cloak-check-${tag}`)));
+  check("temporary files removed", !(after.files ?? []).some((f) => f.name.startsWith(`swaparang-check-${tag}`)));
 
   const usageAfter = await safe(() => fetch(`${base}/v1/usage`, { headers: auth }).then((r) => r.json()));
   if (usageAfter.usage) check("metering counted this check's calls", usageAfter.usage.chat + usageAfter.usage.mcp > usage.usage.chat + usage.usage.mcp, `chat ${usage.usage.chat}->${usageAfter.usage.chat}, mcp ${usage.usage.mcp}->${usageAfter.usage.mcp}`);
 
-  // ---------- 6. Server-side checks (only inside the Cloak container)
+  // ---------- 6. Server-side checks (only inside the Swaparang container)
   if (fs.existsSync("/.dockerenv") && fs.existsSync("/app/dist/server.js")) {
-    console.log("\nInside the Cloaky container:");
+    console.log("\nInside the Swaparang container:");
     check("runs as a non-root user", typeof process.getuid === "function" && process.getuid() !== 0, `uid ${process.getuid?.()}`);
-    const dataDir = process.env.CLOAK_VAULT_PATH ? process.env.CLOAK_VAULT_PATH.replace(/\/[^/]+$/, "") : "/data/vault";
+    const dataDir = process.env.SWAPARANG_VAULT_PATH ? process.env.SWAPARANG_VAULT_PATH.replace(/\/[^/]+$/, "") : "/data/vault";
     const probe = `${dataDir}/.write-check-${tag}`;
     const writable = await safe(() => { fs.writeFileSync(probe, "ok"); fs.unlinkSync(probe); return true; });
     check("data folder writable", writable === true, dataDir);
-    check("vault passphrase and gateway secret set", (process.env.CLOAK_VAULT_PASSPHRASE ?? "").length >= 16 && (process.env.CLOAK_GATEWAY_SECRET ?? "").length >= 16);
-    check("admin reset switched off", !/^(1|true|yes)$/i.test(process.env.CLOAK_ADMIN_RESET ?? ""), "remove CLOAK_ADMIN_RESET from .env after a reset");
+    check("vault passphrase and gateway secret set", (process.env.SWAPARANG_VAULT_PASSPHRASE ?? "").length >= 16 && (process.env.SWAPARANG_GATEWAY_SECRET ?? "").length >= 16);
+    check("admin reset switched off", !/^(1|true|yes)$/i.test(process.env.SWAPARANG_ADMIN_RESET ?? ""), "remove SWAPARANG_ADMIN_RESET from .env after a reset");
     const stat = await safe(() => fs.promises.statfs(dataDir));
     if (stat.bavail !== undefined) {
       const freeGb = (stat.bavail * stat.bsize) / 1024 ** 3;
@@ -170,7 +172,7 @@ async function main() {
     }
     const llm = process.env.LMSTUDIO_BASE_URL;
     if (llm) {
-      const want = [...new Set([process.env.CLOAK_BOOTSTRAP_LLM_MODEL, process.env.LMSTUDIO_GUARD_MODEL, process.env.CLOAK_CLASSIFIER_MODEL].filter(Boolean))];
+      const want = [...new Set([process.env.SWAPARANG_BOOTSTRAP_LLM_MODEL, process.env.LMSTUDIO_GUARD_MODEL, process.env.SWAPARANG_CLASSIFIER_MODEL].filter(Boolean))];
       const have = await safe(() => fetch(`${llm.replace(/\/+$/, "")}/models`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).then((j) => (j.data ?? []).map((m) => m.id)));
       const missing = Array.isArray(have) ? want.filter((m) => !have.some((h) => h === m || h === `${m}:latest`)) : want;
       check("bundled models downloaded", Array.isArray(have) && missing.length === 0, Array.isArray(have) ? (missing.length ? `missing: ${missing.join(", ")}` : want.join(", ")) : have.error);

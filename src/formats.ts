@@ -510,8 +510,8 @@ export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
 
 export async function writeXlsxBuffer(tables: SheetTable[], batchSize = 2000): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "Cloaky";
-  wb.lastModifiedBy = "Cloaky";
+  wb.creator = "Swaparang";
+  wb.lastModifiedBy = "Swaparang";
   wb.company = "";
 
   const usedNames = new Set<string>();

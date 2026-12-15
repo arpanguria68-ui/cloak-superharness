@@ -1,8 +1,8 @@
 // A request shaped like DeepSeek Harness's: runtime context and skill catalog as <system-reminder> user
-// messages, the person's prompt, then the time context as a plain user message. Shows what Cloak does
+// messages, the person's prompt, then the time context as a plain user message. Shows what Swaparang does
 // to each part: typed or not, which message is taken as the question, what the rules change, and how
 // many decision-model questions it costs. Inside the cloak container: node dsh-request.mjs
-const { CloakState } = await import("/app/dist/cache.js");
+const { SwaparangState } = await import("/app/dist/cache.js");
 const { encodeText } = await import("/app/dist/encoder.js");
 const { promptSeederFromEnv } = await import("/app/dist/prompt-models.js");
 const { isHarnessNote, newestTypedUserIndex } = await import("/app/dist/harness-notes.js");
@@ -57,7 +57,7 @@ const messages = [
 ];
 const q = newestTypedUserIndex(messages, (m) => m.role, (m) => [m.content]);
 console.log(`taken as the person's question: message ${q} (${q === 3 ? "the prompt" : "NOT the prompt"})`);
-const state = new CloakState({ salt: "dsh-" + Date.now() });
+const state = new SwaparangState({ salt: "dsh-" + Date.now() });
 const seed = promptSeederFromEnv(process.env);
 for (const [i, m] of messages.entries()) {
   const typed = m.role === "user" && !isHarnessNote(m.content);

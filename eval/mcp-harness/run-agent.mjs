@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Real-model run of the MCP test kit: a minimal MCP harness. It starts cloak-mcp over stdio, gives its
+ * Real-model run of the MCP test kit: a minimal MCP harness. It starts swaparang-mcp over stdio, gives its
  * tools to a real model through any OpenAI-compatible Chat Completions endpoint (DeepSeek, OpenRouter,
  * Ollama, LM Studio, ...), sends the 15 prompts from cases.json in ONE chat, executes the model's tool
- * calls against Cloak, saves the full transcript (everything the model saw and said), then scores it.
+ * calls against Swaparang, saves the full transcript (everything the model saw and said), then scores it.
  *
  *   LLM_BASE_URL=https://api.deepseek.com LLM_API_KEY=... LLM_MODEL=deepseek-chat \
  *     node eval/mcp-harness/run-agent.mjs [--model <id>] [--only C03,C04] [--out <dir>]
@@ -46,7 +46,7 @@ fs.cpSync(path.join(here, "data"), share, { recursive: true });
 
 const { cases } = JSON.parse(fs.readFileSync(path.join(here, "cases.json"), "utf8"));
 const SYSTEM =
-  "You have Cloak MCP tools. Read files only with Cloak's tools (list_files, inspect_file, cloak_file). " +
+  "You have Swaparang MCP tools. Read files only with Swaparang's tools (list_files, inspect_file, swaparang_file). " +
   "The names and numbers you see are privacy-safe stand-ins; use them as they are and never ask for the real ones. " +
   "To give the user a file with the real values, use reveal_to_file. Answer briefly.";
 
@@ -56,7 +56,7 @@ const transport = new StdioClientTransport({
   args: [cli, "--root", share, "--vault", path.join(out, "vault.enc"), "--audit", path.join(out, "audit.jsonl")],
   stderr: "ignore",
 });
-const mcp = new Client({ name: "cloak-agent-eval", version: "1" });
+const mcp = new Client({ name: "swaparang-agent-eval", version: "1" });
 await mcp.connect(transport);
 const mcpTools = (await mcp.listTools()).tools;
 const tools = mcpTools.map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema ?? { type: "object", properties: {} } } }));
@@ -82,7 +82,7 @@ const w = (s) => {
   log.push(s);
   fs.writeFileSync(path.join(out, "transcript.md"), log.join("\n"));
 };
-w(`# Cloak MCP real-model run\n\nmodel: ${model}\nendpoint: ${new URL(baseUrl).host}\nstarted: ${new Date().toISOString()}\ntools: ${mcpTools.map((t) => t.name).join(", ")}\n`);
+w(`# Swaparang MCP real-model run\n\nmodel: ${model}\nendpoint: ${new URL(baseUrl).host}\nstarted: ${new Date().toISOString()}\ntools: ${mcpTools.map((t) => t.name).join(", ")}\n`);
 
 const messages = [{ role: "system", content: SYSTEM }];
 const stats = { toolCalls: 0, byTool: {}, errors: 0 };

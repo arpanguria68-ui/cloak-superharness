@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Guest mode: try Cloak without an account, up to a budget in US dollars.
+ * Guest mode: try Swaparang without an account, up to a budget in US dollars.
  *
  * A guest is a random id in a cookie. Each guest gets a sandbox of their own, in memory only:
  * a fresh vault, a copy of the default guardrails, their own hidden words and document policy.
  * Nothing a guest does reaches the organisation's vault, rules or users, and a guest never sees
  * them. Sandboxes expire after a day without use and are dropped on restart.
  *
- * Every action costs a little of the budget (CLOAK_GUEST_* settings): a chat on the server's local
+ * Every action costs a little of the budget (SWAPARANG_GUEST_* settings): a chat on the server's local
  * model a fixed amount, a chat on the guest's own AI service by its token use, tests and uploads a
  * small fixed amount. When the budget is used up the guest is asked to sign in. A per-address daily
  * cap keeps a cleared cookie from starting over endlessly.
@@ -23,13 +23,13 @@ import dns from "node:dns";
 import https from "node:https";
 import net from "node:net";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { CloakState } from "./cache.js";
+import { SwaparangState } from "./cache.js";
 import { DEFAULT_RULES, type GuardRule } from "./guardrails.js";
 import { DEFAULT_DOC_POLICY, type DocPolicy } from "./documents.js";
 import type { UserRules } from "./user-rules.js";
 import type { TextModelSeeder } from "./text-model.js";
 
-export const GUEST_COOKIE = "cloak_guest";
+export const GUEST_COOKIE = "swaparang_guest";
 
 export interface GuestPrices {
   budgetUsd: number;
@@ -51,22 +51,22 @@ export function guestPricesFromEnv(env: NodeJS.ProcessEnv = process.env): GuestP
     const v = Number(env[k]);
     return Number.isFinite(v) && v >= 0 ? v : d;
   };
-  const budgetUsd = n("CLOAK_GUEST_BUDGET_USD", 15);
+  const budgetUsd = n("SWAPARANG_GUEST_BUDGET_USD", 15);
   return {
     budgetUsd,
-    localChatUsd: n("CLOAK_GUEST_LOCAL_CHAT_USD", 0.25),
-    inputPerMUsd: n("CLOAK_GUEST_INPUT_PER_M_USD", 3),
-    outputPerMUsd: n("CLOAK_GUEST_OUTPUT_PER_M_USD", 15),
-    testUsd: n("CLOAK_GUEST_TEST_USD", 0.02),
-    uploadUsd: n("CLOAK_GUEST_UPLOAD_USD", 0.05),
-    ocrUsd: n("CLOAK_GUEST_OCR_USD", 0.1),
-    ipDailyUsd: n("CLOAK_GUEST_IP_DAILY_USD", budgetUsd * 2)
+    localChatUsd: n("SWAPARANG_GUEST_LOCAL_CHAT_USD", 0.25),
+    inputPerMUsd: n("SWAPARANG_GUEST_INPUT_PER_M_USD", 3),
+    outputPerMUsd: n("SWAPARANG_GUEST_OUTPUT_PER_M_USD", 15),
+    testUsd: n("SWAPARANG_GUEST_TEST_USD", 0.02),
+    uploadUsd: n("SWAPARANG_GUEST_UPLOAD_USD", 0.05),
+    ocrUsd: n("SWAPARANG_GUEST_OCR_USD", 0.1),
+    ipDailyUsd: n("SWAPARANG_GUEST_IP_DAILY_USD", budgetUsd * 2)
   };
 }
 
-/** guest mode is on unless CLOAK_GUEST=0 (and only where sign-in is on: without it everyone is the admin) */
+/** guest mode is on unless SWAPARANG_GUEST=0 (and only where sign-in is on: without it everyone is the admin) */
 export function guestModeFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !/^(0|false|off|no)$/i.test(env.CLOAK_GUEST?.trim() ?? "");
+  return !/^(0|false|off|no)$/i.test(env.SWAPARANG_GUEST?.trim() ?? "");
 }
 
 /** Cloudflare Turnstile in front of new guest sandboxes, when both keys are set. */
@@ -78,8 +78,8 @@ export interface TurnstileConfig {
 }
 
 export function turnstileFromEnv(env: NodeJS.ProcessEnv = process.env): TurnstileConfig | undefined {
-  const siteKey = env.CLOAK_TURNSTILE_SITE_KEY?.trim();
-  const secret = env.CLOAK_TURNSTILE_SECRET?.trim();
+  const siteKey = env.SWAPARANG_TURNSTILE_SITE_KEY?.trim();
+  const secret = env.SWAPARANG_TURNSTILE_SECRET?.trim();
   return siteKey && secret ? { siteKey, secret } : undefined;
 }
 
@@ -102,7 +102,7 @@ export async function verifyTurnstile(cfg: TurnstileConfig, token: string, ip: s
 
 export interface GuestSession {
   id: string;
-  state: CloakState;
+  state: SwaparangState;
   guardRules: GuardRule[];
   docPolicy: DocPolicy;
   words?: UserRules;
@@ -189,7 +189,7 @@ export class GuestStore {
     const now = this.now();
     const s: GuestSession = {
       id: crypto.randomBytes(24).toString("base64url"),
-      state: new CloakState({ salt: crypto.randomBytes(16).toString("hex") }),
+      state: new SwaparangState({ salt: crypto.randomBytes(16).toString("hex") }),
       guardRules: structuredClone(DEFAULT_RULES),
       docPolicy: structuredClone(DEFAULT_DOC_POLICY),
       datasets: new Set(),
@@ -205,7 +205,7 @@ export class GuestStore {
 
   /** start the sandbox over: new vault, default guardrails and policy, no hidden words (budget kept) */
   reset(s: GuestSession) {
-    s.state = new CloakState({ salt: crypto.randomBytes(16).toString("hex") });
+    s.state = new SwaparangState({ salt: crypto.randomBytes(16).toString("hex") });
     s.guardRules = structuredClone(DEFAULT_RULES);
     s.docPolicy = structuredClone(DEFAULT_DOC_POLICY);
     s.words = undefined;
@@ -347,7 +347,7 @@ export async function guardedFetch(input: string | URL | Request, init: RequestI
 
 /**
  * While a guest's request runs, fetches to that guest's own service go through guardedFetch;
- * Cloak's own calls (local models, OCR) are untouched. Installed once.
+ * Swaparang's own calls (local models, OCR) are untouched. Installed once.
  */
 const guestContext = new AsyncLocalStorage<{ origins: Set<string> }>();
 let installed = false;
