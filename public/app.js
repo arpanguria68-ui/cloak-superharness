@@ -161,7 +161,7 @@ function renderVisualProof(data) {
 function getLangSmithPayload() {
   return {
     enabled: Boolean(langsmithEnabledInput?.checked),
-    project: langsmithProjectInput?.value?.trim() || "cloak-superharness",
+    project: langsmithProjectInput?.value?.trim() || "swaparang",
     apiKey: langsmithKeyInput?.value?.trim() || undefined,
     endpoint: langsmithEndpointInput?.value?.trim() || undefined
   };
@@ -225,7 +225,7 @@ providerSelect.addEventListener("change", () => {
   if (!providerAutoSwitching) providerChosenByUser = true;
   const p = providerSelect.value;
   if (p === "mock") {
-    modelInput.value = "cloak-echo-sim-v1";
+    modelInput.value = "swaparang-echo-sim-v1";
     baseUrlInput.value = "";
   } else if (p === "lmstudio") {
     const chatModels = detectedLmModels.filter((m) => !/embed/i.test(m));
@@ -254,7 +254,7 @@ function removeMockProvider() {
   if (!wasMock) return;
   mockRemovedWhileSelected = true;
   providerSelect.value = "lmstudio";
-  if (modelInput.value === "cloak-echo-sim-v1") modelInput.value = "";
+  if (modelInput.value === "swaparang-echo-sim-v1") modelInput.value = "";
   selectPlaygroundModel();
 }
 
@@ -697,7 +697,7 @@ document.getElementById("exportProofBtn")?.addEventListener("click", async () =>
   }
   if (!lastRoundtripReport) return;
   const blob = new Blob([JSON.stringify(lastRoundtripReport, null, 2)], { type: "application/json;charset=utf-8" });
-  triggerBlobDownload(blob, "cloak-integrity-report.json");
+  triggerBlobDownload(blob, "swaparang-integrity-report.json");
 });
 document.getElementById("exportDecodedXlsxBtn")?.addEventListener("click", () => exportDecoded("xlsx"));
 document.getElementById("exportDecodedCsvBtn")?.addEventListener("click", () => exportDecoded("csv"));
@@ -1625,7 +1625,7 @@ async function loadGuardrails() {
     if (badge) {
       badge.textContent = data.persisted ? "Rules: saved to disk" : "Rules: memory only";
       badge.className = `badge ${data.persisted ? "ok" : "muted"}`;
-      badge.title = data.persisted ? "Persisted next to the vault file" : "Set CLOAK_VAULT_PATH or CLOAK_GUARDRAILS_PATH to persist rules";
+      badge.title = data.persisted ? "Persisted next to the vault file" : "Set SWAPARANG_VAULT_PATH or SWAPARANG_GUARDRAILS_PATH to persist rules";
     }
     const note = document.getElementById("guardOrgNote");
     if (note) {
@@ -1816,7 +1816,7 @@ function renderWords(data) {
   badge.textContent = parts.length ? parts.join(" · ") : "Nothing set yet";
   badge.className = `badge ${parts.length ? "ok" : "muted"}`;
   const notes = [];
-  if (data.savedTo === "memory") notes.push("Changes last until Cloaky restarts. Use “Download as file” to keep a copy.");
+  if (data.savedTo === "memory") notes.push("Changes last until Swaparang restarts. Use “Download as file” to keep a copy.");
   if (!data.checker && data.guidance) notes.push("Notes for the checker are saved but not used: no local checker model is switched on.");
   setWordsStatus(notes.join(" "));
 }
@@ -1842,7 +1842,7 @@ async function saveWords(body, doneMsg) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return setWordsStatus(data.error || "Couldn't save. Please try again.", "error");
   renderWords(data);
-  setWordsStatus(`${doneMsg} Cloaky uses them from now on.${data.savedTo === "memory" ? " (Until Cloaky restarts.)" : ""}`, "ok");
+  setWordsStatus(`${doneMsg} Swaparang uses them from now on.${data.savedTo === "memory" ? " (Until Swaparang restarts.)" : ""}`, "ok");
 }
 
 wordsEl("wordsSaveBtn")?.addEventListener("click", () => saveWords(wordsFields(), "Saved."));
@@ -1915,7 +1915,7 @@ function renderAccount(user) {
     const el = document.getElementById(id);
     if (el) el.hidden = !user || user.id === "local";
   }
-  document.dispatchEvent(new CustomEvent("cloak:user", { detail: user }));
+  document.dispatchEvent(new CustomEvent("swaparang:user", { detail: user }));
   const admin = document.getElementById("usersAdmin");
   if (admin) admin.hidden = !isAdmin;
   if (isAdmin) {
@@ -2125,7 +2125,7 @@ document.getElementById("pwChangeBtn")?.addEventListener("click", async () => {
   if (res.ok) for (const id of ["pwCurrent", "pwNew", "pwNew2"]) document.getElementById(id).value = "";
 });
 
-// ---------- Gateway: connections + Cloak keys ----------
+// ---------- Gateway: connections + Swaparang keys ----------
 const GW = { connections: [], keys: [], baseUrl: "" };
 
 /** "12 / 1,000" calls this month (chat + MCP), or "12" when unlimited */
@@ -2272,15 +2272,15 @@ document.getElementById("gwKeyBtn")?.addEventListener("click", async () => {
   document.getElementById("gwSnippet").textContent = [
     "# Python (pip install openai)",
     "from openai import OpenAI",
-    `client = OpenAI(base_url="${GW.baseUrl}", api_key="<your Cloaky key>")`,
+    `client = OpenAI(base_url="${GW.baseUrl}", api_key="<your Swaparang key>")`,
     'r = client.chat.completions.create(model="default", messages=[{"role": "user", "content": "Hello"}])',
     "print(r.choices[0].message.content)",
     "",
     "# Any other app: set the OpenAI base URL to the endpoint above and paste the key.",
     "",
     "# MCP (Claude Code, Cursor, any Streamable HTTP client):",
-    `#   URL ${GW.baseUrl.replace(/\/v1$/, "")}/mcp   header Authorization: Bearer <your Cloaky key>`,
-    `# Upload a file for cloak_file: curl -H "Authorization: Bearer <key>" -F file=@data.xlsx ${GW.baseUrl}/workspace/files`
+    `#   URL ${GW.baseUrl.replace(/\/v1$/, "")}/mcp   header Authorization: Bearer <your Swaparang key>`,
+    `# Upload a file for swaparang_file: curl -H "Authorization: Bearer <key>" -F file=@data.xlsx ${GW.baseUrl}/workspace/files`
   ].join("\n");
   document.getElementById("gwSecretBox").hidden = false;
   gwStatus(`Created key ${data.key.name}.`, "ok");
@@ -2315,7 +2315,7 @@ document.getElementById("gatewayCard")?.addEventListener("click", async (e) => {
       gwStatus("Couldn't copy. Select the text and copy it yourself.", "error");
     }
   } else if (delConn) {
-    if (!window.confirm(`Remove connection ${delConn.dataset.name}? Its stored API key is deleted and every Cloaky key that sends to it stops working. This can't be undone.`)) return;
+    if (!window.confirm(`Remove connection ${delConn.dataset.name}? Its stored API key is deleted and every Swaparang key that sends to it stops working. This can't be undone.`)) return;
     const res = await fetch(`/api/gateway/connections/${encodeURIComponent(delConn.dataset.delconn)}`, { method: "DELETE" });
     const data = await res.json().catch(() => ({}));
     gwStatus(res.ok ? `Removed ${delConn.dataset.name}.` : data.error || "Remove failed.", res.ok ? "ok" : "error");
@@ -2369,7 +2369,7 @@ loadWords();
 // ======================================================================
 const TRAFFIC = {
   parts: [
-    { key: "cloakMs", label: "Cloaky (checks + hiding)", color: "var(--series-1)" },
+    { key: "cloakMs", label: "Swaparang (checks + hiding)", color: "var(--series-1)" },
     { key: "providerMs", label: "AI service", color: "var(--series-2)" }
   ],
   status: {
@@ -2393,7 +2393,7 @@ function renderTrafficKpis(data) {
   if (!host) return;
   const s = data.summary;
   if (!s.total) {
-    host.innerHTML = `<div class="viz-empty">No calls yet. Send a message from your app with a Cloaky key, and it shows up here within a few seconds.</div>`;
+    host.innerHTML = `<div class="viz-empty">No calls yet. Send a message from your app with a Swaparang key, and it shows up here within a few seconds.</div>`;
     return;
   }
   const failed = s.errors + s.blocked + s.refused;
@@ -2519,7 +2519,7 @@ function renderTrafficByContent(summary) {
         : `${r.amount >= 10000 ? `${Math.round(r.amount / 1000)}k` : r.amount.toLocaleString()} chars`;
   const name = (k) => CONTENT_NAMES[k] || (k.startsWith("file:") ? `.${k.slice(5)} file` : k);
   host.innerHTML =
-    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Cloaky's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
+    `<table class="data-table compact"><thead><tr><th>Content</th><th class="num">Calls</th><th class="num">Amount</th><th class="num">Swaparang's time</th><th class="num">Models</th><th class="num">Images</th></tr></thead><tbody>` +
     rows
       .map((r) => `<tr><td>${escapeHtml(name(r.kind))}</td><td class="num">${r.calls}</td><td class="num">${escapeHtml(amount(r))}</td><td class="num">${fmtMs(r.cloakMedianMs)}</td><td class="num">${fmtMs(r.modelsMedianMs)}</td><td class="num">${fmtMs(r.imagesMedianMs)}</td></tr>`)
       .join("") +
@@ -2549,7 +2549,7 @@ function renderTrafficCalls(calls) {
             c.api === "anthropic" ? "Anthropic style" : "OpenAI style",
             c.stream ? "streamed" : "",
             `HTTP ${c.httpStatus}`,
-            c.cloakMs !== undefined ? `Cloaky ${fmtMs(c.cloakMs)}` : "",
+            c.cloakMs !== undefined ? `Swaparang ${fmtMs(c.cloakMs)}` : "",
             c.firstTokenMs !== undefined ? `First token ${fmtMs(c.firstTokenMs)}` : "",
             c.providerMs !== undefined ? `AI service ${fmtMs(c.providerMs)}` : "",
             c.inputTokens !== undefined ? `Tokens in/out: ${c.inputTokens ?? "?"}/${c.outputTokens ?? "?"}` : ""
@@ -2638,7 +2638,7 @@ function loadDocuments(d) {
   if (badge) {
     badge.textContent = !d.ocr ? "OCR: not set up" : d.model ? "OCR and local model: on" : "OCR: on (rules only)";
     badge.className = `badge ${d.ocr ? "ok" : "muted"}`;
-    badge.title = d.ocr ? (d.model ? "Unclear documents are asked to the local model" : "Set CLOAK_DOCUMENT_MODEL to ask a local model about unclear documents") : "Set OCR_URL to read images";
+    badge.title = d.ocr ? (d.model ? "Unclear documents are asked to the local model" : "Set SWAPARANG_DOCUMENT_MODEL to ask a local model about unclear documents") : "Set OCR_URL to read images";
   }
   renderDocuments();
 }

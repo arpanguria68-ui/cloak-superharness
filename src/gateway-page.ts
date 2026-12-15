@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * The chat page cloak-gateway serves at its own address: paste the ck_ key, chat through the
+ * The chat page swaparang-gateway serves at its own address: paste the swp_ key, chat through the
  * gateway, and see what the AI service received. Plain files, no build step, nothing loaded from
  * other sites. The key stays in this browser tab (sessionStorage) and is sent only to this gateway.
  */
@@ -11,21 +11,21 @@ const HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cloaky gateway</title>
+<title>Swaparang gateway</title>
 <link rel="stylesheet" href="/chat.css">
 </head>
 <body>
 <main>
   <header>
-    <h1>Cloaky gateway</h1>
+    <h1>Swaparang gateway</h1>
     <p class="lede">Names, emails, phone numbers and other private details are swapped for stand-ins before the AI service sees them. Replies come back with the real ones.</p>
   </header>
 
   <form id="connect" class="card" autocomplete="off">
-    <label for="key">Your Cloaky key</label>
-    <p class="hint">The <code>ck_</code> key the gateway printed when it started. Run <code>cloak-gateway list</code> to see it again.</p>
+    <label for="key">Your Swaparang key</label>
+    <p class="hint">The <code>swp_</code> key the gateway printed when it started. Run <code>swaparang-gateway list</code> to see it again.</p>
     <div class="row">
-      <input id="key" type="password" placeholder="ck_..." spellcheck="false" required>
+      <input id="key" type="password" placeholder="swp_..." spellcheck="false" required>
       <button type="submit">Connect</button>
     </div>
     <p id="connect-msg" class="msg" role="status"></p>
@@ -99,7 +99,7 @@ details pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);
 const JS = `"use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
-  const STORE = "cloak-gateway-key";
+  const STORE = "swaparang-gateway-key";
   let key = sessionStorage.getItem(STORE) || "";
   let provider = "";
   let history = [];
@@ -162,7 +162,7 @@ const JS = `"use strict";
     try {
       const r = await fetch("/v1/chat/completions", {
         method: "POST",
-        headers: authed({ "content-type": "application/json", "x-cloak-show-sent": "1" }),
+        headers: authed({ "content-type": "application/json", "x-swaparang-show-sent": "1" }),
         body: JSON.stringify({ model: $("model").value, messages: history })
       });
       if (!r.ok) {
@@ -174,13 +174,13 @@ const JS = `"use strict";
       const answer = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || "";
       history.push({ role: "assistant", content: answer });
       const li = turn("ai", provider, answer || "(no answer text)");
-      if (j.cloak) {
+      if (j.swaparang) {
         const d = document.createElement("details");
         const s = document.createElement("summary");
-        const n = j.cloak.replaced || 0;
+        const n = j.swaparang.replaced || 0;
         s.textContent = "What " + provider + " saw (" + n + " value" + (n === 1 ? "" : "s") + " hidden, " + ((Date.now() - t0) / 1000).toFixed(1) + " s)";
         const pre = document.createElement("pre");
-        pre.textContent = j.cloak.sent;
+        pre.textContent = j.swaparang.sent;
         d.appendChild(s);
         d.appendChild(pre);
         li.appendChild(d);

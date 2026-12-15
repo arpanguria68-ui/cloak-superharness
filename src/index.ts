@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import "./legacy-names.js"; // first: old CLOAK_* settings are adopted before any module reads its own
 export { BatchJobManager, DatasetStore, type BatchJobStatus, type StoredDataset } from "./batch.js";
-export { CloakState, AuditLog, Vault, TtlCache, hmacKey } from "./cache.js";
-export { CloakEngine, type CloakSheetResult } from "./cloak.js";
+export { SwaparangState, AuditLog, Vault, TtlCache, hmacKey } from "./cache.js";
+export { SwaparangEngine, type SwaparangSheetResult } from "./engine.js";
 export { classifyColumns, normalizeHeader, ontology } from "./context.js";
 export { decodeAnswer, decodePayload, decodeText, decodeValue } from "./decoder.js";
 export { ENCODER_VERSION, derivePurposeKey, encodePayload, encodePrompt, encodeText, encodeTexts, encodeValue, verifyPayloadIntegrity } from "./encoder.js";

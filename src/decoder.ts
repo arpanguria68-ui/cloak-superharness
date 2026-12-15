@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
-import { CloakState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
+import { SwaparangState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
 import { computeSourceDigest, ENCODER_VERSION, verifyPayloadIntegrity } from "./encoder.js";
 import { isNameStopword } from "./names.js";
 import { detectRegexHits } from "./regex.js";
@@ -8,7 +8,7 @@ import { DecodePayloadResult, DecodeValueResult, EncodedPayload, Row } from "./t
 
 export function decodeValue(
   tokenInput: unknown,
-  state: CloakState,
+  state: SwaparangState,
   opts?: { allowHybridFuzzy?: boolean }
 ): DecodeValueResult {
   if (tokenInput === null || tokenInput === undefined) {
@@ -50,7 +50,7 @@ export function decodeValue(
  * only parts that belong to one person and aren't also a real name part (so nothing is guessed).
  */
 const fakePartsCache = new WeakMap<object, { size: number; map: Map<string, string> }>();
-function fakeNameParts(state: CloakState): Map<string, string> {
+function fakeNameParts(state: SwaparangState): Map<string, string> {
   const size = state.vault.size();
   const hit = fakePartsCache.get(state.vault);
   if (hit && hit.size === size) return hit.map;
@@ -65,7 +65,7 @@ function fakeNameParts(state: CloakState): Map<string, string> {
  * ambiguous across the vault but not within the conversation that the reply answers.
  */
 const scopedPartsCache = new Map<string, { vault: object; size: number; map: Map<string, string> }>();
-function contextNameParts(state: CloakState, context: string): Map<string, string> {
+function contextNameParts(state: SwaparangState, context: string): Map<string, string> {
   const size = state.vault.size();
   const hit = scopedPartsCache.get(context);
   if (hit && hit.vault === state.vault && hit.size === size) return hit.map;
@@ -124,7 +124,7 @@ function replySections(text: string): string[] {
 
 export function decodeText(
   cloakedText: string,
-  state: CloakState,
+  state: SwaparangState,
   opts?: {
     allowHybridFuzzy?: boolean;
     /** the cloaked text the reply answers (the request as sent): settles lone name parts that are
@@ -256,7 +256,7 @@ export function decodeText(
 
 export function decodePayload(
   payload: EncodedPayload,
-  state: CloakState,
+  state: SwaparangState,
   opts?: { allowHybridFuzzy?: boolean }
 ): DecodePayloadResult {
   if (!payload || typeof payload.version !== "number" || payload.version > ENCODER_VERSION || payload.version < 2) {
@@ -354,7 +354,7 @@ export function decodePayload(
 
 export function decodeAnswer(
   cloakedAnswer: string,
-  state: CloakState,
+  state: SwaparangState,
   opts?: { allowHybridFuzzy?: boolean; semanticCacheKey?: string; entities?: string[]; vector?: Map<string, number> }
 ): {
   restored: string;

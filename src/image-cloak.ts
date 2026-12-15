@@ -9,7 +9,7 @@
  * to allow images; with OCR set up those images are cloaked instead of passed through unchanged.
  */
 import crypto from "node:crypto";
-import type { CloakState } from "./cache.js";
+import type { SwaparangState } from "./cache.js";
 import { encodeText } from "./encoder.js";
 import { isKnownName } from "./names.js";
 import type { TextModelSeeder } from "./text-model.js";
@@ -280,7 +280,7 @@ export function bareNumber(text: string): boolean {
  * document check, the image's type decides first: a blocked type throws DocumentBlockedError, a
  * text-only type comes back with textOnly (the picture is not repainted, its text is cloaked).
  */
-export async function cloakImage(image: Buffer, state: CloakState, ocr: OcrClient, textModel?: TextModelSeeder, opts: { documents?: DocumentGate } = {}): Promise<ImageResult> {
+export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrClient, textModel?: TextModelSeeder, opts: { documents?: DocumentGate } = {}): Promise<ImageResult> {
   const read = await ocr.read(image);
   const cached = read.cached === true;
   const lines = mergeRows(read.lines);

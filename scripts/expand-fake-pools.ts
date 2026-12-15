@@ -4,11 +4,11 @@
  *
  * The model is only asked for invented names, streets, cities and company names per locale. No real
  * value, file or vault entry is ever sent. Output is cleaned (letters only, deduplicated) and merged
- * into a pool file that Cloak reads with CLOAK_FAKE_POOLS; fakes are then still picked
+ * into a pool file that Swaparang reads with SWAPARANG_FAKE_POOLS; fakes are then still picked
  * deterministically, so the same person keeps the same fake.
  *
  *   npx tsx scripts/expand-fake-pools.ts --locales us,gb,de,fr --per 60 --out data/fake-pools.json
- *   CLOAK_FAKE_POOLS=data/fake-pools.json CLOAK_FAKE_LOCALES=in,us,gb,de,fr npm start
+ *   SWAPARANG_FAKE_POOLS=data/fake-pools.json SWAPARANG_FAKE_LOCALES=in,us,gb,de,fr npm start
  *
  * Options: --base <url> (default LMSTUDIO_BASE_URL or http://localhost:1234/v1), --model <id>, --key <api key>
  * (or LLM_API_KEY). Use a local endpoint: these prompts carry no personal data, but there is no reason
@@ -85,7 +85,7 @@ async function main() {
   }
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(existing, null, 2));
-  console.log(`Wrote ${out}. Use it with CLOAK_FAKE_POOLS=${out} CLOAK_FAKE_LOCALES=${["in", ...locales].join(",")}`);
+  console.log(`Wrote ${out}. Use it with SWAPARANG_FAKE_POOLS=${out} SWAPARANG_FAKE_LOCALES=${["in", ...locales].join(",")}`);
 }
 
 main().catch((err) => {

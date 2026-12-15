@@ -4,7 +4,7 @@ import fs from "node:fs";
 /**
  * Inside a container, "127.0.0.1" may mean the container itself (a model server started in the same
  * container, as in GitHub Codespaces and dev containers) or the machine that runs Docker (LM Studio
- * on the host, reached as host.docker.internal). Cloak can't tell which from the address, so it tries
+ * on the host, reached as host.docker.internal). Swaparang can't tell which from the address, so it tries
  * the address as given first and host.docker.internal second, then remembers which one answered.
  */
 export const IN_DOCKER = fs.existsSync("/.dockerenv") || /host\.docker\.internal/i.test(process.env.LMSTUDIO_BASE_URL ?? "");

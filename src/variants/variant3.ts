@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CloakState, hmacKey } from "../cache.js";
-import { CloakEngine, CloakSheetResult } from "../cloak.js";
+import { SwaparangState, hmacKey } from "../cache.js";
+import { SwaparangEngine, SwaparangSheetResult } from "../engine.js";
 import { ontology } from "../context.js";
 import { decodeAnswer } from "../decoder.js";
 import { encodePrompt, encodeText } from "../encoder.js";
@@ -24,12 +24,12 @@ export async function runVariant3(
   tables: SheetTable[],
   userQuery: string,
   provider: ProviderConfig,
-  state: CloakState,
+  state: SwaparangState,
   opts?: { topK?: number }
 ): Promise<WireTrace> {
   const t0 = performance.now();
-  const engine = new CloakEngine(state);
-  const sheetResults: CloakSheetResult[] = [];
+  const engine = new SwaparangEngine(state);
+  const sheetResults: SwaparangSheetResult[] = [];
   for (const tbl of tables) {
     sheetResults.push(await engine.cloakTable(tbl, { enableHybridSemantic: true }));
   }

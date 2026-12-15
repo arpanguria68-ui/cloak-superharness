@@ -1,4 +1,4 @@
-// Scores bench-prompts.mjs output: misses and false flags per wording, with Cloak's hints, at fixed
+// Scores bench-prompts.mjs output: misses and false flags per wording, with Swaparang's hints, at fixed
 // cut-offs and at the cut-off that suits that wording best on this set (a miss costs 3 false flags).
 //   npx tsx eval/decision/score-prompts.mts eval/decision/dev.json out.json [cut-off for "fixed"]
 import fs from "node:fs";

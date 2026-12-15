@@ -7,18 +7,18 @@ import multer from "multer";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { LoginThrottle } from "./auth.js";
-import type { CloakState } from "./cache.js";
+import type { SwaparangState } from "./cache.js";
 import type { ColumnClassifier } from "./column-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import type { GatewayStore, InternalKey } from "./gateway-store.js";
 import type { GuardRule } from "./guardrails.js";
-import { createCloakMcpServer, jsonlAudit, type AuditRecord, type CloakMcpOptions } from "./mcp.js";
+import { createSwaparangMcpServer, jsonlAudit, type AuditRecord, type SwaparangMcpOptions } from "./mcp.js";
 import type { SchemaStore } from "./schema-store.js";
 import { trimTrailingSlashes } from "./text-util.js";
 
 /**
- * Cloak's MCP server over HTTPS (Streamable HTTP) for remote agents, authenticated with the same
- * internal keys as the gateway (Authorization: Bearer ck_...). Each key owner gets their own vault
+ * Swaparang's MCP server over HTTPS (Streamable HTTP) for remote agents, authenticated with the same
+ * internal keys as the gateway (Authorization: Bearer swp_...). Each key owner gets their own vault
  * (shared with the gateway, so fakes match across both), file workspace and remembered column
  * decisions. Every tool call is metered against the key's monthly quota and per-minute rate limit.
  *
@@ -28,7 +28,7 @@ import { trimTrailingSlashes } from "./text-util.js";
 
 export interface McpHttpDeps {
   store: GatewayStore;
-  vaultFor: (owner: string) => CloakState;
+  vaultFor: (owner: string) => SwaparangState;
   rulesFor: (owner: string) => GuardRule[];
   ownerExists: (owner: string) => boolean;
   workspaceDir: (owner: string) => string;
@@ -37,11 +37,11 @@ export interface McpHttpDeps {
   /** local text / decision model for typed text (adds to the rules before cloaking) */
   textModel?: TextModelSeeder;
   /** Always-hide words and patterns over every spreadsheet cell */
-  tableSeeder?: CloakMcpOptions["tableSeeder"];
+  tableSeeder?: SwaparangMcpOptions["tableSeeder"];
   /** value-free audit log (JSON lines) */
   auditFile?: string;
   version: string;
-  /** public address for the sign-in hint (default CLOAK_PUBLIC_URL, else the request's Host) */
+  /** public address for the sign-in hint (default SWAPARANG_PUBLIC_URL, else the request's Host) */
   publicUrl?: string;
   /** a person's monthly allowance across their keys (see gateway.ts) */
   ownerAllowance?: (owner: string) => { left: number; limit: number };
@@ -82,7 +82,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     const key = presented ? store.verifyKey(presented) : undefined;
     if (!key || !deps.ownerExists(key.owner)) {
       throttle.fail(`mcp:${ip}`);
-      throw new HttpError(401, "Invalid Cloaky key. Create one on the Gateway card and send it as Authorization: Bearer ck_...");
+      throw new HttpError(401, "Invalid Swaparang key. Create one on the Gateway card and send it as Authorization: Bearer swp_...");
     }
     throttle.succeed(`mcp:${ip}`);
     return key;
@@ -111,8 +111,8 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     // 401 tells OAuth-capable clients (Claude.ai, ChatGPT, ...) where to sign in
     if (err.status === 401 && res.req) {
       const req = res.req as Request;
-      const o = trimTrailingSlashes(deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
-      res.setHeader("WWW-Authenticate", `Bearer realm="cloak", resource_metadata="${o}/.well-known/oauth-protected-resource"`);
+      const o = trimTrailingSlashes(deps.publicUrl || process.env.SWAPARANG_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
+      res.setHeader("WWW-Authenticate", `Bearer realm="swaparang", resource_metadata="${o}/.well-known/oauth-protected-resource"`);
     }
     return res.status(err.status).json({ jsonrpc: "2.0", error: { code: err.code, message: err.message }, id });
   };
@@ -165,7 +165,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
     transport.onclose = () => {
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
-    const server = createCloakMcpServer({
+    const server = createSwaparangMcpServer({
       state: deps.vaultFor(key.owner),
       roots: [workspaceOf(key.owner)],
       rules: deps.rulesFor(key.owner),

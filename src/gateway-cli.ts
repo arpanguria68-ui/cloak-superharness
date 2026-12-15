@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * cloak-gateway: Cloak's gateway in one terminal command. No web app, no account.
+ * swaparang-gateway: Swaparang's gateway in one terminal command. No web app, no account.
  *
- *   cloak-gateway            first run: pick a provider and paste its API key; then the gateway starts
- *   cloak-gateway add        add or replace a provider (OpenAI, Anthropic, Gemini, OpenRouter, ...)
+ *   swaparang-gateway            first run: pick a provider and paste its API key; then the gateway starts
+ *   swaparang-gateway add        add or replace a provider (OpenAI, Anthropic, Gemini, OpenRouter, ...)
  *
  * The provider key is checked against the provider, stored encrypted on this computer, and never
- * shown again. The gateway prints a local address and a Cloak key (ck_...) to paste into any harness
+ * shown again. The gateway prints a local address and a Swaparang key (swp_...) to paste into any harness
  * that speaks the OpenAI or Anthropic API (Claude Code, Cursor, Codex CLI, SDKs, n8n...). Everything
  * the harness sends is cloaked before it reaches the provider, and replies come back with the real
  * values restored.
  */
+import "./legacy-names.js"; // first: old CLOAK_* settings are adopted before any module reads its own
 import crypto from "node:crypto";
+import { pathOrLegacy } from "./legacy-names.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +22,7 @@ import readline from "node:readline/promises";
 import { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { CloakState, hmacKey } from "./cache.js";
+import { SwaparangState, hmacKey } from "./cache.js";
 import { decisionTextDetector, makeDecider } from "./decision.js";
 import { mountGateway } from "./gateway.js";
 import { mountChatPage } from "./gateway-page.js";
@@ -62,7 +64,7 @@ export const PROVIDERS: ProviderPreset[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Where everything is kept: ~/.cloak/gateway (or --dir / CLOAK_GATEWAY_HOME)
+// Where everything is kept: ~/.swaparang/gateway (or --dir / SWAPARANG_GATEWAY_HOME)
 // ---------------------------------------------------------------------------------------------
 
 export interface GatewayHome {
@@ -75,7 +77,7 @@ export interface GatewayHome {
 
 export interface ParkedProvider {
   connection: PublicConnection;
-  /** the local Cloak key for this provider */
+  /** the local Swaparang key for this provider */
   key: string;
 }
 
@@ -87,7 +89,7 @@ function secretFile(file: string, bytes = 32): string {
 }
 
 export function defaultHome(env = process.env): string {
-  return env.CLOAK_GATEWAY_HOME?.trim() || path.join(os.homedir(), ".cloak", "gateway");
+  return env.SWAPARANG_GATEWAY_HOME?.trim() || env.CLOAK_GATEWAY_HOME?.trim() || pathOrLegacy(path.join(os.homedir(), ".swaparang", "gateway"), path.join(os.homedir(), ".cloak", "gateway"));
 }
 
 export function openHome(dir: string): GatewayHome {
@@ -97,7 +99,7 @@ export function openHome(dir: string): GatewayHome {
 }
 
 /**
- * Local Cloak keys, one per provider. The gateway itself keeps only their hashes; the keys are kept
+ * Local Swaparang keys, one per provider. The gateway itself keeps only their hashes; the keys are kept
  * here so the banner can show them on every start. Same protection as gateway.key in this folder,
  * which unlocks the provider keys themselves.
  */
@@ -124,7 +126,7 @@ export function parkedProviders(home: GatewayHome): ParkedProvider[] {
   return out;
 }
 
-/** Park a provider: store its key encrypted and make a local Cloak key for it. Same name replaces. */
+/** Park a provider: store its key encrypted and make a local Swaparang key for it. Same name replaces. */
 export function addProvider(home: GatewayHome, input: { preset: ProviderPreset; apiKey?: string; model: string; baseUrl?: string; name?: string }): ParkedProvider {
   const name = (input.name ?? input.preset.label.replace(/\s*\(.*\)$/, "")).slice(0, 60);
   const keys = readLocalKeys(home);
@@ -391,7 +393,7 @@ export async function setupProvider(home: GatewayHome, io: Io, fetchImpl: typeof
 
 export interface TerminalGatewayOpts {
   env?: NodeJS.ProcessEnv;
-  /** your rules file (default CLOAK_RULES_FILE, else cloak-rules.md in the gateway folder) */
+  /** your rules file (default SWAPARANG_RULES_FILE, else swaparang-rules.md in the gateway folder) */
   rulesFile?: string;
   textDetector?: TextDetector;
   log?: (line: string) => void;
@@ -399,15 +401,15 @@ export interface TerminalGatewayOpts {
 }
 
 export function loadRules(home: GatewayHome, file?: string, env = process.env): UserRules | undefined {
-  const f = file ?? env.CLOAK_RULES_FILE?.trim() ?? "";
+  const f = file ?? env.SWAPARANG_RULES_FILE?.trim() ?? "";
   if (f) return loadUserRules(f);
-  const local = path.join(home.dir, "cloak-rules.md");
+  const local = pathOrLegacy(path.join(home.dir, "swaparang-rules.md"), path.join(home.dir, "cloak-rules.md"));
   return fs.existsSync(local) ? loadUserRules(local) : undefined;
 }
 
 /** The saved vault: the same real value gets the same stand-in after a restart */
-function openVault(home: GatewayHome, owner: string = OWNER.id): CloakState {
-  return new CloakState({ salt: hmacKey(home.salt, `gateway:${owner}`), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
+function openVault(home: GatewayHome, owner: string = OWNER.id): SwaparangState {
+  return new SwaparangState({ salt: hmacKey(home.salt, `gateway:${owner}`), persistPath: path.join(home.dir, "vault.enc"), persistPassphrase: home.vaultPass });
 }
 
 /**
@@ -423,7 +425,7 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
   const rules = loadRules(home, opts.rulesFile, env);
   if (rules) opts.log?.(describeUserRules(rules));
   const guard = [...DEFAULT_RULES, ...blockGuardRules(rules)];
-  const vaults = new Map<string, CloakState>();
+  const vaults = new Map<string, SwaparangState>();
   const vaultFor = (owner: string) => {
     let st = vaults.get(owner);
     if (!st) {
@@ -445,7 +447,7 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
     vaultFor,
     textModel: promptSeederFromEnv(env, { rules: rules ?? null, textDetector: opts.textDetector, log: opts.log }),
     onRequest: opts.onRequest,
-    keyHelp: "Use the ck_ key cloak-gateway printed when it started (cloak-gateway list shows it).",
+    keyHelp: "Use the swp_ key swaparang-gateway printed when it started (swaparang-gateway list shows it).",
     showSent: true,
     systemNote: systemNoteFromEnv(env) ?? null
   });
@@ -453,7 +455,7 @@ export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOp
 }
 
 // ---------------------------------------------------------------------------------------------
-// cloak-gateway check: the decision model alone, each service alone, then both together
+// swaparang-gateway check: the decision model alone, each service alone, then both together
 // ---------------------------------------------------------------------------------------------
 
 const SAMPLE = "Write a two-line reminder for haruka tanaka (haruka.t@example.com) about Tuesday's call.";
@@ -471,7 +473,7 @@ export async function runCheck(home: GatewayHome, opts: { env?: NodeJS.ProcessEn
 
   say("1. Decision model on its own (finds names the rules miss, on this machine)");
   const d = decisionModelFromEnv(env);
-  if (!d) say("   Not set up (CLOAK_DECISION_URL, CLOAK_DECISION_MODEL). Names in lower case can be missed.");
+  if (!d) say("   Not set up (SWAPARANG_DECISION_URL, SWAPARANG_DECISION_MODEL). Names in lower case can be missed.");
   else {
     const t0 = Date.now();
     try {
@@ -487,7 +489,7 @@ export async function runCheck(home: GatewayHome, opts: { env?: NodeJS.ProcessEn
   const providers = parkedProviders(home);
   say("2. AI services on their own (a short test message with your key)");
   if (!providers.length) {
-    say("   None yet. Run: cloak-gateway add");
+    say("   None yet. Run: swaparang-gateway add");
     return false;
   }
   for (const p of providers) {
@@ -592,30 +594,30 @@ export function harnessSetup(base: string, p: ParkedProvider, platform = process
 // Command line
 // ---------------------------------------------------------------------------------------------
 
-const HELP = `cloak-gateway ${VERSION}: Cloaky's privacy gateway in your terminal
+const HELP = `swaparang-gateway ${VERSION}: Swaparang's privacy gateway in your terminal
 
-Park your AI provider's API key here once. Cloaky gives you a local address and key to paste
+Park your AI provider's API key here once. Swaparang gives you a local address and key to paste
 into any harness; everything sent is cloaked before it reaches the provider.
 
 Usage:
-  cloak-gateway                 Start the gateway (asks for a provider the first time)
-  cloak-gateway add             Add or replace a provider
-  cloak-gateway list            Show parked providers and their local keys
-  cloak-gateway check [text]    Test the decision model, each provider, and both together
+  swaparang-gateway                 Start the gateway (asks for a provider the first time)
+  swaparang-gateway add             Add or replace a provider
+  swaparang-gateway list            Show parked providers and their local keys
+  swaparang-gateway check [text]    Test the decision model, each provider, and both together
                                 (shows exactly what the provider receives)
-  cloak-gateway model <name>    Pick another model for a provider (keys stay the same)
-  cloak-gateway new-key <name>  Replace a provider's local key (the old one stops working)
-  cloak-gateway remove <name>   Forget a provider and its key
-  cloak-gateway forget <word>   Stop hiding a word that was wrongly saved as private
+  swaparang-gateway model <name>    Pick another model for a provider (keys stay the same)
+  swaparang-gateway new-key <name>  Replace a provider's local key (the old one stops working)
+  swaparang-gateway remove <name>   Forget a provider and its key
+  swaparang-gateway forget <word>   Stop hiding a word that was wrongly saved as private
                                 (restart the gateway afterwards if it is running)
 
 Options:
   --port <n>      Port (default 8788, or PORT)
   --host <addr>   Address to listen on (default 127.0.0.1: this computer only)
-  --dir <folder>  Where keys are kept (default ~/.cloak/gateway, or CLOAK_GATEWAY_HOME)
-  --rules <file>  Your words to hide, keep and block (default cloak-rules.md in that folder)
+  --dir <folder>  Where keys are kept (default ~/.swaparang/gateway, or SWAPARANG_GATEWAY_HOME)
+  --rules <file>  Your words to hide, keep and block (default swaparang-rules.md in that folder)
 
-Optional local model for names the rules miss: CLOAK_DECISION_URL and CLOAK_DECISION_MODEL
+Optional local model for names the rules miss: SWAPARANG_DECISION_URL and SWAPARANG_DECISION_MODEL
 (see README).`;
 
 function terminalIo(): Io & { close(): void } {
@@ -677,15 +679,15 @@ async function main() {
 
   if (cmd === "list") {
     const list = parkedProviders(home);
-    if (!list.length) return console.log("No providers yet. Run: cloak-gateway add");
+    if (!list.length) return console.log("No providers yet. Run: swaparang-gateway add");
     for (const p of list) console.log(`${p.connection.name}: ${p.connection.defaultModel}, key ${p.key}`);
     return;
   }
   if (cmd === "model") {
-    if (!a.arg) throw new Error("Say which provider, e.g. cloak-gateway model NVIDIA");
+    if (!a.arg) throw new Error("Say which provider, e.g. swaparang-gateway model NVIDIA");
     const io = terminalIo();
     try {
-      if (!(await changeModel(home, a.arg, io))) console.log(`No provider called ${a.arg}. See: cloak-gateway list`);
+      if (!(await changeModel(home, a.arg, io))) console.log(`No provider called ${a.arg}. See: swaparang-gateway list`);
     } finally {
       io.close();
     }
@@ -696,7 +698,7 @@ async function main() {
     process.exit(passed ? 0 : 1);
   }
   if (cmd === "forget") {
-    if (!a.arg) throw new Error('Say which word, e.g. cloak-gateway forget "two-line"');
+    if (!a.arg) throw new Error('Say which word, e.g. swaparang-gateway forget "two-line"');
     const n = forgetWord(home, a.arg);
     return console.log(
       n
@@ -705,7 +707,7 @@ async function main() {
     );
   }
   if (cmd === "remove" || cmd === "new-key") {
-    if (!a.arg) throw new Error(`Say which provider, e.g. cloak-gateway ${cmd} OpenAI`);
+    if (!a.arg) throw new Error(`Say which provider, e.g. swaparang-gateway ${cmd} OpenAI`);
     if (cmd === "remove") return console.log(removeProvider(home, a.arg) ? `Removed ${a.arg}.` : `No provider called ${a.arg}.`);
     const p = newLocalKey(home, a.arg);
     return console.log(p ? `New key for ${p.connection.name}: ${p.key}\nUpdate it in your harness; the old one no longer works.` : `No provider called ${a.arg}.`);
@@ -715,7 +717,7 @@ async function main() {
   if (cmd === "add" || !parkedProviders(home).length) {
     const io = terminalIo();
     try {
-      if (cmd === "start") io.say("Welcome to Cloaky. First, connect the AI service you use.\n");
+      if (cmd === "start") io.say("Welcome to Swaparang. First, connect the AI service you use.\n");
       for (;;) {
         const p = await setupProvider(home, io);
         if (!p) throw new Error("Nothing was saved.");
@@ -726,14 +728,14 @@ async function main() {
     } finally {
       io.close();
     }
-    if (cmd === "add") return console.log("\nStart the gateway with: cloak-gateway");
+    if (cmd === "add") return console.log("\nStart the gateway with: swaparang-gateway");
   }
 
   const port = a.port ?? Number(process.env.PORT || 8788);
   const host = a.host ?? "127.0.0.1";
   const app = createTerminalGateway(home, {
     rulesFile: a.rules,
-    log: (l) => console.log(`[cloak] ${l}`),
+    log: (l) => console.log(`[swaparang] ${l}`),
     onRequest: (i) => {
       const t = new Date().toTimeString().slice(0, 8);
       const name = home.store.getConnection(home.store.verifyKeyById(i.keyId)?.connectionId ?? "")?.name ?? "?";
@@ -746,13 +748,13 @@ async function main() {
     const base = pub ?? `http://${shown.includes(":") ? `[${shown}]` : shown}:${port}`;
     console.log(`\nCloak gateway is running at ${base}\n`);
     console.log(`Chat in a browser: open ${base} and paste your key.\n`);
-    if (pub) console.log(`In this codespace: set port ${port} to Public (Ports tab) so harnesses outside can reach it.\nEvery request still needs the ck_ key.\n`);
+    if (pub) console.log(`In this codespace: set port ${port} to Public (Ports tab) so harnesses outside can reach it.\nEvery request still needs the swp_ key.\n`);
     for (const p of parkedProviders(home)) console.log(`${harnessSetup(base, p)}\n`);
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") console.log(`Listening on ${host}: other machines can reach it with the key.\n`);
     console.log("Leave this window open while you work. Each request is listed below. Ctrl+C stops it.\n");
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
-    console.error(e.code === "EADDRINUSE" ? `Port ${port} is busy. Try: cloak-gateway --port ${port + 1}` : e.message);
+    console.error(e.code === "EADDRINUSE" ? `Port ${port} is busy. Try: swaparang-gateway --port ${port + 1}` : e.message);
     process.exit(1);
   });
   const stop = () => {
@@ -773,7 +775,7 @@ const invokedDirectly = (() => {
 })();
 if (invokedDirectly) {
   main().catch((e) => {
-    console.error(`cloak-gateway: ${(e as Error).message}`);
+    console.error(`swaparang-gateway: ${(e as Error).message}`);
     process.exit(1);
   });
 }

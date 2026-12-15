@@ -1,7 +1,7 @@
 // Builds the fine-tuning set for the decision model: npx tsx eval/decision/finetune/make-train.mts
 // New sentence patterns and new words. Any word used in the test sets (dev, heldout, cases, holdout)
 // is dropped, so the scores on those sets stay honest. Everyone and everything personal is made up.
-// Writes train.jsonl / val.jsonl: chat examples in Cloak's exact prompt layout, answer = one letter.
+// Writes train.jsonl / val.jsonl: chat examples in Swaparang's exact prompt layout, answer = one letter.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ const pick = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
 const nameParts = new Set(testCases.filter((c: any) => c.label === "PERSON").flatMap((c: any) => c.span.toLowerCase().split(/\s+/)));
 const clean = (a: string[]) => a.filter((w) => !banned.has(w.toLowerCase()) && !w.toLowerCase().split(/\s+/).some((p) => nameParts.has(p)));
 
-// the question Cloak asks (the "name" wording that tested best on Gemma 4 E2B)
+// the question Swaparang asks (the "name" wording that tested best on Gemma 4 E2B)
 const LETTER_RULE = "Reply with the letter of exactly one option and nothing else.";
 const SYSTEM = "You make one decision. " + LETTER_RULE;
 const Q = (s: string) => `In this message, is "${s}" a person's name or nickname, or a personal detail about someone (their home address or area, an ID or account number, a phone, email or handle, or the employer, bank, school or clinic they use)?`;
@@ -108,7 +108,7 @@ fill(["The {x} wants the numbers by noon.", "Post an opening for a {x} on Linked
   TITLES, 200, false);
 for (const [t, s] of ORDINARY) for (let i = 0; i < 3; i++) add(t, s, false);
 
-// realistic "no" examples: the other words Cloak would ask about in the same messages
+// realistic "no" examples: the other words Swaparang would ask about in the same messages
 const extra: Ex[] = [];
 for (const e of ex.filter((e) => e.personal)) {
   const others = candidateSpans(e.text).filter((c: string) => c !== e.span && !e.span.includes(c) && !c.includes(e.span) && !banned.has(c.toLowerCase()));

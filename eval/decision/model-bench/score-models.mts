@@ -1,4 +1,4 @@
-// Scores the model benchmark: misses, false flags and kind accuracy, with and without Cloak's hints.
+// Scores the model benchmark: misses, false flags and kind accuracy, with and without Swaparang's hints.
 // npx tsx eval/decision/model-bench/score-models.mts eval/decision/model-bench eval/decision
 import fs from "node:fs";
 import path from "node:path";

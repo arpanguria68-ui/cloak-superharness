@@ -34,7 +34,7 @@ if (!dataPath) {
   process.exit(1);
 }
 const providerKind = arg("provider", "mock")!;
-const model = arg("model", providerKind === "lmstudio" ? "google/gemma-4-e4b" : "cloak-echo-sim-v1")!;
+const model = arg("model", providerKind === "lmstudio" ? "google/gemma-4-e4b" : "swaparang-echo-sim-v1")!;
 const nQuestions = Number(arg("questions", "15"));
 const maxRows = Number(arg("max-rows", "2000"));
 const variants = arg("variants", "v1,v2,v3")!.split(",") as Array<"v1" | "v2" | "v3">;
@@ -110,7 +110,7 @@ const norm = (s: string) => s.toLowerCase().replace(/(?<=\d)[,\s](?=\d)/g, "");
 const stats: Record<string, any> = {};
 
 for (const variant of variants) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-private-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swaparang-private-"));
   const guardFile = path.join(dir, "guardrails.json");
   fs.writeFileSync(guardFile, JSON.stringify({ version: 2, rules: DEFAULT_RULES.map((r) => (r.detector === "llm_injection" ? { ...r, enabled: false } : r)), userRules: {} }));
   const { app } = createApp({ auth: "off", salt: `private-${Date.now()}`, guardrailsPath: guardFile, usersPath: null });

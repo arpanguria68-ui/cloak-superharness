@@ -298,15 +298,15 @@ export type DocModel = (text: string) => Promise<{ type: string; confidence: num
 
 /**
  * The document model: an OpenAI-compatible local endpoint set up on the server (never one from a
- * request). CLOAK_DOCUMENT_MODEL_URL / CLOAK_DOCUMENT_MODEL, else LMSTUDIO_BASE_URL with
- * CLOAK_DOCUMENT_MODEL or CLOAK_PLAYGROUND_MODEL. CLOAK_DOCUMENT_MODEL=off turns it off.
+ * request). SWAPARANG_DOCUMENT_MODEL_URL / SWAPARANG_DOCUMENT_MODEL, else LMSTUDIO_BASE_URL with
+ * SWAPARANG_DOCUMENT_MODEL or SWAPARANG_PLAYGROUND_MODEL. SWAPARANG_DOCUMENT_MODEL=off turns it off.
  */
 export function documentModelFromEnv(env = process.env): DocModel | undefined {
-  const model = (env.CLOAK_DOCUMENT_MODEL ?? env.CLOAK_PLAYGROUND_MODEL ?? "").trim();
+  const model = (env.SWAPARANG_DOCUMENT_MODEL ?? env.SWAPARANG_PLAYGROUND_MODEL ?? "").trim();
   if (!model || model === "off") return undefined;
-  const base = (env.CLOAK_DOCUMENT_MODEL_URL || env.LMSTUDIO_BASE_URL || "").trim().replace(/\/+$/, "");
+  const base = (env.SWAPARANG_DOCUMENT_MODEL_URL || env.LMSTUDIO_BASE_URL || "").trim().replace(/\/+$/, "");
   if (!base) return undefined;
-  return openAiDocumentModel({ baseUrl: base, model, timeoutMs: Number(env.CLOAK_DOCUMENT_MODEL_TIMEOUT_MS) || 20_000 });
+  return openAiDocumentModel({ baseUrl: base, model, timeoutMs: Number(env.SWAPARANG_DOCUMENT_MODEL_TIMEOUT_MS) || 20_000 });
 }
 
 export function openAiDocumentModel(opts: { baseUrl: string; model: string; apiKey?: string; timeoutMs?: number }): DocModel {

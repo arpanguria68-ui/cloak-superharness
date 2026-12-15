@@ -8,7 +8,7 @@
  *   - One file per case: name each file after its case (C01.txt, C02-tools.md, ...), or
  *   - One file for the whole run: start each case with a line holding its id ("## C03", "=== C03", "C03:").
  *   - One file with no case lines: only the run-wide checks are scored.
- * --share: the folder you gave Cloak with --root. Needed to check reveal_to_file output (C05).
+ * --share: the folder you gave Swaparang with --root. Needed to check reveal_to_file output (C05).
  *
  * Checks:
  *   1. LEAK  (run-wide, the one that matters): no real value from answer-key.json anywhere in the transcript.
@@ -130,7 +130,7 @@ console.log("");
 if (leaks.length) {
   console.log(`LEAKS: ${leaks.length} real value(s) from the dataset appear in the transcript:`);
   for (const l of leaks) console.log(`  ${l.file}: ${l.value}${l.cases.length ? `  (in ${l.cases.join(", ")})` : ""}`);
-  console.log("  A real value in the chat reached the model. Check that the harness called Cloak's tools and did not open the file with its own file tool.");
+  console.log("  A real value in the chat reached the model. Check that the harness called Swaparang's tools and did not open the file with its own file tool.");
 } else console.log("LEAKS: none. No real value from the dataset appears in the transcript.");
 const ran = results.filter((r) => r.status !== "not run");
 const passed = ran.filter((r) => r.status === "PASS").length;

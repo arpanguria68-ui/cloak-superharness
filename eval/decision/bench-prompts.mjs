@@ -1,11 +1,11 @@
-// Tries wordings of Cloak's yes/no question ("is this word personal?") on one model, through the same
+// Tries wordings of Swaparang's yes/no question ("is this word personal?") on one model, through the same
 // prompt layout and logprobs read-out as src/decision.ts, and saves P(yes) per word for each wording.
 // Inside the cloak container:
-//   CLOAK_DECISION_MODEL=gemma4:e2b node bench-prompts.mjs dev.json [variant ...] > out.json
+//   SWAPARANG_DECISION_MODEL=gemma4:e2b node bench-prompts.mjs dev.json [variant ...] > out.json
 import fs from "node:fs";
 
-const URL_ = (process.env.CLOAK_DECISION_URL || "http://ollama:11434/v1").replace(/\/+$/, "");
-const MODEL = process.env.CLOAK_DECISION_MODEL;
+const URL_ = (process.env.SWAPARANG_DECISION_URL || "http://ollama:11434/v1").replace(/\/+$/, "");
+const MODEL = process.env.SWAPARANG_DECISION_MODEL;
 const LETTERS = "ABCDEFGHIJ";
 const LETTER_RULE = "Reply with the letter of exactly one option and nothing else.";
 

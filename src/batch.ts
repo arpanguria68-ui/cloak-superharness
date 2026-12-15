@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import crypto from "node:crypto";
-import { CloakState } from "./cache.js";
-import { CloakEngine, CloakSheetResult } from "./cloak.js";
+import { SwaparangState } from "./cache.js";
+import { SwaparangEngine, SwaparangSheetResult } from "./engine.js";
 import { decodePayload } from "./decoder.js";
 import { serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { traceRoundtripWithLangfuse } from "./langfuse.js";
@@ -87,7 +87,7 @@ export interface BatchRoundtripSheetSummary {
   }>;
   unknownTokens: Array<{ rowIndex: number; column: string; token: string }>;
   residualWarnings: string[];
-  columns: CloakSheetResult["columns"];
+  columns: SwaparangSheetResult["columns"];
   sampleDiffs: Array<{ rowIndex: number; original: Row; cloaked: Row; decoded: Row }>;
   mismatchSamples: Array<{ rowIndex: number; column: string; original: unknown; cloaked: unknown; decoded: unknown }>;
 }
@@ -124,7 +124,7 @@ export interface BatchJobStatus {
 interface InternalBatchJob extends BatchJobStatus {
   owner: string;
   startedPerf: number;
-  cloakedResults: CloakSheetResult[];
+  cloakedResults: SwaparangSheetResult[];
   decodedTables: SheetTable[];
 }
 
@@ -134,7 +134,7 @@ export class BatchJobManager {
 
   startJob(opts: {
     tables: SheetTable[];
-    state: CloakState;
+    state: SwaparangState;
     /** who started it: the only one who may see or download it */
     owner?: string;
     batchSize?: number;
@@ -293,7 +293,7 @@ export class BatchJobManager {
 
     return {
       contentType: "application/json; charset=utf-8",
-      filename: "cloak-integrity-report.json",
+      filename: "swaparang-integrity-report.json",
       body: JSON.stringify(job.report ?? {}, null, 2)
     };
   }
@@ -302,7 +302,7 @@ export class BatchJobManager {
     job: InternalBatchJob,
     opts: {
       tables: SheetTable[];
-      state: CloakState;
+      state: SwaparangState;
       batchSize: number;
       enableHybridSemantic?: boolean;
       allowHybridFuzzy?: boolean;
@@ -312,7 +312,7 @@ export class BatchJobManager {
     }
   ): Promise<void> {
     try {
-      const engine = new CloakEngine(opts.state);
+      const engine = new SwaparangEngine(opts.state);
       const previewCap = Math.max(1, Math.min(25, opts.sampleLimit ?? 8));
       const sheetSummaries: BatchRoundtripSheetSummary[] = [];
       let priorSheetsRows = 0;

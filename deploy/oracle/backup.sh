@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# Encrypted backup of everything Cloak cannot rebuild: vaults, users, keys, usage (data/vault),
+# Encrypted backup of everything Swaparang cannot rebuild: vaults, users, keys, usage (data/vault),
 # the .env (it holds CLOAK_VAULT_PASSPHRASE, without which vaults cannot be opened) and, when the
 # Keycloak profile runs, its database.
 #

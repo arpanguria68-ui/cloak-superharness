@@ -13,9 +13,9 @@ const md = (s) => ({ cell_type: "markdown", metadata: {}, source: s });
 const code = (s) => ({ cell_type: "code", metadata: {}, execution_count: null, outputs: [], source: s });
 
 const cells = [
-  md(`# Cloak decision model: fine-tune Gemma 4 E2B (LoRA)
-Teaches Gemma 4 E2B Cloak's two questions ("is this word personal?" and "what kind?"). The answer is one letter.
-All example sentences are made up. No word from Cloak's test sets is in here, so the test scores stay honest.
+  md(`# Swaparang decision model: fine-tune Gemma 4 E2B (LoRA)
+Teaches Gemma 4 E2B Swaparang's two questions ("is this word personal?" and "what kind?"). The answer is one letter.
+All example sentences are made up. No word from Swaparang's test sets is in here, so the test scores stay honest.
 
 Colab: **Runtime → Change runtime type → T4 GPU**, then **Run all**. Kaggle: GPU T4 + Internet on, then **Save Version → Save & Run All**. About 20–30 minutes in total.`),
   code(`%%capture
@@ -47,7 +47,7 @@ tok = getattr(tokenizer, "tokenizer", tokenizer)
 tok.chat_template = getattr(tokenizer, "chat_template", None) or tok.chat_template
 render = lambda msgs, gen: tok.apply_chat_template(msgs, tokenize = False, add_generation_prompt = gen)
 print(render([{"role": "user", "content": "hi"}], True))`),
-  md("## Score before training\nReads the first answer token's probabilities for the option letters, the same way Cloak does."),
+  md("## Score before training\nReads the first answer token's probabilities for the option letters, the same way Swaparang does."),
   code(`val = [json.loads(l) for l in open("val.jsonl") if l.strip()]
 LETTERS = "ABCDE"
 letter_ids = {L: tok.convert_tokens_to_ids(L) for L in LETTERS}

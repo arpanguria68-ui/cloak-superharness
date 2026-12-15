@@ -1,16 +1,16 @@
 [package]
-name = "cloak-lite"
+name = "swaparang-lite"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "Cloak Lite: a single local binary that swaps personal data for stand-ins before it reaches an AI service, and puts it back in the reply."
+description = "Swaparang Lite: a single local binary that swaps personal data for stand-ins before it reaches an AI service, and puts it back in the reply."
 
 [lib]
-name = "cloak_lite"
+name = "swaparang_lite"
 path = "src/lib.rs"
 
 [[bin]]
-name = "cloak-lite"
+name = "swaparang-lite"
 path = "src/main.rs"
 
 [dependencies]

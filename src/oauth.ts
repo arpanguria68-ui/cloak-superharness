@@ -4,20 +4,20 @@ import fs from "node:fs";
 import path from "node:path";
 import express, { type Express, type Request, type Response } from "express";
 import { LoginThrottle } from "./auth.js";
-import type { GatewayStore } from "./gateway-store.js";
+import { isGatewayKey, type GatewayStore } from "./gateway-store.js";
 import { trimTrailingSlashes } from "./text-util.js";
 
 /**
- * OAuth 2.1 authorization server for the remote MCP endpoint, so Cloak can be added as a custom
+ * OAuth 2.1 authorization server for the remote MCP endpoint, so Swaparang can be added as a custom
  * connector in Claude.ai / Claude Desktop, ChatGPT and any MCP client that signs in with OAuth.
  *
  *   discovery     /.well-known/oauth-protected-resource, /.well-known/oauth-authorization-server
  *   registration  POST /oauth/register (dynamic client registration, RFC 7591)
- *   authorize     GET  /oauth/authorize -> Cloak sign-in, then a consent screen (PKCE S256 required)
+ *   authorize     GET  /oauth/authorize -> Swaparang sign-in, then a consent screen (PKCE S256 required)
  *   token         POST /oauth/token (authorization_code, refresh_token with rotation)
  *   revoke        POST /oauth/revoke
  *
- * The access token IS a normal Cloak key (ck_...) created for the signed-in user and named after the
+ * The access token IS a normal Swaparang key (swp_...) created for the signed-in user and named after the
  * client, so quotas, metering, audit and revocation (Gateway card) apply unchanged.
  */
 
@@ -29,7 +29,7 @@ export interface OAuthDeps {
   filePath?: string;
   /** sign-in buttons for identity providers (Google, GitHub, OIDC), shown first on the sign-in page */
   ssoProviders?: Array<{ label: string; startPath: string }>;
-  /** public origin override, e.g. https://cloak.example.com (default: from the request) */
+  /** public origin override, e.g. https://swaparang.example.com (default: from the request) */
   publicUrl?: string;
 }
 
@@ -111,13 +111,13 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
   const throttle = new LoginThrottle();
   const form = express.urlencoded({ extended: false, limit: "20kb" });
 
-  const origin = (req: Request) => trimTrailingSlashes(deps.publicUrl || process.env.CLOAK_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
+  const origin = (req: Request) => trimTrailingSlashes(deps.publicUrl || process.env.SWAPARANG_PUBLIC_URL || `${req.protocol}://${req.get("host")}`);
   const oauthError = (res: Response, status: number, error: string, description: string) => res.status(status).json({ error, error_description: description });
 
   // ------------------------------------------------------------- discovery
   const protectedResource = (req: Request, res: Response) => {
     const o = origin(req);
-    res.json({ resource: `${o}/mcp`, authorization_servers: [o], bearer_methods_supported: ["header"], scopes_supported: ["mcp"], resource_name: "Cloaky privacy layer" });
+    res.json({ resource: `${o}/mcp`, authorization_servers: [o], bearer_methods_supported: ["header"], scopes_supported: ["mcp"], resource_name: "Swaparang privacy layer" });
   };
   app.get("/.well-known/oauth-protected-resource", protectedResource);
   app.get("/.well-known/oauth-protected-resource/mcp", protectedResource);
@@ -152,7 +152,7 @@ export function mountOAuth(app: Express, deps: OAuthDeps): { origin: (req: Reque
     if (Object.keys(clients).length >= 2000) return oauthError(res, 400, "invalid_client_metadata", "Client limit reached.");
     const method = b.token_endpoint_auth_method === "client_secret_post" || b.token_endpoint_auth_method === "client_secret_basic" ? b.token_endpoint_auth_method : "none";
     const client: Client = {
-      client_id: `cloak_client_${crypto.randomBytes(12).toString("hex")}`,
+      client_id: `swaparang_client_${crypto.randomBytes(12).toString("hex")}`,
       client_name: String(b.client_name ?? "MCP client").replace(/[\u0000-\u001f]/g, "").slice(0, 80) || "MCP client",
       redirect_uris: uris as string[],
       token_endpoint_auth_method: method,
@@ -210,8 +210,8 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
       const buttons = sso
         .map((b) => `<div class="row"><a class="btn${sso.length === 1 ? " primary" : ""}" style="flex:1;text-align:center;text-decoration:none" href="${esc(b.startPath)}?return=${encodeURIComponent(req.originalUrl)}">${esc(b.label)}</a></div>`)
         .join("");
-      res.send(page("Sign in to Cloaky", `<h1>Sign in to Cloaky</h1><p><b>${esc(p.client.client_name)}</b> wants to use Cloaky on your behalf.</p>
-${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Cloaky password</p>` : ""}
+      res.send(page("Sign in to Swaparang", `<h1>Sign in to Swaparang</h1><p><b>${esc(p.client.client_name)}</b> wants to use Swaparang on your behalf.</p>
+${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Swaparang password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
 <p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
 <script src="/oauth-login.js"></script>`));
@@ -235,7 +235,7 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
     const hidden = Object.entries({ client_id: p.client.client_id, redirect_uri: p.redirectUri, code_challenge: p.challenge, state: p.state ?? "", resource: p.resource ?? "", csrf })
       .map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join("");
     res.send(page("Allow access", `<h1>Allow ${esc(p.client.client_name)}?</h1>
-<p>Signed in as <b>${esc(user.username)}</b>. It will get its own Cloaky key on your account: your monthly quota applies, its calls are metered, and you can revoke it any time on the Gateway card.</p>
+<p>Signed in as <b>${esc(user.username)}</b>. It will get its own Swaparang key on your account: your monthly quota applies, its calls are metered, and you can revoke it any time on the Gateway card.</p>
 <p>Personal data in your files and in its tool results is swapped for fakes before the AI sees it.</p>
 <p>You'll return to <code>${esc(back.protocol === "https:" || back.protocol === "http:" ? back.host : back.protocol)}</code>.</p>
 <form method="post" action="/oauth/authorize">${hidden}<div class="row"><button name="decision" value="deny" type="submit">Deny</button><button class="primary" name="decision" value="allow" type="submit">Allow</button></div></form>`));
@@ -290,7 +290,7 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
     return client;
   };
 
-  /** A fresh Cloak key for the user (the access token) plus a rotating refresh token */
+  /** A fresh Swaparang key for the user (the access token) plus a rotating refresh token */
   const issue = (client: Client, userId: string, role: string) => {
     const conn = deps.store.usableConnections(userId)[0];
     if (!conn) throw new Error("no_connection");
@@ -349,7 +349,7 @@ ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a 
     if (!client) return oauthError(res, 401, "invalid_client", "Unknown client.");
     const token = String(b.token ?? "");
     const r = refreshes.find((x) => x.hash === sha256(token) && x.clientId === client.client_id);
-    const k = token.startsWith("ck_") ? deps.store.verifyKey(token) : r ? deps.store.verifyKeyById(r.keyId) : undefined;
+    const k = isGatewayKey(token) ? deps.store.verifyKey(token) : r ? deps.store.verifyKeyById(r.keyId) : undefined;
     if (k && (r || refreshes.some((x) => x.keyId === k.id && x.clientId === client.client_id))) {
       try {
         deps.store.revokeKey({ id: k.owner, role: "user" }, k.id);

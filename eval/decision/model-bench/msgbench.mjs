@@ -1,12 +1,12 @@
-// Whole messages through Cloak's own detector (several words asked at once), timed per message.
-// Inside the cloak container: URL=http://llamacpp:8080/v1 CONC=1 CLOAK_DECISION_MODEL=<name> node msgbench.mjs (reads /tmp/bench/dev.json)
+// Whole messages through Swaparang's own detector (several words asked at once), timed per message.
+// Inside the cloak container: URL=http://llamacpp:8080/v1 CONC=1 SWAPARANG_DECISION_MODEL=<name> node msgbench.mjs (reads /tmp/bench/dev.json)
 import fs from "node:fs";
 const { makeDecider, decisionTextDetector } = await import("/app/dist/decision.js");
 const { cases } = JSON.parse(fs.readFileSync("/tmp/bench/dev.json", "utf8"));
 const texts = [...new Set(cases.map((c) => c.text))];
 const msgs = [];
 for (let i = 0; i + 3 <= texts.length && msgs.length < 20; i += 3) msgs.push(texts.slice(i, i + 3).join(" "));
-const decide = makeDecider({ baseUrl: process.env.URL, model: process.env.CLOAK_DECISION_MODEL, method: "logprobs", timeoutMs: 120000 });
+const decide = makeDecider({ baseUrl: process.env.URL, model: process.env.SWAPARANG_DECISION_MODEL, method: "logprobs", timeoutMs: 120000 });
 let n = 0;
 const detect = decisionTextDetector(decide, {
   threshold: 0.855,

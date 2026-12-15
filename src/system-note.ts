@@ -6,14 +6,14 @@
  * once the real value is put back. Fixed text, always first: providers that cache prompt prefixes
  * keep hitting their cache.
  *
- * CLOAK_SYSTEM_PROMPT: unset = the default below; "off" = none; any other text replaces it.
+ * SWAPARANG_SYSTEM_PROMPT: unset = the default below; "off" = none; any other text replaces it.
  */
 export const DEFAULT_SYSTEM_NOTE =
   "Privacy note from the gateway: some names, email addresses, phone numbers, IDs and similar values in this conversation are consistent stand-ins for the real ones. " +
   "Treat each one as the real value, copy it exactly as written whenever you use it, and don't comment on whether it looks like a placeholder, test or example value.";
 
 export function systemNoteFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const v = env.CLOAK_SYSTEM_PROMPT;
+  const v = env.SWAPARANG_SYSTEM_PROMPT;
   if (v === undefined || !v.trim()) return DEFAULT_SYSTEM_NOTE;
   if (/^(off|none|false|0)$/i.test(v.trim())) return undefined;
   return v.trim().replace(/\\n/g, "\n");

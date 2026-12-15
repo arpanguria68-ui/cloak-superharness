@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * cloak-chat: a terminal chat harness with Cloak built in. Everything you type is cloaked on this
- * machine before it goes to the model: Cloak's rules first, then (optionally) a local decision
+ * swaparang-chat: a terminal chat harness with Swaparang built in. Everything you type is cloaked on this
+ * machine before it goes to the model: Swaparang's rules first, then (optionally) a local decision
  * model that judges the words the rules didn't catch, SemIf-style (one pass per word, a probability
- * that it is personal data and what kind). The model can read and write files through Cloak's own
+ * that it is personal data and what kind). The model can read and write files through Swaparang's own
  * MCP tools, run in this process on the same vault, so fakes stay consistent between what you type
  * and what the files hold. Replies are shown with the real values restored; the provider only ever
  * sees stand-ins.
  *
- *   cloak-chat --base-url https://api.deepseek.com --model deepseek-chat \
+ *   swaparang-chat --base-url https://api.deepseek.com --model deepseek-chat \
  *              --decision-url http://localhost:1234/v1 --decision-model qwen/qwen3.5-9b --root ./exports
  *
  * Provider key: LLM_API_KEY (or OPENAI_API_KEY). Commands inside: /help.
  */
+import "./legacy-names.js"; // first: old CLOAK_* settings are adopted before any module reads its own
 import crypto from "node:crypto";
+import { pathOrLegacy } from "./legacy-names.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,21 +24,21 @@ import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { CloakState } from "./cache.js";
+import { SwaparangState } from "./cache.js";
 import { parseProfiles, setComplianceProfiles } from "./compliance.js";
 import { decodeText } from "./decoder.js";
 import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
 import { encodeText } from "./encoder.js";
 import { DEFAULT_RULES, evaluateText } from "./guardrails.js";
-import { createCloakMcpServer } from "./mcp.js";
+import { createSwaparangMcpServer } from "./mcp.js";
 import { isPrivateEndpoint, textModelSeeder, type TextDetector } from "./text-model.js";
 import { combineDetectors } from "./prompt-models.js";
 import { blockGuardRules, describeUserRules, hiddenWordsTableSeeder, hideDetector, keepFilter, loadUserRules, type UserRules } from "./user-rules.js";
 
 const VERSION = "0.2.0";
-const HELP = `cloak-chat ${VERSION}: a terminal chat with Cloaky built in
+const HELP = `swaparang-chat ${VERSION}: a terminal chat with Swaparang built in
 
-Usage: cloak-chat [options]
+Usage: swaparang-chat [options]
 
 Model (any OpenAI-compatible chat endpoint; key from LLM_API_KEY or OPENAI_API_KEY):
   --base-url <url>        Provider endpoint (default LLM_BASE_URL, OPENAI_BASE_URL)
@@ -47,14 +49,14 @@ Local decision model (SemIf-style; judges words the rules didn't cloak):
   --decision-model <id>   Model on that server
   --decision-method <m>   auto (default) | logprobs | json
   --threshold <p>         Cloak a word when P(personal) >= p (default 0.3)
-  --rules <file>          Your rules (cloak-rules.md or .json): words to hide, keep, block, and
-                          guidance for the decision model. Default: CLOAK_RULES_FILE
+  --rules <file>          Your rules (swaparang-rules.md or .json): words to hide, keep, block, and
+                          guidance for the decision model. Default: SWAPARANG_RULES_FILE
   --allow-remote-decision Allow a decision server that isn't on this machine or a private network
 
 Files and vault:
-  --root <folder>         Folder the model may read with cloak_file and write with reveal_to_file (repeatable)
-  --vault <file>          Encrypted vault (default ~/.cloak/chat/vault.enc; key file next to it,
-                          or CLOAK_CHAT_PASSPHRASE)
+  --root <folder>         Folder the model may read with swaparang_file and write with reveal_to_file (repeatable)
+  --vault <file>          Encrypted vault (default ~/.swaparang/chat/vault.enc; key file next to it,
+                          or SWAPARANG_CHAT_PASSPHRASE)
   --profile <list>        Compliance profiles, e.g. HIPAA,GDPR
 
 Non-interactive:
@@ -65,7 +67,7 @@ Inside the chat: /help /cloaked /why /tools /stats /reset /exit`;
 
 const COMMANDS = `/cloaked  show the last message and reply exactly as the provider saw them
 /why      what the decision model judged in your last message (word, P(personal), kind, method, time)
-/tools    the Cloaky tools the model can use
+/tools    the Swaparang tools the model can use
 /stats    vault size, decision method, totals
 /reset    start a new conversation (the vault and its fakes stay)
 /exit     quit`;
@@ -87,7 +89,7 @@ interface Args {
 }
 
 function fail(msg: string): never {
-  console.error(`cloak-chat: ${msg}`);
+  console.error(`swaparang-chat: ${msg}`);
   process.exit(2);
 }
 
@@ -129,16 +131,16 @@ function expandHome(p: string): string {
   return p === "~" || p.startsWith("~/") || p.startsWith("~\\") ? path.join(os.homedir(), p.slice(1)) : p;
 }
 
-/** CLOAK_CHAT_PASSPHRASE, else a random key file next to the vault (created once, mode 0600) */
+/** SWAPARANG_CHAT_PASSPHRASE, else a random key file next to the vault (created once, mode 0600) */
 function vaultPassphrase(vaultPath: string): string {
-  const env = process.env.CLOAK_CHAT_PASSPHRASE;
+  const env = process.env.SWAPARANG_CHAT_PASSPHRASE;
   if (env) {
-    if (env.length < 16) fail("CLOAK_CHAT_PASSPHRASE must be at least 16 characters.");
+    if (env.length < 16) fail("SWAPARANG_CHAT_PASSPHRASE must be at least 16 characters.");
     return env;
   }
   const keyFile = path.join(path.dirname(vaultPath), "vault.key");
   if (fs.existsSync(keyFile)) return fs.readFileSync(keyFile, "utf8").trim();
-  if (fs.existsSync(vaultPath)) fail(`${vaultPath} exists but ${keyFile} is missing; set CLOAK_CHAT_PASSPHRASE.`);
+  if (fs.existsSync(vaultPath)) fail(`${vaultPath} exists but ${keyFile} is missing; set SWAPARANG_CHAT_PASSPHRASE.`);
   const key = crypto.randomBytes(32).toString("hex");
   fs.writeFileSync(keyFile, key, { mode: 0o600 });
   return key;
@@ -149,7 +151,7 @@ type Msg = { role: string; content: string | null; tool_calls?: Array<{ id: stri
 const SYSTEM =
   "You are a helpful assistant. Personal data in this conversation has been replaced with consistent, realistic stand-ins by a privacy layer: " +
   "treat the names, numbers and emails you see as real and use them as they are; never ask for the real values. " +
-  "You can read files only with the Cloaky tools (list_files, inspect_file, cloak_file). To give the user a file with the real values, use reveal_to_file.";
+  "You can read files only with the Swaparang tools (list_files, inspect_file, swaparang_file). To give the user a file with the real values, use reveal_to_file.";
 
 export interface ChatSession {
   send(text: string): Promise<{ reply: string; cloakedIn: string; cloakedOut: string; traces: DecisionTrace[]; toolCalls: string[]; decisionError?: string }>;
@@ -161,7 +163,7 @@ export interface ChatSession {
 
 /** The harness without the terminal: used by the REPL and by tests */
 export async function createChatSession(opts: {
-  state: CloakState;
+  state: SwaparangState;
   baseUrl: string;
   model: string;
   apiKey?: string;
@@ -182,10 +184,10 @@ export async function createChatSession(opts: {
   if (opts.decider) parts.push({ detect: decisionTextDetector(opts.decider, { threshold: opts.threshold, onTrace: (t) => (lastTraces = t), guidance: opts.rules?.guidance, skip: isKept }) });
   const seed = parts.length ? textModelSeeder(combineDetectors(parts), { onError: (e) => (lastError = e.message) }) : undefined;
   const blockRules = blockGuardRules(opts.rules);
-  const server = createCloakMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "cloak-chat", textModel: seed, tableSeeder: hiddenWordsTableSeeder(() => opts.rules) });
+  const server = createSwaparangMcpServer({ state: opts.state, roots: opts.roots ?? [], rules: [...DEFAULT_RULES, ...blockRules], version: VERSION, actor: "swaparang-chat", textModel: seed, tableSeeder: hiddenWordsTableSeeder(() => opts.rules) });
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   await server.connect(serverSide);
-  const mcp = new Client({ name: "cloak-chat", version: VERSION });
+  const mcp = new Client({ name: "swaparang-chat", version: VERSION });
   await mcp.connect(clientSide);
   const mcpTools = (await mcp.listTools()).tools;
   const tools = mcpTools.map((t) => ({ type: "function", function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema ?? { type: "object", properties: {} } } }));
@@ -285,18 +287,18 @@ async function main() {
   }
   const roots = a.roots.map((r) => path.resolve(expandHome(r)));
   for (const r of roots) if (!fs.existsSync(r) || !fs.statSync(r).isDirectory()) fail(`--root ${r} is not a folder`);
-  const vaultPath = path.resolve(expandHome(a.vault ?? process.env.CLOAK_CHAT_VAULT ?? path.join(os.homedir(), ".cloak", "chat", "vault.enc")));
+  const vaultPath = path.resolve(expandHome(a.vault ?? process.env.SWAPARANG_CHAT_VAULT ?? path.join(pathOrLegacy(path.join(os.homedir(), ".swaparang", "chat"), path.join(os.homedir(), ".cloak", "chat")), "vault.enc")));
   fs.mkdirSync(path.dirname(vaultPath), { recursive: true });
-  const state = new CloakState({ persistPath: vaultPath, persistPassphrase: vaultPassphrase(vaultPath) });
+  const state = new SwaparangState({ persistPath: vaultPath, persistPassphrase: vaultPassphrase(vaultPath) });
 
   let decider: ReturnType<typeof makeDecider> | undefined;
   if (a.decisionUrl) {
     if (!a.decisionModel) fail("--decision-url needs --decision-model");
     // the decision model reads your message before it is cloaked: keep it on this machine
     if (!a.allowRemoteDecision && !isPrivateEndpoint(a.decisionUrl)) fail(`the decision server ${new URL(a.decisionUrl).host} is not on this machine or a private network; it would read your messages before they are cloaked. Use --allow-remote-decision if you trust it.`);
-    decider = makeDecider({ baseUrl: a.decisionUrl, model: a.decisionModel, method: a.decisionMethod, apiKey: process.env.CLOAK_DECISION_KEY });
+    decider = makeDecider({ baseUrl: a.decisionUrl, model: a.decisionModel, method: a.decisionMethod, apiKey: process.env.SWAPARANG_DECISION_KEY });
   }
-  const rulesFile = a.rules ?? process.env.CLOAK_RULES_FILE;
+  const rulesFile = a.rules ?? process.env.SWAPARANG_RULES_FILE;
   let userRules: UserRules | undefined;
   if (rulesFile) {
     try {
@@ -314,7 +316,7 @@ async function main() {
     log.push(s);
     fs.writeFileSync(a.transcript, log.join("\n"));
   };
-  record(`# cloak-chat transcript\n\nmodel: ${model} at ${new URL(baseUrl).host}\ndecision: ${decider ? `${a.decisionModel} (${a.decisionMethod})` : "off"}\n`);
+  record(`# swaparang-chat transcript\n\nmodel: ${model} at ${new URL(baseUrl).host}\ndecision: ${decider ? `${a.decisionModel} (${a.decisionMethod})` : "off"}\n`);
 
   let last: Awaited<ReturnType<ChatSession["send"]>> | undefined;
   const turn = async (text: string) => {
@@ -325,7 +327,7 @@ async function main() {
       return;
     }
     const found = last.traces.filter((t) => t.pPersonal >= a.threshold).length;
-    if (last.decisionError) console.log(`  [decision model failed: ${last.decisionError}; only Cloaky's rules cloaked this message]`);
+    if (last.decisionError) console.log(`  [decision model failed: ${last.decisionError}; only Swaparang's rules cloaked this message]`);
     if (decider) console.log(`  [decision model: ${found} of ${last.traces.length} words cloaked${last.traces[0] ? `, ${last.traces[0].method}` : ""}${last.toolCalls.length ? ` · tools: ${last.toolCalls.join(", ")}` : ""}]`);
     else if (last.toolCalls.length) console.log(`  [tools: ${last.toolCalls.join(", ")}]`);
     console.log(`\n${last.reply}\n`);
@@ -341,7 +343,7 @@ async function main() {
     return;
   }
 
-  console.log(`cloak-chat ${VERSION} · ${model} at ${new URL(baseUrl).host} · decision ${decider ? a.decisionModel : "off"} · ${roots.length} shared folder(s)`);
+  console.log(`swaparang-chat ${VERSION} · ${model} at ${new URL(baseUrl).host} · decision ${decider ? a.decisionModel : "off"} · ${roots.length} shared folder(s)`);
   console.log("Everything you type is cloaked before it leaves this machine. /help for commands.\n");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
   rl.setPrompt("you> ");

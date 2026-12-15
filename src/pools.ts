@@ -6,8 +6,8 @@ import fs from "node:fs";
  * the vault salt and the real value), so the same person keeps the same fake. The pools only widen
  * the range of fakes; nothing here ever sees a real value.
  *
- *   CLOAK_FAKE_LOCALES=in,us,gb,de   which built-in locales to draw from (default "in"; "global" = all)
- *   CLOAK_FAKE_POOLS=pools.json      extra pools, e.g. made by scripts/expand-fake-pools.ts with a local model
+ *   SWAPARANG_FAKE_LOCALES=in,us,gb,de   which built-in locales to draw from (default "in"; "global" = all)
+ *   SWAPARANG_FAKE_POOLS=pools.json      extra pools, e.g. made by scripts/expand-fake-pools.ts with a local model
  */
 
 export interface FakePools {
@@ -122,7 +122,7 @@ export function cleanPool(xs: unknown): string[] {
 
 /** Merge the configured built-in locales and the optional pool file onto the base (Indian) pools */
 export function resolvePools(base: FakePools, env: NodeJS.ProcessEnv = process.env): FakePools {
-  const raw = (env.CLOAK_FAKE_LOCALES ?? "in").toLowerCase().split(/[,\s]+/).filter(Boolean);
+  const raw = (env.SWAPARANG_FAKE_LOCALES ?? "in").toLowerCase().split(/[,\s]+/).filter(Boolean);
   const locales = raw.includes("global") ? ["in", ...Object.keys(BUILTIN_POOLS)] : raw;
   const out: FakePools = { first: [], last: [], streets: [], companies: [...base.companies], cities: [] };
   const add = (p: Partial<FakePools>) => {
@@ -132,13 +132,13 @@ export function resolvePools(base: FakePools, env: NodeJS.ProcessEnv = process.e
   };
   if (locales.includes("in") || locales.length === 0) add({ first: base.first, last: base.last, streets: base.streets, cities: base.cities });
   for (const l of locales) if (BUILTIN_POOLS[l]) add(BUILTIN_POOLS[l]);
-  const file = env.CLOAK_FAKE_POOLS;
+  const file = env.SWAPARANG_FAKE_POOLS;
   if (file) {
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, Partial<FakePools>>;
       for (const [locale, pool] of Object.entries(parsed)) if (locales.includes(locale) || raw.includes("global") || !BUILTIN_POOLS[locale]) add(pool);
     } catch (err) {
-      console.error(`[cloak] Ignoring fake pool file ${file}: ${(err as Error).message}`);
+      console.error(`[swaparang] Ignoring fake pool file ${file}: ${(err as Error).message}`);
     }
   }
   // never leave a pool empty (an unknown locale falls back to the base pools)

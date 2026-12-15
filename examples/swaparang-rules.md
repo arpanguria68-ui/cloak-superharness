@@ -1,7 +1,7 @@
-# Cloaky rules
+# Swaparang rules
 
-Your own rules for Cloaky. Point Cloaky at this file with `CLOAK_RULES_FILE=examples/cloak-rules.md`
-(or `cloak-chat --rules examples/cloak-rules.md`) and restart it. Only the four headings below are
+Your own rules for Swaparang. Point Swaparang at this file with `SWAPARANG_RULES_FILE=examples/swaparang-rules.md`
+(or `swaparang-chat --rules examples/swaparang-rules.md`) and restart it. Only the four headings below are
 read; everything else, like this paragraph, is ignored.
 
 ## Hide
@@ -21,7 +21,7 @@ Words the local models should never hide, such as your own product names. The bu
 (emails, phone numbers, IDs...) still apply to them.
 
 - Northwind
-- Cloaky
+- Swaparang
 
 ## Block
 

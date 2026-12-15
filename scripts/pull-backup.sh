@@ -13,7 +13,7 @@
 set -euo pipefail
 
 HOST="${1:?usage: pull-backup.sh user@server [dest_dir] [ssh_key]}"
-DEST="${2:-$HOME/cloak-backups}"
+DEST="${2:-$HOME/swaparang-backups}"
 KEY="${3:-$HOME/.ssh/cloak_vm}"
 REMOTE_DIR="${BACKUP_DIR:-/var/backups/cloak}"
 SSH=(ssh -i "$KEY" -o ConnectTimeout=15 "$HOST")
@@ -41,7 +41,7 @@ for f in users.json gateway.json; do
     || fail "vault/$f is not valid JSON"
 done
 [ -s "$WORK/env" ] || fail ".env missing"
-grep -q '^CLOAK_VAULT_PASSPHRASE=.\+' "$WORK/env" || fail ".env has no CLOAK_VAULT_PASSPHRASE"
+grep -qE '^(SWAPARANG|CLOAK)_VAULT_PASSPHRASE=.+' "$WORK/env" || fail ".env has no SWAPARANG_VAULT_PASSPHRASE"
 FILES="$(find "$WORK/vault" -type f | wc -l | tr -d ' ')"
 echo "restore test ok: $FILES vault files, .env with passphrase, made $(cat "$WORK/created" 2>/dev/null), commit $(cut -c1-7 "$WORK/commit" 2>/dev/null)"
 [ "$AGE_H" -le 26 ] || { echo "WARNING: newest backup is $AGE_H hours old: is the cron job running?" >&2; exit 2; }

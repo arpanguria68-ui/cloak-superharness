@@ -50,7 +50,7 @@ impl Mcp {
     fn tools() -> Value {
         json!({"tools": [
             {
-                "name": "cloak_file",
+                "name": "swaparang_file",
                 "description": "Read a text file from the shared folder and return it with personal data (emails, phones, card and ID numbers, your listed names) swapped for consistent stand-ins. Credentials are removed. Use this instead of reading the file directly.",
                 "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "file path, relative to the shared folder"}}, "required": ["path"]}
             },
@@ -60,7 +60,7 @@ impl Mcp {
                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "path": {"type": "string"}}, "required": ["text", "path"]}
             },
             {
-                "name": "cloak_status",
+                "name": "swaparang_status",
                 "description": "How many stand-ins this session holds, and the shared folder.",
                 "inputSchema": {"type": "object", "properties": {}}
             }
@@ -70,7 +70,7 @@ impl Mcp {
     fn call(&mut self, name: &str, args: &Value) -> Value {
         let arg = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         match name {
-            "cloak_file" => {
+            "swaparang_file" | "cloak_file" => {
                 let p = match self.inside(&arg("path"), true) {
                     Ok(p) => p,
                     Err(e) => return tool_error(e),
@@ -100,7 +100,7 @@ impl Mcp {
                     Err(e) => tool_error(e.to_string()),
                 }
             }
-            "cloak_status" => text(format!("{} stand-ins in this session; shared folder {}", self.vault.len(), self.root.display())),
+            "swaparang_status" | "cloak_status" => text(format!("{} stand-ins in this session; shared folder {}", self.vault.len(), self.root.display())),
             _ => tool_error(format!("unknown tool {name}")),
         }
     }
@@ -114,7 +114,7 @@ impl Mcp {
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cloak-lite", "version": env!("CARGO_PKG_VERSION")}
+                "serverInfo": {"name": "swaparang-lite", "version": env!("CARGO_PKG_VERSION")}
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(Self::tools()),

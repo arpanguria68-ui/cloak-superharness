@@ -1,4 +1,4 @@
-"""Asks Cactus Needle 3 Cloak's two questions (yes/no, then the kind for a yes), worded as in
+"""Asks Cactus Needle 3 Swaparang's two questions (yes/no, then the kind for a yes), worded as in
 src/decision.ts. python bench-needle-yesno.py cases.json > needle-yesno.json
 Needle only calls tools: each question is one tool with a fixed choice, in its own agent."""
 import json

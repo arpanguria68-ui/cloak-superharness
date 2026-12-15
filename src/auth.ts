@@ -216,7 +216,7 @@ export class UserStore {
   }
 }
 
-export const SESSION_COOKIE = "cloak_sid";
+export const SESSION_COOKIE = "swaparang_sid";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 /**

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-/** cloak-mcp settings: command-line flags combined with an administrator policy file */
+/** swaparang-mcp settings: command-line flags combined with an administrator policy file */
 
 export interface Settings {
   roots: string[];

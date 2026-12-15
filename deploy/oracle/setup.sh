@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Cloak on an Oracle Cloud Always Free Ampere A1 VM (Ubuntu 22.04 / 24.04, ARM64).
+# Swaparang on an Oracle Cloud Always Free Ampere A1 VM (Ubuntu 22.04 / 24.04, ARM64).
 #
 #   sudo ./setup.sh                          # HTTPS at <public-ip>.sslip.io
-#   sudo ./setup.sh cloak.example.com you@example.com
+#   sudo ./setup.sh swaparang.example.com you@example.com
 #   SKIP_INSTALL=1 ./setup.sh localhost      # any Docker host: skip installing Docker and the VM firewall
 #
 # Installs Docker from Ubuntu's repositories, opens ports 80/443 in the VM firewall, writes .env with
@@ -54,24 +54,25 @@ if [ ! -f .env ]; then
   fi
   ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)"
   sed -i \
-    -e "s|^CLOAK_DOMAIN=.*|CLOAK_DOMAIN=${DOMAIN}|" \
+    -e "s|^SWAPARANG_DOMAIN=.*|SWAPARANG_DOMAIN=${DOMAIN}|" \
     -e "s|^ACME_EMAIL=.*|ACME_EMAIL=${EMAIL}|" \
-    -e "s|^CLOAK_VAULT_PASSPHRASE=.*|CLOAK_VAULT_PASSPHRASE=$(openssl rand -hex 32)|" \
-    -e "s|^CLOAK_GATEWAY_SECRET=.*|CLOAK_GATEWAY_SECRET=$(openssl rand -hex 32)|" \
-    -e "s|^CLOAK_ADMIN_PASSWORD=.*|CLOAK_ADMIN_PASSWORD=${ADMIN_PASSWORD}|" \
+    -e "s|^SWAPARANG_VAULT_PASSPHRASE=.*|SWAPARANG_VAULT_PASSPHRASE=$(openssl rand -hex 32)|" \
+    -e "s|^SWAPARANG_GATEWAY_SECRET=.*|SWAPARANG_GATEWAY_SECRET=$(openssl rand -hex 32)|" \
+    -e "s|^SWAPARANG_ADMIN_PASSWORD=.*|SWAPARANG_ADMIN_PASSWORD=${ADMIN_PASSWORD}|" \
     .env
   echo "    Wrote .env for https://${DOMAIN}"
   echo "    First admin: user 'admin', password: ${ADMIN_PASSWORD}"
   echo "    (shown once; it is also in .env until you remove it after signing in)"
 else
   echo "    Keeping the existing .env"
-  DOMAIN="$(grep -E '^CLOAK_DOMAIN=' .env | cut -d= -f2-)"
+  DOMAIN="$(grep -E '^(SWAPARANG|CLOAK)_DOMAIN=' .env | head -1 | cut -d= -f2-)"
 fi
 # Secrets for the optional Keycloak sign-in and vLLM profiles: filled only where the line is present and blank
 sed -i \
   -e "s|^KEYCLOAK_DB_PASSWORD=$|KEYCLOAK_DB_PASSWORD=$(openssl rand -hex 24)|" \
   -e "s|^KEYCLOAK_ADMIN_PASSWORD=$|KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-20)|" \
   -e "s|^CLOAK_OIDC_CLIENT_SECRET=$|CLOAK_OIDC_CLIENT_SECRET=$(openssl rand -hex 32)|" \
+  -e "s|^SWAPARANG_OIDC_CLIENT_SECRET=$|SWAPARANG_OIDC_CLIENT_SECRET=$(openssl rand -hex 32)|" \
   .env
 mkdir -p data/vault
 # The container runs as the unprivileged node user (uid 1000)
@@ -87,13 +88,13 @@ kill "$LOGS" 2>/dev/null || true
 
 cat <<EOF
 
-Cloaky is starting at https://${DOMAIN}
+Swaparang is starting at https://${DOMAIN}
   Web app + Gateway card:   https://${DOMAIN}/
   OpenAI-compatible API:    https://${DOMAIN}/v1        (key: create on the Gateway card)
-  Remote MCP:               https://${DOMAIN}/mcp       (Authorization: Bearer <ck_ key>)
+  Remote MCP:               https://${DOMAIN}/mcp       (Authorization: Bearer <swp_ key>)
   Usage for a key:          https://${DOMAIN}/v1/usage
 Status: docker compose ps     Logs: docker compose logs -f cloak
 
-After signing in, create a Cloaky key on the Gateway card and run the safe post-deploy check:
-  docker compose exec -e CLOAK_CHECK_KEY=ck_... cloak node scripts/post-deploy-check.mjs https://${DOMAIN}
+After signing in, create a Swaparang key on the Gateway card and run the safe post-deploy check:
+  docker compose exec -e SWAPARANG_CHECK_KEY=swp_... cloak node scripts/post-deploy-check.mjs https://${DOMAIN}
 EOF

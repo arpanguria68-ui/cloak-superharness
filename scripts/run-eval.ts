@@ -31,7 +31,7 @@ const arg = (name: string, fallback?: string) => {
   return i > 0 ? process.argv[i + 1] : fallback;
 };
 const providerKind = arg("provider", "mock")!;
-const model = arg("model", providerKind === "lmstudio" ? "google/gemma-4-e4b" : "cloak-echo-sim-v1")!;
+const model = arg("model", providerKind === "lmstudio" ? "google/gemma-4-e4b" : "swaparang-echo-sim-v1")!;
 const variants = arg("variants", "v1,v2,v3")!.split(",") as Array<"v1" | "v2" | "v3">;
 const only = arg("cases")?.split(",");
 const useModelGuard = process.argv.includes("--no-model-guard") ? false : providerKind === "lmstudio";
@@ -119,7 +119,7 @@ interface CaseResult {
 }
 
 async function runVariant(variant: "v1" | "v2" | "v3"): Promise<CaseResult[]> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloak-eval-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swaparang-eval-"));
   const guardFile = path.join(dir, "guardrails.json");
   const rules = DEFAULT_RULES.map((r) => (r.detector === "llm_injection" ? { ...r, enabled: useModelGuard } : r));
   fs.writeFileSync(guardFile, JSON.stringify({ version: 2, rules, userRules: {} }));

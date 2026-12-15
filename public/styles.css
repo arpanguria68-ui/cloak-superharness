@@ -1,4 +1,4 @@
-/* Cloak dashboard. Light and dark themes share one set of roles; data-theme on <html> overrides the system setting. */
+/* Swaparang dashboard. Light and dark themes share one set of roles; data-theme on <html> overrides the system setting. */
 :root {
   color-scheme: light;
   --bg: #f5f6f8;
@@ -94,7 +94,7 @@ code { font-family: var(--mono); }
   background: var(--accent); color: var(--accent-ink);
   padding: 5px 8px; border-radius: 6px;
 }
-.brand-name { font-weight: 600; font-size: 14px; color: var(--text); }
+.brand-name { font-weight: 600; font-size: 13px; line-height: 1.2; color: var(--text); }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-group { font-size: 11px; font-weight: 600; color: var(--muted); padding: 12px 10px 4px; }
 .nav-item {

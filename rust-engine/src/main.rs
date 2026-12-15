@@ -1,4 +1,4 @@
-use cloak_rust_engine::{benchmark_rows, RustVault};
+use swaparang_rust_engine::{benchmark_rows, RustVault};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -32,7 +32,7 @@ fn main() {
 
     let addr = std::env::var("RUST_ENGINE_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".to_string());
     let listener = TcpListener::bind(&addr).expect("failed to bind Rust engine port");
-    println!("Cloak Rust engine listening on http://{addr}");
+    println!("Swaparang Rust engine listening on http://{addr}");
     let mut vault = RustVault::new("cloak-rust-session");
 
     for stream in listener.incoming().flatten() {

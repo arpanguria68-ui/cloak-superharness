@@ -1,4 +1,4 @@
-# Cloak OCR sidecar. OCR_ENGINE=mirage (default, Cactus Mirage) or rapid (RapidOCR: PP-OCR models on
+# Swaparang OCR sidecar. OCR_ENGINE=mirage (default, Cactus Mirage) or rapid (RapidOCR: PP-OCR models on
 # ONNX Runtime; PaddlePaddle itself crashes on ARM servers). Both are installed, with their weights
 # fetched at build time (into the service user's cache) so it needs no network when it runs.
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016

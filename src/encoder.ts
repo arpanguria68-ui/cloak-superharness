@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
 import crypto from "node:crypto";
-import { CloakState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
+import { SwaparangState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
@@ -116,7 +116,7 @@ function mapLocalWords(words: string[], map: Map<string, string>): string[] | nu
  * "Meera Iyer" became "Pallavi Dubey" gives "pallavi.dubey". Without it the model saw "Pallavi Dubey
  * (harsh.mukherjee@example.org)", two people, and said the address didn't match the name.
  */
-function emailLocalFromKnownName(email: string, state: CloakState): string | null {
+function emailLocalFromKnownName(email: string, state: SwaparangState): string | null {
   const parts = emailLocalParts(email);
   if (!parts) return null;
   // the closest name wins: one with as many words as the address, then the shortest ("Tanvi Shah"
@@ -136,7 +136,7 @@ function emailLocalFromKnownName(email: string, state: CloakState): string | nul
 
 /** The other way round: a name whose address was cloaked first takes its stand-in from that address's
  *  stand-in ("meera.iyer@…" -> "pallavi.dubey@…" makes "Meera Iyer" "Pallavi Dubey") */
-function nameFromKnownEmail(name: string, state: CloakState): string | null {
+function nameFromKnownEmail(name: string, state: SwaparangState): string | null {
   const real = nameWords(name);
   if (real.length < 2) return null;
   for (const rec of state.vault.allRecords()) {
@@ -163,7 +163,7 @@ function reusesRealNameWord(fake: string, avoidWords?: Iterable<string>): boolea
 export function encodeValue(
   realInput: unknown,
   concept: string,
-  state: CloakState,
+  state: SwaparangState,
   opts?: EncodeValueOpts
 ): string {
   if (realInput === null || realInput === undefined) return "";
@@ -245,7 +245,7 @@ type NameParts = {
   saved: number;
 };
 const partsCache = new WeakMap<object, NameParts>();
-function personNameParts(state: CloakState): NameParts {
+function personNameParts(state: SwaparangState): NameParts {
   const size = state.vault.size();
   const hit = partsCache.get(state.vault);
   if (hit && hit.size === size) return hit;
@@ -277,7 +277,7 @@ const MAX_NAME_PARTS = 24;
  * ("Priya" -> "Kiara" when "Priya Sharma" -> "Kiara Reddy"), kept in the vault so that it comes back as
  * written. Null when that word could be taken for someone else.
  */
-function shortStandIn(word: string, owner: VaultRecord, parts: NameParts, state: CloakState, textLower: string): string | null {
+function shortStandIn(word: string, owner: VaultRecord, parts: NameParts, state: SwaparangState, textLower: string): string | null {
   const real = owner.real.trim().split(/\s+/);
   const fake = owner.fake.trim().split(/\s+/);
   if (fake.length < 2) return null;
@@ -303,7 +303,7 @@ interface PreparedText {
 
 /** Steps 1-2 of free-text cloaking: vault replay + our own regex detectors. */
 /** True when the vault already replaces this exact value (any case) as a type other than a person name */
-function knownAsOther(value: string, state: CloakState): boolean {
+function knownAsOther(value: string, state: SwaparangState): boolean {
   if (!state.vault.isKnownReal(value)) return false;
   const v = value.trim().toLowerCase();
   return state.vault.findCandidateRealsForText(value).some((r) => r.concept !== "PersonName" && r.concept !== NAME_PART && r.handling === "replace" && r.real.trim().toLowerCase() === v);
@@ -329,7 +329,7 @@ type TextOpts = {
   namedInText?: Set<string>;
 };
 
-function prepareText(text: string, state: CloakState, opts?: TextOpts): PreparedText {
+function prepareText(text: string, state: SwaparangState, opts?: TextOpts): PreparedText {
   let working = text;
   const workingLower = working.toLowerCase();
   let matches = 0;
@@ -509,7 +509,7 @@ const KEY_LIKE = /^(?=[^]*[G-Zg-z])(?=[^]*\d)/;
 const PROBE = 60; // characters looked at on each side of a cut
 
 /** Where to cut the slow stretches of a text: never inside, or just in front of, something openmasq would hide */
-async function slowStretchCuts(text: string, state: CloakState): Promise<number[]> {
+async function slowStretchCuts(text: string, state: SwaparangState): Promise<number[]> {
   const cuts: number[] = [];
   const stretches = [
     ...[...text.matchAll(SLOW_STRETCH)].map((m) => ({ m, spaced: /\s/.test(m[0]), size: /\s/.test(m[0]) ? NUMBER_PIECE : RUN_PIECE })),
@@ -533,7 +533,7 @@ async function slowStretchCuts(text: string, state: CloakState): Promise<number[
 }
 
 /** Move cuts so that none falls inside, or just in front of, something openmasq would hide */
-async function clearOfFindings(text: string, cuts: number[], state: CloakState): Promise<number[]> {
+async function clearOfFindings(text: string, cuts: number[], state: SwaparangState): Promise<number[]> {
   // Look at the text around every cut in one go; where a finding lies across the cut or starts right after it
   // (its label is then in front of the cut), cut behind that finding instead
   const around = cuts.map((c) => text.slice(Math.max(0, c - PROBE), c + PROBE).replace(/[\r\n]/g, " "));
@@ -570,7 +570,7 @@ const SENTINEL_SPLIT = /(__CLK_[A-Z]+_\d+__)/;
 // Joins the text between sentinels for one openmasq call; distinct from the encodeTexts batch separator
 const SEGMENT_SEP = "\n␟\n";
 
-const openMasqKey = (state: CloakState) => state.vault.salt.padEnd(64, "0").slice(0, 64);
+const openMasqKey = (state: SwaparangState) => state.vault.salt.padEnd(64, "0").slice(0, 64);
 const OPENMASQ_OFF: NonNullable<NonNullable<Parameters<typeof pseudonymize>[1]>["disabledKinds"]> = ["name", "company", "address", "location", "date"];
 
 /**
@@ -580,7 +580,7 @@ const OPENMASQ_OFF: NonNullable<NonNullable<Parameters<typeof pseudonymize>[1]>[
  */
 async function runOpenMasq(
   text: string,
-  state: CloakState
+  state: SwaparangState
 ): Promise<{ text: string; placeholders: string[] } | null> {
   const parts: string[] = [];
   const plainIdx: number[] = [];
@@ -617,7 +617,7 @@ async function runOpenMasq(
 }
 
 /** What openmasq would hide in a text, without changing anything */
-async function openMasqMatches(text: string, state: CloakState): Promise<string[]> {
+async function openMasqMatches(text: string, state: SwaparangState): Promise<string[]> {
   try {
     const res = await pseudonymize(text, { vault: {}, mode: "fake", key: openMasqKey(state), disabledKinds: OPENMASQ_OFF });
     return res.matches.map((m) => m.value).filter((v) => v.length > 2);
@@ -629,7 +629,7 @@ async function openMasqMatches(text: string, state: CloakState): Promise<string[
 /** One @openmasq/redact rules-only call; mirrors new detections into our vault. */
 async function runOpenMasqRaw(
   text: string,
-  state: CloakState,
+  state: SwaparangState,
   skipCategories?: Set<string>
 ): Promise<{ text: string; placeholders: string[] } | null> {
   // Only the candidate fakes present in the text (O(1) vs O(vaultSize))
@@ -672,7 +672,7 @@ async function runOpenMasqRaw(
 
 /**
  * Pseudonymize free text using @openmasq/redact (rules-only safe path when no NER model is loaded)
- * pre-seeded with our CloakState vault pairs so structured fakes & free-text fakes stay consistent.
+ * pre-seeded with our SwaparangState vault pairs so structured fakes & free-text fakes stay consistent.
  */
 // Guardrail markers ([REDACTED:rule-name], [REMOVED: reason]) are hidden from every detector while text is
 // cloaked: a vault entry or a name detector must never rewrite them (the model would read
@@ -700,7 +700,7 @@ function unshieldMarkers(text: string, markers: string[]): string {
 
 export async function encodeText(
   text: string,
-  state: CloakState,
+  state: SwaparangState,
   opts?: { identitySeed?: string }
 ): Promise<{ cloaked: string; matchCount: number }> {
   const shield = shieldMarkers(text);
@@ -717,7 +717,7 @@ export async function encodeText(
 const SECTION = 20_000;
 
 /** Cut a long text into sections at a paragraph, line, sentence or word end, never inside a value */
-async function sectionsOf(text: string, state: CloakState): Promise<string[]> {
+async function sectionsOf(text: string, state: SwaparangState): Promise<string[]> {
   const cuts: number[] = [];
   for (let from = 0; text.length - from > SECTION * 1.5; ) {
     const window = text.slice(from, from + SECTION);
@@ -755,7 +755,7 @@ async function sectionsOf(text: string, state: CloakState): Promise<string[]> {
  * The result is as for the whole text: names and addresses of all sections are known before the first one is
  * cloaked ("Fatima" early on, "Fatima Khan" later), and a value found later is also replaced in what came before.
  */
-async function encodeLongText(text: string, state: CloakState, opts?: { identitySeed?: string }): Promise<{ cloaked: string; matchCount: number }> {
+async function encodeLongText(text: string, state: SwaparangState, opts?: { identitySeed?: string }): Promise<{ cloaked: string; matchCount: number }> {
   const sections = await sectionsOf(text, state);
   const namedInText = new Set<string>();
   for (const s of sections) {
@@ -807,7 +807,7 @@ function splitStandalone(text: string, value: string): string[] {
 
 async function encodeTextUnshielded(
   text: string,
-  state: CloakState,
+  state: SwaparangState,
   opts?: TextOpts
 ): Promise<{ cloaked: string; matchCount: number }> {
   if (!text || !text.trim()) return { cloaked: text, matchCount: 0 };
@@ -837,7 +837,7 @@ const MAX_BATCH_CHARS = 200_000;
  */
 export async function encodeTexts(
   items: Array<{ text: string; identitySeed?: string }>,
-  state: CloakState
+  state: SwaparangState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const shields = items.map((it) => shieldMarkers(it.text));
   state.vault.beginBatch();
@@ -852,7 +852,7 @@ export async function encodeTexts(
 
 async function encodeTextsUnshielded(
   items: Array<{ text: string; identitySeed?: string }>,
-  state: CloakState
+  state: SwaparangState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const results: Array<{ cloaked: string; matchCount: number }> = new Array(items.length);
   const preps: Array<PreparedText | null> = [];
@@ -929,7 +929,7 @@ async function encodeTextsUnshielded(
  * Per-purpose secret key derived from the vault salt (never sent anywhere) via HKDF-SHA256.
  * The epoch is public, so it only scopes the key; the salt is what makes it unforgeable.
  */
-export function derivePurposeKey(state: CloakState, purpose: string, vaultEpoch: string): Buffer {
+export function derivePurposeKey(state: SwaparangState, purpose: string, vaultEpoch: string): Buffer {
   return Buffer.from(crypto.hkdfSync("sha256", state.vault.salt, vaultEpoch, `cloak-superharness/${purpose}/v1`, 32));
 }
 
@@ -937,7 +937,7 @@ export function derivePurposeKey(state: CloakState, purpose: string, vaultEpoch:
  * Authenticated integrity tag over every payload field (cloaked rows, column metadata, version,
  * epoch, timestamps, source digest). Only the vault holder can produce or verify it.
  */
-export function computePayloadIntegrity(payload: Omit<EncodedPayload, "integrity">, state: CloakState): string {
+export function computePayloadIntegrity(payload: Omit<EncodedPayload, "integrity">, state: SwaparangState): string {
   const canonical = JSON.stringify([
     payload.version,
     payload.createdAt,
@@ -953,7 +953,7 @@ export function computePayloadIntegrity(payload: Omit<EncodedPayload, "integrity
     .digest("hex");
 }
 
-export function verifyPayloadIntegrity(payload: EncodedPayload, state: CloakState): boolean {
+export function verifyPayloadIntegrity(payload: EncodedPayload, state: SwaparangState): boolean {
   if (typeof payload.integrity !== "string") return false;
   const expected = Buffer.from(computePayloadIntegrity(payload, state), "hex");
   const actual = Buffer.from(payload.integrity, "hex");
@@ -967,7 +967,7 @@ export function verifyPayloadIntegrity(payload: EncodedPayload, state: CloakStat
 export function computeSourceDigest(
   rows: Row[],
   columns: Array<{ name: string; handling: HandlingMode }>,
-  state: CloakState,
+  state: SwaparangState,
   vaultEpoch: string,
   cloakedRows?: Row[]
 ): string {
@@ -993,7 +993,7 @@ export function computeSourceDigest(
 export function encodePayload(
   cloakedRows: Row[],
   columns: ColumnProfile[],
-  state: CloakState,
+  state: SwaparangState,
   originalRows?: Row[]
 ): EncodedPayload {
   const colsMeta: EncodedPayload["columns"] = columns.map((c) =>
@@ -1019,7 +1019,7 @@ export function encodePayload(
 export function encodePrompt(
   systemBlock: string,
   cloakedDataBlock: string,
-  state: CloakState
+  state: SwaparangState
 ): {
   systemPrompt: string;
   userPrompt: string;

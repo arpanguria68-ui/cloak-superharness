@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """
-Cloak OCR sidecar: reads the text in an image (with where each line sits) and paints edits over it.
+Swaparang OCR sidecar: reads the text in an image (with where each line sits) and paints edits over it.
 Private to the compose network; the gateway decides what is personal, this service only reads and draws.
 
 OCR_ENGINE picks the reader: "mirage" (default: Cactus Mirage, 22 MB, about 0.7 s an image, to be
@@ -14,10 +14,10 @@ slower). Both give line text and a pixel box.
   GET  /health
 
 A line Mirage read twice with different text comes back once, with the other reading as "alt" (a
-likely misread). /crop cuts lines out for Cloak's review queue (OCR fine-tuning data); it keeps nothing.
+likely misread). /crop cuts lines out for Swaparang's review queue (OCR fine-tuning data); it keeps nothing.
 
 An edit with text paints the box in the surrounding background colour and writes the stand-in in the
-original ink colour, so the model reads a consistent stand-in Cloak can restore in the reply; an edit
+original ink colour, so the model reads a consistent stand-in Swaparang can restore in the reply; an edit
 without text blacks the box out. Images and text are never logged or stored.
 """
 import base64, io, json, os, statistics, sys, tempfile, threading

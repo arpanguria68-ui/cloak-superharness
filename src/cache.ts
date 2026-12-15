@@ -101,7 +101,7 @@ export class Vault {
           this.loadEncrypted(this.persistPath, old);
         } catch {
           throw new Error(
-            `Vault decryption failed for ${this.persistPath} with both CLOAK_VAULT_PASSPHRASE and CLOAK_VAULT_OLD_PASSPHRASE`
+            `Vault decryption failed for ${this.persistPath} with both SWAPARANG_VAULT_PASSPHRASE and SWAPARANG_VAULT_OLD_PASSPHRASE`
           );
         }
         this.fileKdf = undefined; // new passphrase gets a fresh KDF salt
@@ -112,8 +112,8 @@ export class Vault {
         this.saveEncrypted(this.persistPath, this.persistPassphrase);
         this.rotatedPassphrase = rotated;
         console.warn(
-          `[cloak] Vault ${this.persistPath} re-encrypted` +
-            (rotated ? " under the new passphrase — remove CLOAK_VAULT_OLD_PASSPHRASE now" : "") +
+          `[swaparang] Vault ${this.persistPath} re-encrypted` +
+            (rotated ? " under the new passphrase — remove SWAPARANG_VAULT_OLD_PASSPHRASE now" : "") +
             (this.migratedFromLegacy ? " (migrated from legacy SHA-256 key to scrypt)" : "") +
             "."
         );
@@ -499,7 +499,7 @@ export class Vault {
       if (!legacy) this.fileKdf = raw.kdf;
     } catch (err) {
       throw new Error(
-        `Vault decryption failed for ${filePath}: wrong CLOAK_VAULT_PASSPHRASE or corrupted file (${(err as Error).message})`
+        `Vault decryption failed for ${filePath}: wrong SWAPARANG_VAULT_PASSPHRASE or corrupted file (${(err as Error).message})`
       );
     }
     this.migratedFromLegacy = legacy;
@@ -655,7 +655,7 @@ export class AuditLog {
   }
 }
 
-export class CloakState {
+export class SwaparangState {
   public vault: Vault;
   public promptCache: TtlCache<string>;
   public answerCache: TtlCache<string>;

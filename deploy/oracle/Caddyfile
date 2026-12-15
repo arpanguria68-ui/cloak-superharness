@@ -10,7 +10,7 @@
 	}
 }
 
-{$CLOAK_DOMAIN} {
+(site) {
 	encode zstd gzip
 
 	header {
@@ -33,7 +33,7 @@
 	handle {
 		reverse_proxy cloak:8787 {
 			flush_interval -1
-			# Exactly one address: the real visitor (Cloak trusts one proxy hop, CLOAK_TRUST_PROXY=1)
+			# Exactly one address: the real visitor (Swaparang trusts one proxy hop, SWAPARANG_TRUST_PROXY=1)
 			header_up X-Forwarded-For {client_ip}
 		}
 	}
@@ -41,4 +41,18 @@
 	request_body {
 		max_size 100MB
 	}
+}
+
+{$SWAPARANG_DOMAIN} {
+	import site
+}
+
+# The address before a move. Apps and connectors set up with it keep working; pages go to the new one
+{$SWAPARANG_OLD_DOMAIN:http://old-address.invalid} {
+	@page {
+		method GET HEAD
+		not path /v1 /v1/* /mcp /mcp/* /.well-known/* /api/*
+	}
+	redir @page https://{$SWAPARANG_DOMAIN}{uri} 308
+	import site
 }

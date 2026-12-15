@@ -1,4 +1,4 @@
-/* The public front page (landing.html). Cloak's own blue, white and ink; one family, five sizes, square corners. */
+/* The public front page (landing.html). Swaparang's own blue, white and ink; one family, five sizes, square corners. */
 :root {
   color-scheme: light;
   --bg: #ffffff;
@@ -227,4 +227,12 @@ b { font-weight: inherit; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   * { transition-duration: 0s !important; }
+}
+
+/* narrow phones: the name, Sign in and the button share one row inside the margins */
+@media (max-width: 420px) {
+  .bar { gap: 10px; }
+  .bar nav { gap: 12px; font-size: 0.9375rem; }
+  .bar .mark { font-size: 0.9375rem; padding-inline: 9px; }
+  .bar .button.small { padding-inline: 12px; }
 }

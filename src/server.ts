@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import "./legacy-names.js"; // first: old CLOAK_* settings are adopted before any module reads its own
 import { AccessRequests } from "./access-requests.js";
+import { pathOrLegacy } from "./legacy-names.js";
 import { mountLegal } from "./legal.js";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
@@ -10,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BatchJobManager, DatasetStore } from "./batch.js";
 import { LoginThrottle, RequestLimiter, SESSION_COOKIE, SessionStore, UserStore, clearedSessionCookie, readCookie, sessionCookie, type SessionUser } from "./auth.js";
-import { CloakState, hmacKey } from "./cache.js";
+import { SwaparangState, hmacKey } from "./cache.js";
 import { openAiColumnClassifier, type ColumnClassifier } from "./column-model.js";
 import { mountMcpHttp } from "./mcp-http.js";
 import { mountOAuth } from "./oauth.js";
@@ -19,7 +21,7 @@ import { decideSignIn, inviteMatches, inviteToken, signupPolicyFromEnv, ssoProvi
 import { ownerGateFromEnv } from "./owner-gate.js";
 import { runFor } from "./fair-turn.js";
 import { SchemaStore } from "./schema-store.js";
-import { CloakEngine } from "./cloak.js";
+import { SwaparangEngine } from "./engine.js";
 import { decodeAnswer, decodePayload, decodeValue } from "./decoder.js";
 import { ingestAnyInput, serializeToCsv, writeXlsxBuffer } from "./formats.js";
 import { getLangfuseEnvStatus, traceGatewayCallWithLangfuse, tracePipelineWithLangfuse, traceRoundtripWithLangfuse } from "./langfuse.js";
@@ -95,11 +97,11 @@ export function codespacesHost(env = process.env): string | undefined {
 }
 
 /**
- * The address apps and connectors should use: CLOAK_PUBLIC_URL, else the Codespaces forwarded address
+ * The address apps and connectors should use: SWAPARANG_PUBLIC_URL, else the Codespaces forwarded address
  * (its proxy sends Host: localhost, so the request can't tell us), else undefined (use the request's Host).
  */
 export function publicUrl(env = process.env): string | undefined {
-  const set = env.CLOAK_PUBLIC_URL?.trim();
+  const set = env.SWAPARANG_PUBLIC_URL?.trim();
   if (set) return set.replace(/\/+$/, "");
   const cs = codespacesHost(env);
   return cs ? `https://${cs}` : undefined;
@@ -114,51 +116,51 @@ export function createApp(opts?: {
   guardrailsPath?: string | null;
   /** Local-model injection classifier (tests inject a fake); defaults to LM Studio */
   injectionClassifier?: InjectionClassifier;
-  /** custom model for personal data in typed prompts (tests inject one); default from CLOAK_TEXT_MODEL_URL */
+  /** custom model for personal data in typed prompts (tests inject one); default from SWAPARANG_TEXT_MODEL_URL */
   textDetector?: TextDetector;
-  /** where the Rules page saves (null: memory only); default CLOAK_RULES_FILE or cloak-rules.md next to the vault */
+  /** where the Rules page saves (null: memory only); default SWAPARANG_RULES_FILE or swaparang-rules.md next to the vault */
   rulesPath?: string | null;
   /** "off" skips login (everyone acts as a local admin); only for tests and embedded use */
   auth?: "required" | "off";
-  /** sign-in through an OpenID Connect provider (tests pass one); null = off. Default: CLOAK_OIDC_* */
+  /** sign-in through an OpenID Connect provider (tests pass one); null = off. Default: SWAPARANG_OIDC_* */
   oidc?: OidcConfig | null;
   /** sign-in providers in place of the ones from the environment (tests) */
   ssoProviders?: SsoProvider[];
-  /** users file; null = memory only. Default: next to the vault, or CLOAK_USERS_PATH */
+  /** users file; null = memory only. Default: next to the vault, or SWAPARANG_USERS_PATH */
   usersPath?: string | null;
-  /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or CLOAK_GATEWAY_PATH */
+  /** gateway connections + internal keys file; null = memory only. Default: next to the vault, or SWAPARANG_GATEWAY_PATH */
   gatewayPath?: string | null;
-  /** encrypts upstream API keys at rest; default CLOAK_GATEWAY_SECRET, else a key file next to the gateway file */
+  /** encrypts upstream API keys at rest; default SWAPARANG_GATEWAY_SECRET, else a key file next to the gateway file */
   gatewaySecret?: string;
   /** remote MCP at /mcp (default on) */
   mcpHttp?: boolean;
-  /** where each key owner's MCP files live; default <vault dir>/workspaces, or CLOAK_WORKSPACE_DIR */
+  /** where each key owner's MCP files live; default <vault dir>/workspaces, or SWAPARANG_WORKSPACE_DIR */
   workspaceDir?: string;
-  /** local model for unsure columns in remote MCP; default from CLOAK_CLASSIFIER_URL */
+  /** local model for unsure columns in remote MCP; default from SWAPARANG_CLASSIFIER_URL */
   columnClassifier?: ColumnClassifier;
   /** OCR in place of the one at OCR_URL (tests pass a fake) */
   ocr?: OcrClient;
-  /** local model for unclear document types; null = none. Default from CLOAK_DOCUMENT_MODEL */
+  /** local model for unclear document types; null = none. Default from SWAPARANG_DOCUMENT_MODEL */
   documentModel?: DocModel | null;
-  /** public front page with a request-access form at / (CLOAK_LANDING; default off) */
+  /** public front page with a request-access form at / (SWAPARANG_LANDING; default off) */
   landing?: boolean;
-  /** guest mode for signed-out visitors (default: on unless CLOAK_GUEST=0) */
+  /** guest mode for signed-out visitors (default: on unless SWAPARANG_GUEST=0) */
   guest?: boolean;
-  /** Cloudflare Turnstile before a new guest sandbox (default: CLOAK_TURNSTILE_SITE_KEY + CLOAK_TURNSTILE_SECRET) */
+  /** Cloudflare Turnstile before a new guest sandbox (default: SWAPARANG_TURNSTILE_SITE_KEY + SWAPARANG_TURNSTILE_SECRET) */
   turnstile?: TurnstileConfig | null;
 }) {
   const app = express();
   app.disable("x-powered-by");
   // Behind a reverse proxy (Caddy in deploy/oracle): trust exactly that many hops, so req.ip is the real
   // client (per-client throttles) and req.secure reflects HTTPS (Secure session cookie)
-  if (process.env.CLOAK_TRUST_PROXY) {
-    const hops = Number(process.env.CLOAK_TRUST_PROXY);
-    app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.CLOAK_TRUST_PROXY);
+  if (process.env.SWAPARANG_TRUST_PROXY) {
+    const hops = Number(process.env.SWAPARANG_TRUST_PROXY);
+    app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : process.env.SWAPARANG_TRUST_PROXY);
   } else if (codespacesHost()) {
     app.set("trust proxy", 1); // GitHub Codespaces port forwarding: one HTTPS proxy in front
   }
-  // Per-client request limit for everything (pages, API, gateway, OAuth, MCP). CLOAK_RATE_LIMIT_PER_MIN=0 turns it off.
-  const perMinute = Number(process.env.CLOAK_RATE_LIMIT_PER_MIN ?? 600);
+  // Per-client request limit for everything (pages, API, gateway, OAuth, MCP). SWAPARANG_RATE_LIMIT_PER_MIN=0 turns it off.
+  const perMinute = Number(process.env.SWAPARANG_RATE_LIMIT_PER_MIN ?? 600);
   if (Number.isFinite(perMinute) && perMinute > 0) {
     const limiter = new RequestLimiter(perMinute);
     app.use((req, res, next) => {
@@ -169,11 +171,11 @@ export function createApp(opts?: {
   }
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
-  const state = new CloakState({
+  const state = new SwaparangState({
     salt: opts?.salt,
-    persistPath: opts?.persistPath ?? process.env.CLOAK_VAULT_PATH,
-    persistPassphrase: opts?.persistPassphrase ?? process.env.CLOAK_VAULT_PASSPHRASE,
-    persistOldPassphrase: process.env.CLOAK_VAULT_OLD_PASSPHRASE || undefined
+    persistPath: opts?.persistPath ?? process.env.SWAPARANG_VAULT_PATH,
+    persistPassphrase: opts?.persistPassphrase ?? process.env.SWAPARANG_VAULT_PASSPHRASE,
+    persistOldPassphrase: process.env.SWAPARANG_VAULT_OLD_PASSPHRASE || undefined
   });
   const datasetStore = new DatasetStore();
   const batchManager = new BatchJobManager();
@@ -190,46 +192,46 @@ export function createApp(opts?: {
     });
   };
   // Guardrail rules persist next to the vault (Docker: /data/vault/guardrails.json); memory-only otherwise
-  const vaultPath = opts?.persistPath ?? process.env.CLOAK_VAULT_PATH;
+  const vaultPath = opts?.persistPath ?? process.env.SWAPARANG_VAULT_PATH;
   const guardStore = new GuardrailStore(
     opts?.guardrailsPath === null
       ? undefined
-      : opts?.guardrailsPath ?? process.env.CLOAK_GUARDRAILS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "guardrails.json") : undefined)
+      : opts?.guardrailsPath ?? process.env.SWAPARANG_GUARDRAILS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "guardrails.json") : undefined)
   );
   const classify = opts?.injectionClassifier ?? classifyInjectionWithLmStudio;
   // Optional local models for personal data in typed text (text model and/or SemIf-style decision
   // model), shared by the gateway, the Anthropic API, remote MCP and the workbench: they add to the rules
-  // Your rules: the Rules page, saved as a plain file (CLOAK_RULES_FILE, default cloak-rules.md next to
+  // Your rules: the Rules page, saved as a plain file (SWAPARANG_RULES_FILE, default swaparang-rules.md next to
   // the vault). Hide / Keep / Guidance feed the seeder for typed text, Block becomes guardrails. A save
   // from the page applies at once, no restart.
-  const rulesEnv = process.env.CLOAK_RULES_FILE?.trim();
-  const rulesPath = opts?.rulesPath === null ? undefined : opts?.rulesPath ?? rulesEnv ?? (vaultPath ? path.join(path.dirname(vaultPath), "cloak-rules.md") : undefined);
+  const rulesEnv = process.env.SWAPARANG_RULES_FILE?.trim();
+  const rulesPath = opts?.rulesPath === null ? undefined : opts?.rulesPath ?? rulesEnv ?? (vaultPath ? pathOrLegacy(path.join(path.dirname(vaultPath), "swaparang-rules.md"), path.join(path.dirname(vaultPath), "cloak-rules.md")) : undefined);
   if (rulesEnv && opts?.rulesPath === undefined && !fs.existsSync(rulesEnv)) throw new Error(`Rules file not found: ${rulesEnv}`);
   let userRules: UserRules | undefined =
     rulesPath && fs.existsSync(rulesPath) ? parseUserRules(fs.readFileSync(rulesPath, "utf8"), path.basename(rulesPath), { allowEmpty: true }) : undefined;
   let fileGuardRules: GuardRule[] = [];
-  // Review queue (CLOAK_REVIEW_CAPTURE=1): words the decision model was unsure about, kept encrypted
+  // Review queue (SWAPARANG_REVIEW_CAPTURE=1): words the decision model was unsure about, kept encrypted
   // for an admin or a judge model to answer, then exported as fine-tuning rows (src/review-queue.ts)
   const reviewQueue = reviewQueueFromEnv(process.env, { dir: vaultPath ? path.dirname(vaultPath) : undefined });
   const judgeConfig = judgeConfigFromEnv(process.env);
-  if (reviewQueue) console.log(`[cloak] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
+  if (reviewQueue) console.log(`[swaparang] Review queue on: unsure words (P ${reviewQueue.band[0]} to ${reviewQueue.band[1]}) kept ${reviewQueue.ttlMs / 86_400_000} days${judgeConfig ? `, judge ${judgeConfig.model} (${judgeSeesClear(judgeConfig) ? "sees words" : "sees shapes only"})` : ""}`);
   const misreadOpts = reviewQueue ? misreadOptionsFromEnv(process.env) : undefined;
   const ocrBase = opts?.ocr ?? ocrClientFromEnv(process.env);
   // repeat images (a chat resends earlier ones every turn) are read once; misread capture sees first reads only
   const ocrCaptured = ocrBase && reviewQueue && misreadOpts ? withMisreadCapture(ocrBase, reviewQueue, misreadOpts) : ocrBase;
   const ocrClient = ocrCaptured ? cachedOcr(ocrCaptured, { max: Number(process.env.OCR_CACHE_IMAGES) || undefined }) : undefined;
-  if (ocrBase && reviewQueue && misreadOpts) console.log("[cloak] Review queue also keeps image lines the OCR may have misread (CLOAK_REVIEW_OCR=0 to stop)");
+  if (ocrBase && reviewQueue && misreadOpts) console.log("[swaparang] Review queue also keeps image lines the OCR may have misread (SWAPARANG_REVIEW_OCR=0 to stop)");
   const onDecision = reviewQueue ? (traces: Parameters<typeof reviewQueue.fromDecision>[0], text: string) => void reviewQueue.fromDecision(traces, text) : undefined;
   let seeder: TextModelSeeder | undefined;
   let firstBuild = true;
   const applyRules = (r: UserRules | undefined) => {
-    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, onDecision, log: firstBuild ? (l) => console.log(`[cloak] ${l}`) : undefined });
+    seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, onDecision, log: firstBuild ? (l) => console.log(`[swaparang] ${l}`) : undefined });
     firstBuild = false;
     userRules = r;
     fileGuardRules = blockGuardRules(r);
   };
   applyRules(userRules);
-  if (userRules && (userRules.hide.length || userRules.keep.length || userRules.block.length || userRules.guidance)) console.log(`[cloak] ${describeUserRules(userRules)}`);
+  if (userRules && (userRules.hide.length || userRules.keep.length || userRules.block.length || userRules.guidance)) console.log(`[swaparang] ${describeUserRules(userRules)}`);
   const saveRules = (r: UserRules) => {
     applyRules(r);
     if (!rulesPath) return;
@@ -240,7 +242,7 @@ export function createApp(opts?: {
   // what kind of document an image is, and what the admin allows for it (documents.ts)
   const askDocumentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? documentModelFromEnv(process.env));
   const documentModel = askDocumentModel && cachedDocumentModel(askDocumentModel);
-  const documents = documentGate(() => guardStore.getDocumentPolicy(), documentModel, (e) => console.warn(`[cloak] Document model: ${e.message}`));
+  const documents = documentGate(() => guardStore.getDocumentPolicy(), documentModel, (e) => console.warn(`[swaparang] Document model: ${e.message}`));
   const rulesFor = (userId: string) => (fileGuardRules.length ? [...guardStore.effectiveRules(userId), ...fileGuardRules] : guardStore.effectiveRules(userId));
   // one stable entry point for the gateway, MCP and the workbench, following the rules as they are saved
   const textModel: TextModelSeeder = (texts, st) => (seeder ? seeder(texts, st) : Promise.resolve({ added: 0, failed: 0 }));
@@ -257,62 +259,62 @@ export function createApp(opts?: {
   const usersPath =
     opts?.usersPath === null
       ? undefined
-      : opts?.usersPath ?? process.env.CLOAK_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined);
+      : opts?.usersPath ?? process.env.SWAPARANG_USERS_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "users.json") : undefined);
   const userStore = new UserStore(usersPath);
   // Headless first run: create the admin from the environment instead of the setup screen
-  if (!authOff && userStore.count() === 0 && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
-    userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
-    console.log(`[cloak] Created admin "${process.env.CLOAK_ADMIN_USER}" from CLOAK_ADMIN_USER`);
+  if (!authOff && userStore.count() === 0 && process.env.SWAPARANG_ADMIN_USER && process.env.SWAPARANG_ADMIN_PASSWORD) {
+    userStore.create({ username: process.env.SWAPARANG_ADMIN_USER, password: process.env.SWAPARANG_ADMIN_PASSWORD, role: "admin" });
+    console.log(`[swaparang] Created admin "${process.env.SWAPARANG_ADMIN_USER}" from SWAPARANG_ADMIN_USER`);
   }
-  // Operator recovery: CLOAK_ADMIN_RESET=true applies CLOAK_ADMIN_PASSWORD to that admin at startup
-  // (or creates it). For a forgotten password: set both, restart once, then remove CLOAK_ADMIN_RESET.
-  if (!authOff && /^(1|true|yes)$/i.test(process.env.CLOAK_ADMIN_RESET ?? "") && process.env.CLOAK_ADMIN_USER && process.env.CLOAK_ADMIN_PASSWORD) {
-    const existing = userStore.findByName(process.env.CLOAK_ADMIN_USER);
+  // Operator recovery: SWAPARANG_ADMIN_RESET=true applies SWAPARANG_ADMIN_PASSWORD to that admin at startup
+  // (or creates it). For a forgotten password: set both, restart once, then remove SWAPARANG_ADMIN_RESET.
+  if (!authOff && /^(1|true|yes)$/i.test(process.env.SWAPARANG_ADMIN_RESET ?? "") && process.env.SWAPARANG_ADMIN_USER && process.env.SWAPARANG_ADMIN_PASSWORD) {
+    const existing = userStore.findByName(process.env.SWAPARANG_ADMIN_USER);
     if (existing && existing.role === "admin") {
-      userStore.setPassword(existing.id, process.env.CLOAK_ADMIN_PASSWORD);
-      console.warn(`[cloak] CLOAK_ADMIN_RESET: password for admin "${existing.username}" set from CLOAK_ADMIN_PASSWORD. Remove CLOAK_ADMIN_RESET now.`);
+      userStore.setPassword(existing.id, process.env.SWAPARANG_ADMIN_PASSWORD);
+      console.warn(`[swaparang] SWAPARANG_ADMIN_RESET: password for admin "${existing.username}" set from SWAPARANG_ADMIN_PASSWORD. Remove SWAPARANG_ADMIN_RESET now.`);
     } else if (!existing) {
-      userStore.create({ username: process.env.CLOAK_ADMIN_USER, password: process.env.CLOAK_ADMIN_PASSWORD, role: "admin" });
-      console.warn(`[cloak] CLOAK_ADMIN_RESET: created admin "${process.env.CLOAK_ADMIN_USER}". Remove CLOAK_ADMIN_RESET now.`);
+      userStore.create({ username: process.env.SWAPARANG_ADMIN_USER, password: process.env.SWAPARANG_ADMIN_PASSWORD, role: "admin" });
+      console.warn(`[swaparang] SWAPARANG_ADMIN_RESET: created admin "${process.env.SWAPARANG_ADMIN_USER}". Remove SWAPARANG_ADMIN_RESET now.`);
     } else {
-      console.warn(`[cloak] CLOAK_ADMIN_RESET ignored: "${existing.username}" is not an admin.`);
+      console.warn(`[swaparang] SWAPARANG_ADMIN_RESET ignored: "${existing.username}" is not an admin.`);
     }
   }
   // Gateway: upstream connections (real API keys, encrypted) and internal keys apps call us with
   const gatewayStore = new GatewayStore(
     opts?.gatewayPath === null
       ? undefined
-      : opts?.gatewayPath ?? process.env.CLOAK_GATEWAY_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "gateway.json") : undefined),
-    opts?.gatewaySecret ?? process.env.CLOAK_GATEWAY_SECRET
+      : opts?.gatewayPath ?? process.env.SWAPARANG_GATEWAY_PATH ?? (vaultPath ? path.join(path.dirname(vaultPath), "gateway.json") : undefined),
+    opts?.gatewaySecret ?? process.env.SWAPARANG_GATEWAY_SECRET
   );
   // Bundled models (e.g. Ollama on the same server): registered once as an organisation connection
-  if (process.env.CLOAK_BOOTSTRAP_LLM_URL && process.env.CLOAK_BOOTSTRAP_LLM_MODEL) {
+  if (process.env.SWAPARANG_BOOTSTRAP_LLM_URL && process.env.SWAPARANG_BOOTSTRAP_LLM_MODEL) {
     try {
       gatewayStore.ensureOrgConnection({
-        name: process.env.CLOAK_BOOTSTRAP_LLM_NAME || "Bundled local models",
+        name: process.env.SWAPARANG_BOOTSTRAP_LLM_NAME || "Bundled local models",
         kind: "custom",
-        baseUrl: process.env.CLOAK_BOOTSTRAP_LLM_URL,
-        defaultModel: process.env.CLOAK_BOOTSTRAP_LLM_MODEL
+        baseUrl: process.env.SWAPARANG_BOOTSTRAP_LLM_URL,
+        defaultModel: process.env.SWAPARANG_BOOTSTRAP_LLM_MODEL
       });
     } catch (err) {
-      console.warn(`[cloak] Could not register the bundled model connection: ${(err as Error).message}`);
+      console.warn(`[swaparang] Could not register the bundled model connection: ${(err as Error).message}`);
     }
   }
 
   // Per-owner vaults shared by the gateway and remote MCP (same fakes in both), persisted next to the main vault
   const dataDir = vaultPath ? path.dirname(vaultPath) : undefined;
-  const vaultPass = opts?.persistPassphrase ?? process.env.CLOAK_VAULT_PASSPHRASE;
+  const vaultPass = opts?.persistPassphrase ?? process.env.SWAPARANG_VAULT_PASSPHRASE;
   const safeOwner = (o: string) => o.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) || "_";
-  const ownerVaults = new Map<string, CloakState>();
+  const ownerVaults = new Map<string, SwaparangState>();
   // ...and the vault behind each account's website workbench. With accounts on, nobody uses `state`:
   // whoever can use a vault can turn its stand-ins back into real values
-  const workbenchVaults = new Map<string, CloakState>();
-  const openVault = (open: Map<string, CloakState>, owner: string, kind: "gateway" | "workbench", name: string) => {
+  const workbenchVaults = new Map<string, SwaparangState>();
+  const openVault = (open: Map<string, SwaparangState>, owner: string, kind: "gateway" | "workbench", name: string) => {
     let st = open.get(owner);
     if (!st) {
       const file = dataDir && vaultPass ? path.join(dataDir, "owners", safeOwner(owner), name) : undefined;
       if (file) fs.mkdirSync(path.dirname(file), { recursive: true });
-      st = new CloakState({ salt: hmacKey(state.vault.salt, `${kind}:${owner}`), ...(file ? { persistPath: file, persistPassphrase: vaultPass } : {}) });
+      st = new SwaparangState({ salt: hmacKey(state.vault.salt, `${kind}:${owner}`), ...(file ? { persistPath: file, persistPassphrase: vaultPass } : {}) });
       open.set(owner, st);
     }
     return st;
@@ -328,11 +330,11 @@ export function createApp(opts?: {
     }
     return st;
   };
-  const workspaceRoot = opts?.workspaceDir ?? process.env.CLOAK_WORKSPACE_DIR ?? (dataDir ? path.join(dataDir, "workspaces") : path.join(os.tmpdir(), "cloak-workspaces"));
+  const workspaceRoot = opts?.workspaceDir ?? process.env.SWAPARANG_WORKSPACE_DIR ?? (dataDir ? path.join(dataDir, "workspaces") : path.join(os.tmpdir(), "swaparang-workspaces"));
   const columnClassifier =
     opts?.columnClassifier ??
-    (process.env.CLOAK_CLASSIFIER_URL
-      ? openAiColumnClassifier({ baseUrl: process.env.CLOAK_CLASSIFIER_URL, model: process.env.CLOAK_CLASSIFIER_MODEL || DEFAULT_GUARD_MODEL, apiKey: process.env.CLOAK_CLASSIFIER_KEY })
+    (process.env.SWAPARANG_CLASSIFIER_URL
+      ? openAiColumnClassifier({ baseUrl: process.env.SWAPARANG_CLASSIFIER_URL, model: process.env.SWAPARANG_CLASSIFIER_MODEL || DEFAULT_GUARD_MODEL, apiKey: process.env.SWAPARANG_CLASSIFIER_KEY })
       : undefined);
 
   // Sign-ins live next to the accounts file, so a restart or deploy does not sign everyone out
@@ -361,7 +363,7 @@ export function createApp(opts?: {
   // every sign-in provider (Google, GitHub, the generic OIDC one), each with its own button
   const ssoProviders: SsoProvider[] = authOff ? [] : (opts?.ssoProviders ?? ssoProvidersFromEnv(process.env, oidcCfg));
   const signup = signupPolicyFromEnv(process.env);
-  if (ssoProviders.length) console.log(`[cloak] Sign-in through ${ssoProviders.map((p) => p.id).join(", ")} (new accounts: ${signup.mode}${signup.monthlyLimit ? `, ${signup.monthlyLimit} calls a month each` : ""})`);
+  if (ssoProviders.length) console.log(`[swaparang] Sign-in through ${ssoProviders.map((p) => p.id).join(", ")} (new accounts: ${signup.mode}${signup.monthlyLimit ? `, ${signup.monthlyLimit} calls a month each` : ""})`);
   // a person's monthly allowance across all their keys, and their fair share of the checks
   const ownerAllowance = (owner: string) => {
     const limit = userStore.get(owner)?.monthlyLimit ?? 0;
@@ -373,22 +375,22 @@ export function createApp(opts?: {
     return !!u && !u.disabled;
   };
 
-  // Guest mode (src/guest.ts): signed-out visitors try Cloak in a sandbox of their own, up to a budget.
+  // Guest mode (src/guest.ts): signed-out visitors try Swaparang in a sandbox of their own, up to a budget.
   // Each guest has their own vault, guardrails, hidden words and document policy; the organisation's
   // are never used for, or shown to, a guest.
   const accessRequests =
-    !authOff && (opts?.landing ?? /^(1|true|on|yes)$/i.test(process.env.CLOAK_LANDING?.trim() ?? ""))
+    !authOff && (opts?.landing ?? /^(1|true|on|yes)$/i.test(process.env.SWAPARANG_LANDING?.trim() ?? ""))
       ? new AccessRequests({
           filePath: usersPath ? path.join(path.dirname(usersPath), "access-requests.enc") : undefined,
-          secret: process.env.CLOAK_GATEWAY_SECRET
+          secret: process.env.SWAPARANG_GATEWAY_SECRET
         })
       : undefined;
   const guests = !authOff && (opts?.guest ?? guestModeFromEnv(process.env)) ? new GuestStore(guestPricesFromEnv(process.env)) : undefined;
-  if (guests) console.log(`[cloak] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (CLOAK_GUEST=0 to turn off)`);
+  if (guests) console.log(`[swaparang] Guest mode on: $${guests.prices.budgetUsd} per visitor without signing in (SWAPARANG_GUEST=0 to turn off)`);
   const turnstile = guests ? (opts?.turnstile === undefined ? turnstileFromEnv(process.env) : opts.turnstile ?? undefined) : undefined;
   const guestOf = (res: Response): GuestSession | undefined => res.locals.guest as GuestSession | undefined;
   /** The asker's own vault: a guest's sandbox, the account's workbench, or the only one when accounts are off */
-  const stateOf = (res: Response): CloakState => guestOf(res)?.state ?? (authOff ? state : workbenchVault(userOf(res).id));
+  const stateOf = (res: Response): SwaparangState => guestOf(res)?.state ?? (authOff ? state : workbenchVault(userOf(res).id));
   const noSeeder: TextModelSeeder = () => Promise.resolve({ added: 0, failed: 0 });
   // a guest's own hidden words plus the local models (their text is kept out of the review queue)
   const guestSeeder = (g: GuestSession): TextModelSeeder => (g.seeder ??= promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: g.words ?? null }) ?? noSeeder);
@@ -485,18 +487,18 @@ export function createApp(opts?: {
     "localhost",
     "127.0.0.1",
     "[::1]",
-    ...parseList(opts?.allowedHosts ?? process.env.CLOAK_ALLOWED_HOSTS).map((h) => h.toLowerCase()),
+    ...parseList(opts?.allowedHosts ?? process.env.SWAPARANG_ALLOWED_HOSTS).map((h) => h.toLowerCase()),
     // In GitHub Codespaces: this codespace's own forwarded address, and only that one
     ...(codespacesHost() ? [codespacesHost()!] : [])
   ]);
-  const allowedOrigins = parseList(opts?.allowedOrigins ?? process.env.CLOAK_ALLOWED_ORIGINS);
+  const allowedOrigins = parseList(opts?.allowedOrigins ?? process.env.SWAPARANG_ALLOWED_ORIGINS);
 
   app.use((req, res, next) => {
     // Host check blocks DNS-rebinding attacks (attacker domain resolving to 127.0.0.1)
     const hostHeader = (req.headers.host ?? "").toLowerCase();
     const hostname = hostHeader.startsWith("[") ? hostHeader.slice(0, hostHeader.indexOf("]") + 1) : hostHeader.split(":")[0];
     if (!allowedHosts.has(hostname)) {
-      res.status(403).json({ error: `Host '${hostname}' not allowed. Add it to CLOAK_ALLOWED_HOSTS.` });
+      res.status(403).json({ error: `Host '${hostname}' not allowed. Add it to SWAPARANG_ALLOWED_HOSTS.` });
       return;
     }
     // Origin check blocks cross-site reads and CSRF from other websites open in the same browser
@@ -509,7 +511,7 @@ export function createApp(opts?: {
         sameOrigin = false;
       }
       if (!sameOrigin) {
-        res.status(403).json({ error: `Origin '${origin}' not allowed. Add it to CLOAK_ALLOWED_ORIGINS.` });
+        res.status(403).json({ error: `Origin '${origin}' not allowed. Add it to SWAPARANG_ALLOWED_ORIGINS.` });
         return;
       }
     }
@@ -533,7 +535,7 @@ export function createApp(opts?: {
     next();
   });
   mountLegal(app, publicDir);
-  // Public front page (CLOAK_LANDING=1): signed-out visitors at / read what Cloak does and can ask for an
+  // Public front page (SWAPARANG_LANDING=1): signed-out visitors at / read what Swaparang does and can ask for an
   // account. /signin is the way in; links into the app (an invite, /v1) skip the page.
   const appPage = (res: Response, file: string) => {
     // One address, two pages: no cache may keep either. And no date or ETag to revalidate with: a proxy
@@ -576,7 +578,7 @@ export function createApp(opts?: {
     ownerGate
   });
 
-  // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Cloak keys
+  // OAuth 2.1 for MCP connectors (Claude.ai / Desktop custom connectors, ChatGPT, ...): tokens are Swaparang keys
   mountOAuth(app, {
     store: gatewayStore,
     currentUser: (req) => (authOff ? LOCAL_ADMIN : sessionUser(req)),
@@ -604,7 +606,7 @@ export function createApp(opts?: {
           auditFile: dataDir ? path.join(dataDir, "mcp-audit.jsonl") : undefined,
           version: "0.2.0",
           publicUrl: publicUrl(),
-          workspaceQuota: Number(process.env.CLOAK_WORKSPACE_MAX_MB) > 0 ? Number(process.env.CLOAK_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
+          workspaceQuota: Number(process.env.SWAPARANG_WORKSPACE_MAX_MB) > 0 ? Number(process.env.SWAPARANG_WORKSPACE_MAX_MB) * 1024 * 1024 : undefined
         });
 
   // Sign-in through an OpenID Connect provider (Keycloak, Auth0, Okta, Entra ID, Google...), next to
@@ -667,7 +669,7 @@ export function createApp(opts?: {
     const ssoPage = (status: number, res: Response, title: string, body: string, refreshTo?: string) => {
       const e = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
       res.status(status).type("html").setHeader("Cache-Control", "no-store");
-      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Cloaky"}</a></p></div></body></html>`);
+      res.send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">${refreshTo ? `<meta http-equiv="refresh" content="0;url=${e(refreshTo)}">` : ""}<title>${e(title)}</title><style>body{font:15px system-ui,sans-serif;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}div{max-width:420px;padding:24px;border:1px solid #30363d;border-radius:10px;background:#161b22}a{color:#58a6ff}</style></head><body><div><h1 style="font-size:18px">${e(title)}</h1><p>${e(body)}</p><p><a href="${e(refreshTo ?? "/")}">${refreshTo ? "Continue" : "Back to Swaparang"}</a></p></div></body></html>`);
     };
     const origin = (req: Request) => publicUrl() ?? `${req.protocol}://${req.headers.host}`;
     const start = (p: SsoProvider) => async (req: Request, res: Response) => {
@@ -681,8 +683,8 @@ export function createApp(opts?: {
         res.setHeader("Cache-Control", "no-store");
         res.redirect(302, url);
       } catch (err) {
-        console.warn(`[cloak] ${p.id} sign-in start failed: ${(err as Error).message}`);
-        ssoPage(502, res, "Sign-in is unavailable", "Cloaky could not reach the sign-in provider. Try again, or sign in with a Cloaky password.");
+        console.warn(`[swaparang] ${p.id} sign-in start failed: ${(err as Error).message}`);
+        ssoPage(502, res, "Sign-in is unavailable", "Swaparang could not reach the sign-in provider. Try again, or sign in with a Swaparang password.");
       }
     };
     const finish = (p: SsoProvider) => async (req: Request, res: Response) => {
@@ -1102,12 +1104,12 @@ export function createApp(opts?: {
   });
 
   // AGPL-3.0 section 13: users interacting over the network are offered the corresponding source.
-  // Set CLOAK_SOURCE_URL to the public repository of the version you run (with your changes, if any).
+  // Set SWAPARANG_SOURCE_URL to the public repository of the version you run (with your changes, if any).
   app.get("/source", (_req, res) => {
-    // unmodified Cloak: the upstream repository; set CLOAK_SOURCE_URL when you run a modified version
-    const url = process.env.CLOAK_SOURCE_URL || "https://github.com/arpanguria68-ui/cloak-superharness";
+    // unmodified Swaparang: the upstream repository; set SWAPARANG_SOURCE_URL when you run a modified version
+    const url = process.env.SWAPARANG_SOURCE_URL || "https://github.com/arpanguria68-ui/swaparang";
     if (url && /^https:\/\//.test(url)) res.redirect(302, url);
-    else res.type("text/plain").send("Cloaky is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see CLOAK_SOURCE_URL.");
+    else res.type("text/plain").send("Swaparang is licensed under the GNU AGPL-3.0. The operator of this server must offer its source code; ask them for it, or see SWAPARANG_SOURCE_URL.");
   });
   app.get("/LICENSE", (_req, res) => res.sendFile(path.join(publicDir, "..", "LICENSE")));
 
@@ -1192,7 +1194,7 @@ export function createApp(opts?: {
       if (!tables) return;
 
       const st = stateOf(res);
-      const engine = new CloakEngine(st);
+      const engine = new SwaparangEngine(st);
       const results = [];
       for (const t of tables) {
         results.push(await engine.cloakTable(t, { enableHybridSemantic: Boolean(enableHybridSemantic), chunkSize: batchSize }));
@@ -1350,7 +1352,7 @@ export function createApp(opts?: {
       }
       const providerCfg: ProviderConfig = provider ?? {
         provider: "mock",
-        model: "cloak-echo-sim-v1"
+        model: "swaparang-echo-sim-v1"
       };
 
       // Local text / decision model on the question (the table goes through the column rules)
@@ -1429,7 +1431,7 @@ export function createApp(opts?: {
       // A payload file is { columns: [{ name }...], rows: [...] }; anything else is the caller's mistake, not a crash
       const payloadShapeError = (p: unknown, where: string): string | null => {
         const o = p as { columns?: unknown; rows?: unknown } | null;
-        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Cloaky payload object (the "Encoded Payload (.json)" download).`;
+        if (!o || typeof o !== "object" || Array.isArray(o)) return `${where} must be a Swaparang payload object (the "Encoded Payload (.json)" download).`;
         if (!Array.isArray(o.columns) || !o.columns.every((c) => c && typeof (c as { name?: unknown }).name === "string")) {
           return `${where}.columns must be a list of { name } entries.`;
         }
@@ -1559,7 +1561,7 @@ export function createApp(opts?: {
       const tables = await resolveRequestTables({ datasetId, tables: suppliedTables, rawText, secondaryRawText, filename }, res);
 
       const st = stateOf(res);
-      const engine = new CloakEngine(st);
+      const engine = new SwaparangEngine(st);
       const previewCap = Math.max(1, Math.min(25, sampleLimit ?? 8));
       const sheets = [];
 
@@ -1866,7 +1868,7 @@ export function createApp(opts?: {
     guest: !!guestOf(res),
     savedTo: guestOf(res) ? "memory" : rulesPath ? "file" : "memory",
     fileName: rulesPath ? path.basename(rulesPath) : undefined,
-    checker: !!(process.env.CLOAK_DECISION_URL || process.env.CLOAK_TEXT_MODEL_URL || opts?.textDetector)
+    checker: !!(process.env.SWAPARANG_DECISION_URL || process.env.SWAPARANG_TEXT_MODEL_URL || opts?.textDetector)
   });
   app.get("/api/rules", (_req, res) => res.json(rulesView(res)));
   app.put("/api/rules", (req, res, next) => (guestOf(res) ? next() : requireAdmin(req, res, next)), (req, res) => {
@@ -1892,7 +1894,11 @@ export function createApp(opts?: {
     res.json(rulesView(res));
   });
   app.get("/api/rules/file", (_req, res) => {
-    res.type("text/markdown").attachment("cloak-rules.md").send(toMarkdown(userRules));
+    // a download, never a page: plain markdown, with the type set after attachment() picks its own
+    res.attachment("swaparang-rules.md");
+    res.setHeader("content-type", "text/markdown; charset=utf-8");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.send(toMarkdown(userRules));
   });
   // "Try it": what the AI would receive for a message, with the boxes as typed (nothing saved or sent)
   app.post("/api/rules/try", async (req, res) => {
@@ -1929,7 +1935,7 @@ export function createApp(opts?: {
       res.json({ blocked: true, rule: rule?.name ?? "", message: rule?.message ?? "", word: guarded.findings.find((f) => f.action === "block")?.preview ?? "" });
       return;
     }
-    const scratch = new CloakState({ salt: crypto.randomBytes(16).toString("hex") });
+    const scratch = new SwaparangState({ salt: crypto.randomBytes(16).toString("hex") });
     if (r?.hide.length) await textModelSeeder(hideDetector(r))([guarded.text], scratch);
     const enc = await encodeText(guarded.text, scratch);
     const redacted = guarded.findings.filter((f) => f.action === "redact").length;
@@ -2051,7 +2057,7 @@ export function createApp(opts?: {
   // ---------- review queue (unsure words -> labels -> fine-tuning rows) ----------
   const needQueue = (res: Response) => {
     if (reviewQueue) return reviewQueue;
-    res.status(404).json({ error: "The review queue is off. Set CLOAK_REVIEW_CAPTURE=1 to turn it on." });
+    res.status(404).json({ error: "The review queue is off. Set SWAPARANG_REVIEW_CAPTURE=1 to turn it on." });
     return undefined;
   };
   app.get("/api/review", requireAdmin, (req, res) => {
@@ -2066,7 +2072,7 @@ export function createApp(opts?: {
       items: reviewQueue.list({ status }).slice(0, 500).map((i) => ({ ...i, status: statusOf(i) }))
     });
   });
-  // anyone signed in can report a word Cloak missed or hid wrongly; only admins see the queue
+  // anyone signed in can report a word Swaparang missed or hid wrongly; only admins see the queue
   app.post("/api/review/report", (req, res) => {
     const q = needQueue(res);
     if (!q) return;
@@ -2114,7 +2120,7 @@ export function createApp(opts?: {
   app.post("/api/review/judge", requireAdmin, async (req, res) => {
     const q = needQueue(res);
     if (!q) return;
-    if (!judgeConfig) return res.status(400).json({ error: "No judge model. Set CLOAK_REVIEW_JUDGE_URL and CLOAK_REVIEW_JUDGE_MODEL." });
+    if (!judgeConfig) return res.status(400).json({ error: "No judge model. Set SWAPARANG_REVIEW_JUDGE_URL and SWAPARANG_REVIEW_JUDGE_MODEL." });
     const ids: string[] = (Array.isArray(req.body?.ids) ? req.body.ids.map(String) : q.list({ status: "open" }).map((i) => i.id)).filter((id: string) => q.get(id)?.source !== "ocr");
     const limit = Math.min(Math.max(Number(req.body?.limit) || 10, 1), 50);
     const done: string[] = [];
@@ -2138,7 +2144,7 @@ export function createApp(opts?: {
     if (!q) return;
     const rows = await trainingRows(q.list(), { judged: req.query.judged !== "0" });
     res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
-    res.setHeader("content-disposition", `attachment; filename="cloak-review-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.setHeader("content-disposition", `attachment; filename="swaparang-review-${new Date().toISOString().slice(0, 10)}.jsonl"`);
     res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
   });
 
@@ -2148,7 +2154,7 @@ export function createApp(opts?: {
     if (!q) return;
     const rows = ocrRows(q.list());
     res.setHeader("content-type", "application/x-ndjson; charset=utf-8");
-    res.setHeader("content-disposition", `attachment; filename="cloak-ocr-${new Date().toISOString().slice(0, 10)}.jsonl"`);
+    res.setHeader("content-disposition", `attachment; filename="swaparang-ocr-${new Date().toISOString().slice(0, 10)}.jsonl"`);
     res.send(rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""));
   });
 
@@ -2191,14 +2197,14 @@ if (isDirectRun) {
   const host = process.env.HOST || "127.0.0.1";
   const { app, gatewayStore, mcpHttp } = createApp();
   const server = app.listen(port, host, () => {
-    console.log(`Cloaky Superharness listening on http://${host}:${port} (variants: /v1, /v2, /v3)`);
+    console.log(`Swaparang Superharness listening on http://${host}:${port} (variants: /v1, /v2, /v3)`);
   });
   // Graceful stop (docker stop / restart): save usage counters, close MCP sessions, finish open requests
   let stopping = false;
   const shutdown = (signal: string) => {
     if (stopping) return;
     stopping = true;
-    console.log(`[cloak] ${signal}: saving state and shutting down`);
+    console.log(`[swaparang] ${signal}: saving state and shutting down`);
     gatewayStore.flush();
     void mcpHttp?.close();
     server.close(() => process.exit(0));

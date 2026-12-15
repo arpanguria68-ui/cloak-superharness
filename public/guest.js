@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Guest mode: signed-out visitors try Cloak in a sandbox of their own, up to a budget in US dollars.
+// Guest mode: signed-out visitors try Swaparang in a sandbox of their own, up to a budget in US dollars.
 // Loaded before app.js: it asks /api/auth/me once (which opens the guest sandbox, after a Cloudflare
 // Turnstile check when the server has one configured), makes every other
 // /api call wait for that answer, keeps the budget meter current from each response, and asks the
@@ -34,7 +34,7 @@
       const overlay = document.createElement("div");
       overlay.className = "auth-overlay turnstile-overlay waiting";
       overlay.innerHTML = `<div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="tsTitle" aria-describedby="tsText" tabindex="-1">
-        <div class="logo">CLOAKY</div>
+        <div class="logo">SWAPARANG</div>
         <h2 id="tsTitle">Quick check before you start</h2>
         <p id="tsText" class="subtitle" role="status">Checking your browser. This usually takes a few seconds.</p>
         <div class="turnstile-box"></div>
@@ -71,7 +71,7 @@
           appearance: "interaction-only",
           size: "flexible",
           "before-interactive-callback": () => {
-            say("Tick the box to show you're human. Then you can try Cloaky as a guest, no account needed.");
+            say("Tick the box to show you're human. Then you can try Swaparang as a guest, no account needed.");
             show();
           },
           callback: async (token) => {
@@ -183,7 +183,7 @@
     renderPrices(GUEST.prices);
     update(me.guest);
     markTheme();
-    document.dispatchEvent(new CustomEvent("cloak:user", { detail: null }));
+    document.dispatchEvent(new CustomEvent("swaparang:user", { detail: null }));
   };
 
   $("guestSignIn")?.addEventListener("click", () => askToSignIn("Sign in with your account. Ask the service's admin if you don't have one."));
@@ -213,7 +213,7 @@
       if (next === "system") delete document.documentElement.dataset.theme;
       else document.documentElement.dataset.theme = next;
       try {
-        localStorage.setItem("cloak-theme", next);
+        localStorage.setItem("swaparang-theme", next);
       } catch {
         // storage blocked: this page only
       }

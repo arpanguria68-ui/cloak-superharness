@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The public front page: the swap example in the first screen, the list of kinds, and the request form.
-// The example runs here and sends nothing; the stand-ins shown are ones Cloak itself gave these values.
+// The example runs here and sends nothing; the stand-ins shown are ones Swaparang itself gave these values.
 document.documentElement.classList.add("js");
 document.addEventListener("DOMContentLoaded", () => {
   const $ = (id) => document.getElementById(id);

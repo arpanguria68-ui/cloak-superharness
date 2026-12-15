@@ -2,7 +2,7 @@ name: Uptime
 
 # Checks the hosted service every 15 minutes. A failed run emails the repository's watchers
 # (GitHub notifications for failed workflows). Scheduled runs only start from the default branch.
-# Set the repository variable CLOAK_URL (Settings → Secrets and variables → Actions → Variables).
+# Set the repository variable SWAPARANG_URL (Settings → Secrets and variables → Actions → Variables).
 
 on:
   schedule:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      URL: ${{ vars.CLOAK_URL || 'https://137-23-49-197.sslip.io' }}
+      URL: ${{ vars.SWAPARANG_URL || vars.CLOAK_URL || 'https://137-23-49-197.sslip.io' }}
     steps:
       - name: Service answers
         run: |

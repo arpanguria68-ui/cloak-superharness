@@ -1,51 +1,51 @@
-# Cloaky Lite
+# Swaparang Lite
 
 One local binary (about 5 MB, no runtime) that swaps personal data for consistent stand-ins before
 anything reaches an AI service, and puts the real values back in the reply. Use it on its own, or in
-front of a Cloaky server so that what the rules catch never leaves your machine, even to Cloaky.
+front of a Swaparang server so that what the rules catch never leaves your machine, even to Swaparang.
 
 ```
-your app ──► cloak-lite (this PC) ──► provider             (rules only)
-your app ──► cloak-lite (this PC) ──► Cloaky server ──► provider   (rules here, models there)
+your app ──► swaparang-lite (this PC) ──► provider             (rules only)
+your app ──► swaparang-lite (this PC) ──► Swaparang server ──► provider   (rules here, models there)
 ```
 
 ## What it catches
 
-The Cloaky server's pattern rules: emails, phone numbers, card numbers (Luhn-checked), IBAN
+The Swaparang server's pattern rules: emails, phone numbers, card numbers (Luhn-checked), IBAN
 (checksum), PAN, GSTIN, IFSC, Aadhaar, UPI IDs, vehicle numbers, IP addresses, URLs, passport
 numbers and PIN codes. Credentials (private keys, JWTs, cloud and Git tokens, connection-string
 passwords, `password=...`) are removed and never put back.
 
 Names are not found by rules. List the ones that matter (people, clients, projects) with `--terms
-FILE` (one per line) or `CLOAK_LITE_TERMS="Asha Verma,Project Falcon"`, or run behind a Cloaky
+FILE` (one per line) or `SWAPARANG_LITE_TERMS="Asha Verma,Project Falcon"`, or run behind a Swaparang
 server, whose models find the rest.
 
 Stand-ins keep their shape: a card stays a valid card number, a Gmail address stays on gmail.com, a
 phone stays a phone. The same value always gets the same stand-in (keyed HMAC-SHA256). Set
-`CLOAK_LITE_SECRET` to keep stand-ins stable across restarts.
+`SWAPARANG_LITE_SECRET` to keep stand-ins stable across restarts.
 
 ## Use
 
 ```
 # local endpoint for any OpenAI or Anthropic client: base URL http://127.0.0.1:8790/v1
-cloak-lite serve                                   # → https://api.openai.com/v1, your app's key is passed on
-cloak-lite serve --upstream https://api.anthropic.com/v1
-cloak-lite serve --server https://cloak.example.com      # through your Cloaky server; use your Cloaky key
-cloak-lite serve --key-env OPENAI_API_KEY          # key from an env variable instead of the app's
+swaparang-lite serve                                   # → https://api.openai.com/v1, your app's key is passed on
+swaparang-lite serve --upstream https://api.anthropic.com/v1
+swaparang-lite serve --server https://swaparang.example.com      # through your Swaparang server; use your Swaparang key
+swaparang-lite serve --key-env OPENAI_API_KEY          # key from an env variable instead of the app's
 
 # files
-cloak-lite cloak notes.txt --map notes.map.json > notes.cloaked.txt
-cloak-lite reveal answer.txt --map notes.map.json
-cloak-lite scan notes.txt                          # what the rules find, without changing anything
+swaparang-lite cloak notes.txt --map notes.map.json > notes.cloaked.txt
+swaparang-lite reveal answer.txt --map notes.map.json
+swaparang-lite scan notes.txt                          # what the rules find, without changing anything
 
 # MCP (Claude Desktop, Cursor...): tools read and write files here, the model sees only stand-ins
-cloak-lite mcp --root C:\Users\me\Documents\cases
+swaparang-lite mcp --root C:\Users\me\Documents\cases
 ```
 
 Claude Desktop `claude_desktop_config.json`:
 
 ```json
-{ "mcpServers": { "cloak-lite": { "command": "C:\\tools\\cloak-lite.exe", "args": ["mcp", "--root", "C:\\cases"], "env": { "CLOAK_LITE_TERMS": "Asha Verma" } } } }
+{ "mcpServers": { "swaparang-lite": { "command": "C:\\tools\\swaparang-lite.exe", "args": ["mcp", "--root", "C:\\cases"], "env": { "SWAPARANG_LITE_TERMS": "Asha Verma" } } } }
 ```
 
 ## Behaviour
@@ -62,7 +62,7 @@ Claude Desktop `claude_desktop_config.json`:
 ## Build
 
 ```
-cargo build --release          # target/release/cloak-lite(.exe)
+cargo build --release          # target/release/swaparang-lite(.exe)
 cargo test
 ```
 

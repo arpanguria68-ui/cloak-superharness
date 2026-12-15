@@ -12,7 +12,7 @@ import { IDENTIFIER_CONCEPTS, type Handling, type Regime } from "./identifiers.j
  *            never holds a real card number (it stays out of PCI scope).
  *   Others   reporting: findings are tagged with the regime in reports and audit logs.
  *
- * Profiles are process-wide (an administrator setting): CLOAK_COMPLIANCE=HIPAA,GDPR, or setComplianceProfiles().
+ * Profiles are process-wide (an administrator setting): SWAPARANG_COMPLIANCE=HIPAA,GDPR, or setComplianceProfiles().
  */
 
 export interface ComplianceProfile {
@@ -155,5 +155,5 @@ export function summarise(counts: Record<string, number>, profiles: Regime[] = a
   return out;
 }
 
-// CLOAK_COMPLIANCE is read once at load; an invalid value fails loudly rather than running unprotected
-if (process.env.CLOAK_COMPLIANCE) setComplianceProfiles(process.env.CLOAK_COMPLIANCE);
+// SWAPARANG_COMPLIANCE is read once at load; an invalid value fails loudly rather than running unprotected
+if (process.env.SWAPARANG_COMPLIANCE) setComplianceProfiles(process.env.SWAPARANG_COMPLIANCE);

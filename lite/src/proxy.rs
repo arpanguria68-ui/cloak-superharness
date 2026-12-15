@@ -3,7 +3,7 @@
 //!
 //! `POST {local}/v1/...` → cloak the request → `{upstream}/...` → restore the reply.
 //! The upstream is a provider (`https://api.openai.com/v1`, `https://api.anthropic.com/v1`) or a
-//! Cloak server (`https://cloak.example.com/v1`), which then runs its own model checks on what the
+//! Swaparang server (`https://swaparang.example.com/v1`), which then runs its own model checks on what the
 //! rules here left. Real values never leave this machine for anything the rules catch.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -66,7 +66,7 @@ async fn health(State(a): State<Arc<App>>) -> Json<Value> {
 }
 
 fn fail(status: StatusCode, msg: &str) -> Response {
-    (status, Json(json!({"error": {"message": format!("cloak-lite: {msg}"), "type": "cloak_lite"}}))).into_response()
+    (status, Json(json!({"error": {"message": format!("swaparang-lite: {msg}"), "type": "swaparang_lite"}}))).into_response()
 }
 
 const HOP: [&str; 6] = ["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "keep-alive"];
@@ -140,7 +140,7 @@ async fn forward(State(a): State<Arc<App>>, req: Request) -> Response {
             out = out.header(k, v);
         }
     }
-    out = out.header("x-cloak-lite-values", values.to_string());
+    out = out.header("x-swaparang-lite-values", values.to_string());
     let rct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
 
     if rct.contains("text/event-stream") {

@@ -1,8 +1,8 @@
 [package]
-name = "cloak-rust-engine"
+name = "swaparang-rust-engine"
 version = "0.1.0"
 edition = "2021"
-description = "Zero-dependency Rust core PII scanner, deterministic vault, and HTTP sidecar for Cloak"
+description = "Zero-dependency Rust core PII scanner, deterministic vault, and HTTP sidecar for Swaparang"
 
 [profile.release]
 opt-level = 3

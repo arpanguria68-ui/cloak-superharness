@@ -2,8 +2,8 @@
 import express, { type Request, type Response } from "express";
 import { mountAnthropic } from "./anthropic.js";
 import { LoginThrottle } from "./auth.js";
-import { CloakState, hmacKey } from "./cache.js";
-import { CloakEngine } from "./cloak.js";
+import { SwaparangState, hmacKey } from "./cache.js";
+import { SwaparangEngine } from "./engine.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
@@ -41,14 +41,14 @@ export interface GatewayDeps {
   ownerExists: (userId: string) => boolean;
   onRequest?: (info: { keyId: string; owner: string; replaced: number; blocked?: string; ms: number; stream: boolean }) => void;
   /** shared per-owner vaults (so the gateway and remote MCP use the same fakes); default: in-memory here */
-  vaultFor?: (owner: string) => CloakState;
+  vaultFor?: (owner: string) => SwaparangState;
   /** optional custom model for personal data in typed text (adds to the rules, never removes) */
   textModel?: TextModelSeeder;
   /** what a wrong-key answer tells the caller to do (default: the web app's Gateway card) */
   keyHelp?: string;
   /**
-   * Let a caller with a valid key ask (header x-cloak-show-sent: 1) to get back, in a non-streamed
-   * reply's `cloak.sent`, the newest message as the provider received it: stand-ins, not real values.
+   * Let a caller with a valid key ask (header x-swaparang-show-sent: 1) to get back, in a non-streamed
+   * reply's `swaparang.sent`, the newest message as the provider received it: stand-ins, not real values.
    */
   showSent?: boolean;
   /** one record per chat/messages call when it finishes (stand-in text only), for the traffic view */
@@ -58,7 +58,7 @@ export interface GatewayDeps {
   /** at most this many requests per person being checked at once; more wait (fair share of the models) */
   ownerGate?: OwnerGate;
   /** the gateway's system prompt for forwarded requests (system-note.ts); undefined = from
-   *  CLOAK_SYSTEM_PROMPT (on by default), null = none */
+   *  SWAPARANG_SYSTEM_PROMPT (on by default), null = none */
   systemNote?: string | null;
   /** OCR sidecar (image-cloak.ts): inline images a key allows are cloaked instead of passed through */
   ocr?: OcrClient;
@@ -245,7 +245,7 @@ function renderTable(filename: string, sheetName: string, headers: string[], row
  */
 export class StreamDecoder {
   private pending = "";
-  constructor(private state: CloakState, private holdback: number, private decode: (s: string) => string) {}
+  constructor(private state: SwaparangState, private holdback: number, private decode: (s: string) => string) {}
 
   push(chunk: string): string {
     this.pending += chunk;
@@ -284,7 +284,7 @@ export class StreamDecoder {
 export function mountGateway(app: express.Express, deps: GatewayDeps) {
   const { store } = deps;
   const systemNote = deps.systemNote === undefined ? systemNoteFromEnv() : deps.systemNote ?? undefined;
-  const vaults = new Map<string, CloakState>();
+  const vaults = new Map<string, SwaparangState>();
   const windows = new Map<string, number[]>();
   const authThrottle = new LoginThrottle();
 
@@ -292,7 +292,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
   const vaultFor = deps.vaultFor ?? ((owner: string) => {
     let st = vaults.get(owner);
     if (!st) {
-      st = new CloakState({ salt: hmacKey(deps.baseSalt(), `gateway:${owner}`) });
+      st = new SwaparangState({ salt: hmacKey(deps.baseSalt(), `gateway:${owner}`) });
       vaults.set(owner, st);
     }
     return st;
@@ -331,7 +331,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     const key = presented ? store.verifyKey(presented) : undefined;
     if (!key || !deps.ownerExists(key.owner)) {
       authThrottle.fail(`gw:${ip}`);
-      throw new GatewayError(401, `Invalid Cloaky gateway key. ${deps.keyHelp ?? "Create one on the Gateway card."}`, "authentication_error", "invalid_api_key");
+      throw new GatewayError(401, `Invalid Swaparang gateway key. ${deps.keyHelp ?? "Create one on the Gateway card."}`, "authentication_error", "invalid_api_key");
     }
     authThrottle.succeed(`gw:${ip}`);
     const conn = store.getConnection(key.connectionId);
@@ -389,7 +389,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const key = presented ? store.verifyKey(presented) : undefined;
       if (!key || !deps.ownerExists(key.owner)) {
         authThrottle.fail(`gw:${ip}`);
-        throw new GatewayError(401, "Invalid Cloaky gateway key.", "authentication_error", "invalid_api_key");
+        throw new GatewayError(401, "Invalid Swaparang gateway key.", "authentication_error", "invalid_api_key");
       }
       authThrottle.succeed(`gw:${ip}`);
       const left = store.quotaLeft(key);
@@ -525,7 +525,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         }
         stages.imagesMs = Date.now() - t0;
       }
-      const engine = new CloakEngine(state);
+      const engine = new SwaparangEngine(state);
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         const out = await engine.cloakTable(pre.tables[i + 1]);
@@ -581,7 +581,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
       const sentText = slots.map((s) => s.get()).join("\n");
       const decodeOut = (s: string) => decodeText(s, state, { context: sentText }).restored;
-      res.setHeader("x-cloak-values-replaced", String(replaced));
+      res.setHeader("x-swaparang-values-replaced", String(replaced));
+      res.setHeader("x-cloak-values-replaced", String(replaced)); // the old name, for apps that read it
 
       if (!stream) {
         clearTimeout(timeout);
@@ -602,9 +603,9 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = decodeOut(tc.function.arguments);
         }
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
-        if (deps.showSent && req.get("x-cloak-show-sent") === "1") {
+        if (deps.showSent && (req.get("x-swaparang-show-sent") ?? req.get("x-cloak-show-sent")) === "1") {
           // messages now hold what was forwarded (cloaked); the newest user message, as sent
-          (json as Record<string, unknown>).cloak = { sent: lastUserText(messages), replaced, model };
+          (json as Record<string, unknown>).swaparang = { sent: lastUserText(messages), replaced, model };
         }
         res.json(json);
         return;

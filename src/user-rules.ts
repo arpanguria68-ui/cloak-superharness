@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /**
- * Your own rules for Cloak, in one plain file the data owner can write without code:
+ * Your own rules for Swaparang, in one plain file the data owner can write without code:
  *
- *   # Cloak rules
+ *   # Swaparang rules
  *   ## Hide            terms always cloaked with consistent fakes (and restored in replies)
  *   - Project Falcon
  *   - Acme Holdings (company)
  *   - /EMP-\d{5}/ (id)
  *   ## Keep            words the models must not cloak (the built-in rules still apply)
- *   - Cloak
+ *   - Swaparang
  *   ## Block           requests holding these are refused
  *   - internal only
  *   ## Guidance        told to the local text / decision model with every check
  *   Village names in our data are home addresses.
  *
- * Markdown (cloak-rules.md) or the same in JSON (cloak-rules.json):
+ * Markdown (swaparang-rules.md) or the same in JSON (swaparang-rules.json):
  *   {"hide": ["Project Falcon", {"term": "Acme Holdings", "type": "company"}, "/EMP-\\d{5}/"],
- *    "keep": ["Cloak"], "block": ["internal only"], "guidance": "Village names ... addresses."}
+ *    "keep": ["Swaparang"], "block": ["internal only"], "guidance": "Village names ... addresses."}
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -190,9 +190,9 @@ export function loadUserRules(file: string): UserRules {
   return parseUserRules(fs.readFileSync(abs, "utf8"), path.basename(abs));
 }
 
-/** Rules from CLOAK_RULES_FILE, or undefined when it isn't set */
+/** Rules from SWAPARANG_RULES_FILE, or undefined when it isn't set */
 export function userRulesFromEnv(env = process.env): UserRules | undefined {
-  const f = env.CLOAK_RULES_FILE?.trim();
+  const f = env.SWAPARANG_RULES_FILE?.trim();
   return f ? loadUserRules(f) : undefined;
 }
 
@@ -322,9 +322,9 @@ export function blockLines(r: UserRules | undefined): string[] {
 export function toMarkdown(r: UserRules | undefined): string {
   const list = (items: string[]) => (items.length ? items.map((i) => `- ${i}`).join("\n") : "<!-- none -->");
   return [
-    "# Cloaky rules",
+    "# Swaparang rules",
     "",
-    "<!-- Edit this file or the Rules page in Cloaky. One item per line under each heading. -->",
+    "<!-- Edit this file or the Rules page in Swaparang. One item per line under each heading. -->",
     "",
     "## Hide",
     "",

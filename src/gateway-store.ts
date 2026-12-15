@@ -78,7 +78,9 @@ export type PublicKey = Omit<InternalKey, "hash">;
 
 export const monthOf = (d = new Date()) => d.toISOString().slice(0, 7);
 
-const KEY_PREFIX = "ck_";
+const KEY_PREFIX = "swp_";
+/** Keys made before the rename start with ck_ and stay valid */
+export const isGatewayKey = (s: string) => s.startsWith(KEY_PREFIX) || s.startsWith("ck_");
 const MAX_CONNECTIONS = 200;
 const MAX_KEYS = 500;
 
@@ -119,9 +121,9 @@ export class GatewayStore {
   private flushTimer?: NodeJS.Timeout;
 
   /** quota for keys that non-admin users create (0 = unlimited); admins set any quota */
-  public defaultQuota = Math.max(0, Number(process.env.CLOAK_DEFAULT_MONTHLY_QUOTA) || 0);
+  public defaultQuota = Math.max(0, Number(process.env.SWAPARANG_DEFAULT_MONTHLY_QUOTA) || 0);
 
-  constructor(private filePath?: string, secret = process.env.CLOAK_GATEWAY_SECRET) {
+  constructor(private filePath?: string, secret = process.env.SWAPARANG_GATEWAY_SECRET) {
     this.secret = GatewayStore.loadSecret(filePath, secret);
     if (filePath && fs.existsSync(filePath)) {
       try {
@@ -135,10 +137,10 @@ export class GatewayStore {
     }
   }
 
-  /** Key for the upstream API keys: CLOAK_GATEWAY_SECRET, else a random key file next to the store */
+  /** Key for the upstream API keys: SWAPARANG_GATEWAY_SECRET, else a random key file next to the store */
   private static loadSecret(filePath: string | undefined, secret: string | undefined): Buffer {
     if (secret && secret.length >= 16) return crypto.scryptSync(secret, "cloak-gateway-v1", 32);
-    if (secret) throw new Error("CLOAK_GATEWAY_SECRET must be at least 16 characters.");
+    if (secret) throw new Error("SWAPARANG_GATEWAY_SECRET must be at least 16 characters.");
     if (!filePath) return crypto.randomBytes(32);
     const keyFile = path.join(path.dirname(filePath), "gateway.key");
     if (fs.existsSync(keyFile)) {
@@ -376,7 +378,7 @@ export class GatewayStore {
 
   /** Look up a presented key (constant-time compare on the hash) */
   verifyKey(secret: string): InternalKey | undefined {
-    if (!secret.startsWith(KEY_PREFIX) || secret.length > 100) return undefined;
+    if (!isGatewayKey(secret) || secret.length > 100) return undefined;
     const h = Buffer.from(sha256(secret), "hex");
     return this.keys.find((k) => crypto.timingSafeEqual(Buffer.from(k.hash, "hex"), h));
   }

@@ -5,7 +5,7 @@
  *
  * A line is kept when:
  *  - its score is under the engine's cutoff (Mirage scores even clean text 0.3 to 0.5, RapidOCR
- *    above 0.9, so each engine has its own; CLOAK_REVIEW_OCR_SCORE sets one for all)
+ *    above 0.9, so each engine has its own; SWAPARANG_REVIEW_OCR_SCORE sets one for all)
  *  - the OCR read the same place twice with different text (it was not sure what it saw)
  *  - it is only a long number: the label next to it was lost or misread
  * At most a few lines an image, cut out after the reply is on its way (never slows a request).
@@ -58,13 +58,13 @@ export function withMisreadCapture(client: OcrClient, queue: ReviewQueue, opts: 
   };
 }
 
-/** options from the environment; undefined = OCR capture off (CLOAK_REVIEW_OCR=0) */
+/** options from the environment; undefined = OCR capture off (SWAPARANG_REVIEW_OCR=0) */
 export function misreadOptionsFromEnv(env = process.env): MisreadOptions | undefined {
-  if (/^(0|false|no|off)$/i.test(env.CLOAK_REVIEW_OCR ?? "")) return undefined;
-  const cutoff = Number(env.CLOAK_REVIEW_OCR_SCORE);
-  const perImage = Number(env.CLOAK_REVIEW_OCR_PER_IMAGE);
+  if (/^(0|false|no|off)$/i.test(env.SWAPARANG_REVIEW_OCR ?? "")) return undefined;
+  const cutoff = Number(env.SWAPARANG_REVIEW_OCR_SCORE);
+  const perImage = Number(env.SWAPARANG_REVIEW_OCR_PER_IMAGE);
   return {
-    ...(env.CLOAK_REVIEW_OCR_SCORE && cutoff >= 0 && cutoff <= 1 ? { cutoff } : {}),
+    ...(env.SWAPARANG_REVIEW_OCR_SCORE && cutoff >= 0 && cutoff <= 1 ? { cutoff } : {}),
     ...(perImage >= 1 ? { perImage: Math.min(10, Math.floor(perImage)) } : {})
   };
 }

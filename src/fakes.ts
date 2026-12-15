@@ -51,7 +51,7 @@ const COMPANIES = [
   "Oakridge Technologies", "Solstice Energy", "Cedar Supply Co", "Cobalt Labs"
 ].map((c) => c[0].toUpperCase() + c.slice(1));
 
-/** Base pools widened by CLOAK_FAKE_LOCALES / CLOAK_FAKE_POOLS (see pools.ts); default "in" keeps them as is */
+/** Base pools widened by SWAPARANG_FAKE_LOCALES / SWAPARANG_FAKE_POOLS (see pools.ts); default "in" keeps them as is */
 const POOLS = resolvePools({ first: FIRST_NAMES, last: LAST_NAMES, streets: STREETS, companies: COMPANIES, cities: CITIES_BY_STATE.DEFAULT });
 
 const RESERVED_EMAIL_DOMAINS = ["example.com", "example.in", "example.org"];

@@ -147,7 +147,7 @@ export interface TrafficSummary {
   medianMs: number | null;
   p95Ms: number | null;
   byConnection: Array<{ name: string; calls: number; failed: number; medianMs: number | null; p95Ms: number | null; valuesHidden: number }>;
-  /** what came in: per kind of content, the calls that held it, how much, and Cloak's own time */
+  /** what came in: per kind of content, the calls that held it, how much, and Swaparang's own time */
   byContent: ContentRow[];
 }
 
@@ -159,7 +159,7 @@ export interface ContentRow {
   amount: number;
   /** images whose reading came from the cache */
   cached?: number;
-  /** Cloak's own time (before forwarding) on calls holding this kind */
+  /** Swaparang's own time (before forwarding) on calls holding this kind */
   cloakMedianMs: number | null;
   modelsMedianMs: number | null;
   imagesMedianMs: number | null;

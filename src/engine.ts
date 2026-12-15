@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { CloakState, NAME_PART } from "./cache.js";
+import { SwaparangState, NAME_PART } from "./cache.js";
 import { classifyColumns, ontology } from "./context.js";
 import { encodePayload, encodeTexts, encodeValue } from "./encoder.js";
 import { effectiveHandling } from "./compliance.js";
@@ -27,7 +27,7 @@ export function applyRuleToProfile(c: ColumnProfile, r: ColumnRule): void {
   }
 }
 
-export interface CloakSheetResult {
+export interface SwaparangSheetResult {
   sheetName: string;
   columns: ColumnProfile[];
   cloakedRows: Row[];
@@ -44,8 +44,8 @@ export interface BatchProgressInfo {
   batchMs: number;
 }
 
-export class CloakEngine {
-  constructor(public state: CloakState) {}
+export class SwaparangEngine {
+  constructor(public state: SwaparangState) {}
 
   async cloakTable(
     table: SheetTable,
@@ -56,7 +56,7 @@ export class CloakEngine {
       /** per-column overrides by header (user > policy > local model > classifier) */
       columnRules?: Record<string, ColumnRule>;
     }
-  ): Promise<CloakSheetResult> {
+  ): Promise<SwaparangSheetResult> {
     const sample = sampleRows(table.rows, 60);
     const columns = classifyColumns(table.headers, sample, {
       enableHybridSemantic: opts?.enableHybridSemantic ?? false

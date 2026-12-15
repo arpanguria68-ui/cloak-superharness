@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! End to end: app → cloak-lite → mock provider (echoes what it got) → cloak-lite → app.
+//! End to end: app → swaparang-lite → mock provider (echoes what it got) → swaparang-lite → app.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,9 +11,9 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use cloak_lite::detect::Detector;
-use cloak_lite::proxy::{router, App};
-use cloak_lite::vault::{Vault, SUPPRESSED};
+use swaparang_lite::detect::Detector;
+use swaparang_lite::proxy::{router, App};
+use swaparang_lite::vault::{Vault, SUPPRESSED};
 
 const TEXT: &str = "Asha Verma (asha.v@corpmail.in, +91 98110 22334) paid with 4111 1111 1111 1111. key sk-proj-abcdefghijklmnopqrstu";
 const REALS: [&str; 5] = ["Asha Verma", "asha.v@corpmail.in", "98110 22334", "4111 1111 1111 1111", "sk-proj-abcdefghijklmnopqrstu"];
@@ -122,7 +122,7 @@ async fn openai_plain_and_streamed() {
         .send()
         .await
         .unwrap();
-    assert_eq!(r.headers()["x-cloak-lite-values"], "5");
+    assert_eq!(r.headers()["x-swaparang-lite-values"], "5");
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["choices"][0]["message"]["content"], format!("You said: {}", expected()));
 

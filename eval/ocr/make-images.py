@@ -1,6 +1,6 @@
 # Synthetic OCR test images with known text. Every name, number and address is made up.
 # Writes <out>/<id>.png and <out>/truth.json: {id: {"lines": [...], "values": [...]}} where "values"
-# are the personal values Cloak would have to find (the OCR must read each one exactly).
+# are the personal values Swaparang would have to find (the OCR must read each one exactly).
 import json, os, random, sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 

@@ -1,7 +1,7 @@
 name: OpenSSF Scorecard
 
 # Free security score for the repository, published at
-# https://scorecard.dev/viewer/?uri=github.com/arpanguria68-ui/cloak-superharness
+# https://scorecard.dev/viewer/?uri=github.com/arpanguria68-ui/swaparang
 
 on:
   push:

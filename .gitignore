@@ -40,6 +40,6 @@ eval/mcp-harness/runs/
 !eval/mcp-harness/data/
 
 # keys and backup secrets never belong in git
-/ck_*
+/swp_*
 *.key
 *SECRET*.asc

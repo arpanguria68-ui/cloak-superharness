@@ -1,6 +1,6 @@
 # Security policy
 
-Cloaky handles personal data and the keys that reveal it, so security reports are welcome and taken seriously.
+Swaparang handles personal data and the keys that reveal it, so security reports are welcome and taken seriously.
 
 ## Reporting a vulnerability
 

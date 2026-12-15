@@ -754,17 +754,17 @@ export class GuardrailStore {
         if (parsed.documents) {
           const d = validateDocPolicy(parsed.documents);
           if (d.errors.length === 0) this.documents = d.policy;
-          else console.warn(`[cloak] Ignoring invalid document policy in ${filePath}: ${d.errors[0]}`);
+          else console.warn(`[swaparang] Ignoring invalid document policy in ${filePath}: ${d.errors[0]}`);
         }
         const { rules, errors } = validateRules(parsed.rules);
         if (errors.length === 0) this.rules = rules;
-        else console.warn(`[cloak] Ignoring invalid guardrails file ${filePath}: ${errors[0]}`);
+        else console.warn(`[swaparang] Ignoring invalid guardrails file ${filePath}: ${errors[0]}`);
         for (const [userId, list] of Object.entries(parsed.userRules ?? {})) {
           const mine = validateUserRules(list);
           if (mine.errors.length === 0 && mine.rules.length > 0) this.userRules[userId] = mine.rules;
         }
       } catch (err) {
-        console.warn(`[cloak] Could not read guardrails file ${filePath}: ${(err as Error).message}`);
+        console.warn(`[swaparang] Could not read guardrails file ${filePath}: ${(err as Error).message}`);
       }
     }
   }
