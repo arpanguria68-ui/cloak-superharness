@@ -1894,7 +1894,11 @@ export function createApp(opts?: {
     res.json(rulesView(res));
   });
   app.get("/api/rules/file", (_req, res) => {
-    res.type("text/markdown").attachment("swaparang-rules.md").send(toMarkdown(userRules));
+    // a download, never a page: plain markdown, with the type set after attachment() picks its own
+    res.attachment("swaparang-rules.md");
+    res.setHeader("content-type", "text/markdown; charset=utf-8");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.send(toMarkdown(userRules));
   });
   // "Try it": what the AI would receive for a message, with the boxes as typed (nothing saved or sent)
   app.post("/api/rules/try", async (req, res) => {
