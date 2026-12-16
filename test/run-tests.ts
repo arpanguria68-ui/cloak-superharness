@@ -6558,3 +6558,25 @@ test("119. The labels mixed into encryption keys keep the old name: changing one
   ];
   for (const [file, label] of labels) assert.ok(fs.readFileSync(new URL(`../src/${file}.ts`, import.meta.url), "utf8").includes(label), `${file}: ${label}`);
 });
+
+test("120. A name ends at its line: a label or another person below it is not part of it, and a wrapped name stays whole", async () => {
+  const { detectPersonNames } = await import("../src/names.js");
+  const names = (text: string) => detectPersonNames(text).map((h) => h.match);
+  // the label used to be swallowed ("Phone"), or to leave the name readable ("Account", "City")
+  for (const label of ["Phone: +91 98450 11223", "Account: 50100234567891", "City: Kochi", "Shipping Method: air", "Loyalty Tier = gold", "She called twice.", "The refund is late.", "Support Team", "Mumbai"])
+    for (const gap of ["\n", "\r\n", "\n\n", "\t", "\n  "]) assert.deepEqual(names(`Reply to this.\nMeera Nair${gap}${label}`), ["Meera Nair"], JSON.stringify(gap + label));
+  assert.deepEqual(names("Meera\nPhone: 5"), ["Meera"]);
+  // one person a line, however long the list
+  assert.deepEqual(names("Meera Nair\nRohan Iyer\nPriya Shah\nAarav Sharma"), ["Meera Nair", "Rohan Iyer", "Priya Shah", "Aarav Sharma"]);
+  assert.deepEqual(names("Meera Nair\nRohan: hi"), ["Meera Nair", "Rohan"]);
+  // a name broken over two lines is one name
+  for (const [text, name] of [["Please call Meera\nNair today", "Meera\nNair"], ["Please call Meera Kumari\nNair today", "Meera Kumari\nNair"], ["a note from Zubin\nQuorra today", "Zubin\nQuorra"], ["Mr Rahul\nMehta", "Rahul\nMehta"], ["Priya K.\nNair came", "Priya K.\nNair"]])
+    assert.deepEqual(names(text), [name], text);
+
+  const st = new SwaparangState({ salt: "line-break" });
+  const text = "Reply to this customer.\nMeera Nair\nPhone: +91 98450 11223\nAccount number: 50100234567891";
+  const { cloaked } = await encodeText(text, st);
+  assert.ok(!/Meera|Nair|98450|50100234567891/.test(cloaked), cloaked);
+  assert.match(cloaked, /\nPhone: \S+\nAccount number: \S+$/);
+  assert.equal(decodeAnswer(cloaked, st).restored, text);
+});

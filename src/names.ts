@@ -129,8 +129,21 @@ const CUE_BEFORE =
 const HONORIFIC_BEFORE = new RegExp(`(?:^|[^A-Za-z])(?:${[...HONORIFICS].join("|")})\\.?\\s+$`, "i");
 
 const TOKEN = String.raw`[A-Z][a-z]+(?:['\-][A-Za-z]+)?`;
-// a middle initial ("John A Sample", "Priya K. Nair") sits inside the run; the span keeps it
-const RUN = new RegExp(String.raw`(?<![A-Za-z0-9_])${TOKEN}(?:\s+(?:[A-Z]\.?\s+)?${TOKEN}){0,4}(?![A-Za-z0-9_])`, "g");
+// a middle initial ("John A Sample", "Priya K. Nair") sits inside the run; the span keeps it.
+// A run stays on its line and in its column: what follows a break is often a label or the next person.
+const GAP = String.raw`[^\S\r\n\t]+`;
+const RUN = new RegExp(String.raw`(?<![A-Za-z0-9_])${TOKEN}(?:${GAP}(?:[A-Z]\.?${GAP})?${TOKEN}){0,4}(?![A-Za-z0-9_])`, "g");
+/** Only a break (and perhaps a middle initial) between two runs: a name may have wrapped there */
+const WRAP = /^\s+(?:[A-Z]\.?\s+)?$/;
+
+// Words that open a sentence or a row on the next line and never continue a wrapped name
+const OPENERS = new Set(
+  [
+    "he", "she", "it", "they", "we", "you", "there", "here", "in", "on", "at", "as", "an", "after", "before", "while",
+    "not", "now", "from", "to", "by", "of", "or", "phone", "mobile", "tel", "telephone", "fax", "address", "email", "mail",
+    "date", "age", "gender", "dob", "role", "title", "subject", "reason", "number"
+  ]
+);
 
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z']/g, "");
 
@@ -156,58 +169,112 @@ const before = (text: string, at: number) => text.slice(Math.max(0, at - 100), a
 /** A first name or surname on the lists, whatever its case */
 export const isKnownName = (word: string): boolean => SURNAMES.has(norm(word)) || nameGender(word) !== null;
 
+interface Word {
+  word: string;
+  start: number;
+}
+interface Run {
+  /** the words left once titles, context and business words are taken off; none when the run can't be a person */
+  words: Word[];
+  isName: boolean;
+}
+
+const endOf = (w: Word) => w.start + w.word.length;
+const isSurname = (w: Word) => SURNAMES.has(norm(w.word));
+const isFirstName = (w: Word) => nameGender(w.word) !== null;
+
+/** Take the words that aren't part of a name off a run, and decide whether the rest is a person */
+function judge(text: string, run: Word[]): Run {
+  const none: Run = { words: [], isName: false };
+  const tokens = [...run];
+  const runStart = tokens[0].start;
+  // Leading honorific inside the run ("Mr Rahul Mehta")
+  let honorific = HONORIFIC_BEFORE.test(before(text, runStart));
+  while (tokens.length > 0 && HONORIFICS.has(norm(tokens[0].word))) {
+    honorific = true;
+    tokens.shift();
+  }
+  // Leading generic words ("Customer Aarav Sharma", "Dear Priya Nair") are context, not name
+  let cue = CUE_BEFORE.test(before(text, tokens[0]?.start ?? runStart));
+  while (tokens.length > 0 && (DENY.has(norm(tokens[0].word)) || LEAD_ONLY.has(norm(tokens[0].word)))) {
+    if (CUE_BEFORE.test(`${tokens[0].word} `)) cue = true;
+    tokens.shift();
+  }
+  if (tokens.length === 0 || tokens.length > 4) return none;
+  // Possessive belongs to the sentence, not the name: "Arjun Mehta's card" -> "Arjun Mehta" so it
+  // maps to the same vault entry (and fake) as the name column, and "'s" stays in the text
+  const last = tokens[tokens.length - 1];
+  if (/'s$/i.test(last.word) && last.word.length > 3) tokens[tokens.length - 1] = { word: last.word.slice(0, -2), start: last.start };
+  if (tokens.some((tk) => DENY.has(norm(tk.word)))) return none;
+  // A company name: drop its business words. "to" or "by" in front then says nothing about a person,
+  // but an owner's name inside it ("Rajesh Sharma Textiles") is still one
+  while (tokens.length > 0 && BUSINESS.has(norm(tokens[tokens.length - 1].word))) {
+    tokens.pop();
+    cue = false;
+  }
+  if (tokens.length === 0) return none;
+  if (isNonPiiTerm(text.slice(tokens[0].start, endOf(tokens[tokens.length - 1])), "PERSON")) return none;
+
+  const multi = tokens.length >= 2;
+  const thing = THINGS.has(norm(tokens[tokens.length - 1].word)) && /(?:^|[^A-Za-z])the\s+$/i.test(before(text, tokens[0].start));
+  const isName =
+    honorific ||
+    (multi && isSurname(tokens[tokens.length - 1])) ||
+    (multi && !thing && isFirstName(tokens[0])) ||
+    (multi && cue);
+  return { words: tokens, isName };
+}
+
 export function detectPersonNames(text: string): NameHit[] {
   if (!text || !/[A-Z][a-z]/.test(text)) return [];
   const hits: NameHit[] = [];
+  const add = (words: Word[]) => {
+    const start = words[0].start;
+    const end = endOf(words[words.length - 1]);
+    hits.push({ match: text.slice(start, end), start, end });
+  };
+
+  // the run before this one, held back until it is known whether its name goes on after the break
+  let held: Run | undefined;
+  let heldEnd = 0;
+  const release = () => {
+    if (held?.isName) add(held.words);
+    held = undefined;
+  };
+
   RUN.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = RUN.exec(text)) !== null) {
-    // Tokenize the run with offsets
-    const tokens: Array<{ word: string; start: number }> = [];
-    const tokRx = new RegExp(TOKEN, "g");
-    let t: RegExpExecArray | null;
-    while ((t = tokRx.exec(m[0])) !== null) tokens.push({ word: t[0], start: m.index + t.index });
-
-    // Leading honorific inside the run ("Mr Rahul Mehta")
-    let honorific = HONORIFIC_BEFORE.test(before(text, m.index));
-    while (tokens.length > 0 && HONORIFICS.has(norm(tokens[0].word))) {
-      honorific = true;
-      tokens.shift();
+    const raw = [...m[0].matchAll(new RegExp(TOKEN, "g"))].map((t) => ({ word: t[0], start: m!.index + t.index! }));
+    const run = judge(text, raw);
+    const a: Run | undefined = held;
+    if (a && a.words.length > 0 && m.index - heldEnd < 100 && WRAP.test(text.slice(heldEnd, m.index))) {
+      const first = raw[0];
+      const tail = a.words[a.words.length - 1];
+      // "Phone:", "Shipping Method =": a label, unless it is somebody speaking ("Rohan Iyer: hi")
+      const label = !run.isName && /^\s*[:=]/.test(text.slice(endOf(raw[raw.length - 1]), endOf(raw[raw.length - 1]) + 10));
+      const stops = label || OPENERS.has(norm(first.word)) || (isNameStopword(first.word) && !isSurname(first));
+      const single = raw.length === 1;
+      // "Meera" / "Rohan": one first name a line is a list of people, not one person
+      const another = single && isFirstName(first) && !isSurname(first) && (a.isName || (a.words.length === 1 && isFirstName(tail)));
+      const joined = a.words.length + raw.length <= 4 && !stops && !another && !(run.isName && !single);
+      // a whole name goes on only with a lone surname ("Meera Kumari" / "Nair")
+      if (joined && (a.isName ? single && isSurname(first) : true)) {
+        const both = judge(text, [...a.words, ...raw]);
+        if (both.isName) {
+          held = both;
+          heldEnd = RUN.lastIndex;
+          continue;
+        }
+      }
+      // a lone known name above a label or another person is still somebody
+      if (!a.isName && a.words.length === 1 && isKnownName(tail.word) && (label || another || run.isName || OPENERS.has(norm(first.word)))) a.isName = true;
+      if (another && run.words.length === 1) run.isName = true;
     }
-    // Leading generic words ("Customer Aarav Sharma", "Dear Priya Nair") are context, not name
-    let cue = CUE_BEFORE.test(before(text, tokens[0]?.start ?? m.index));
-    while (tokens.length > 0 && (DENY.has(norm(tokens[0].word)) || LEAD_ONLY.has(norm(tokens[0].word)))) {
-      if (CUE_BEFORE.test(`${tokens[0].word} `)) cue = true;
-      tokens.shift();
-    }
-    if (tokens.length === 0 || tokens.length > 4) continue;
-    // Possessive belongs to the sentence, not the name: "Arjun Mehta's card" -> "Arjun Mehta" so it
-    // maps to the same vault entry (and fake) as the name column, and "'s" stays in the text
-    const last = tokens[tokens.length - 1];
-    if (/'s$/i.test(last.word) && last.word.length > 3) tokens[tokens.length - 1] = { word: last.word.slice(0, -2), start: last.start };
-    if (tokens.some((tk) => DENY.has(norm(tk.word)))) continue;
-    // A company name: drop its business words. "to" or "by" in front then says nothing about a person,
-    // but an owner's name inside it ("Rajesh Sharma Textiles") is still one
-    while (tokens.length > 0 && BUSINESS.has(norm(tokens[tokens.length - 1].word))) {
-      tokens.pop();
-      cue = false;
-    }
-    if (tokens.length === 0) continue;
-
-    const words = tokens.map((tk) => tk.word);
-    const span = text.slice(tokens[0].start, tokens[tokens.length - 1].start + words[words.length - 1].length);
-    if (isNonPiiTerm(span, "PERSON")) continue;
-
-    const multi = words.length >= 2;
-    const thing = THINGS.has(norm(words[words.length - 1])) && /(?:^|[^A-Za-z])the\s+$/i.test(before(text, tokens[0].start));
-    const isName =
-      honorific ||
-      (multi && SURNAMES.has(norm(words[words.length - 1]))) ||
-      (multi && !thing && nameGender(words[0]) !== null) ||
-      (multi && cue);
-    if (!isName) continue;
-
-    hits.push({ match: span, start: tokens[0].start, end: tokens[0].start + span.length });
+    release();
+    held = run;
+    heldEnd = RUN.lastIndex;
   }
+  release();
   return hits;
 }
