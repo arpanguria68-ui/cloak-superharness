@@ -60,7 +60,7 @@
     <dl class="cases">
       <div data-reveal><dt>Replying to a customer</dt><dd>The email holds a name, a phone number and an order history. The AI drafts the reply to a stand-in, and you read it with the right name.</dd></div>
       <div data-reveal><dt>Asking about a spreadsheet</dt><dd>Hundreds of people sit in one file. Names and account numbers are swapped and amounts stay, so totals and rankings still come out right.</dd></div>
-      <div data-reveal><dt>Coding with an assistant</dt><dd>Assistants read logs, test data and settings files without asking. Personal details are swapped and passwords are taken out before they leave.</dd></div>
+      <div data-reveal><dt>Coding with an assistant</dt><dd>Assistants read logs, test data and settings files without asking. Personal details are swapped, and passwords it recognises are taken out before they leave.</dd></div>
       <div data-reveal><dt>Sharing a scanned document</dt><dd>A picture hides its details from ordinary filters. Swaparang reads it first, then covers what is private or stops the picture.</dd></div>
     </dl>
   </section>
@@ -122,13 +122,13 @@
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k2"><span>Emails and phones</span><span class="eg">diya.gupta@example.in</span></button>
         <p id="k2">An email still looks like an email and a phone number like a phone number. The stand-in email matches the stand-in name.</p></li>
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k3"><span>Home addresses</span><span class="eg">189 Connaught Place</span></button>
-        <p id="k3">14 Lake View Road becomes another believable street. In a spreadsheet, the city changes too.</p></li>
+        <p id="k3">14 Lake View Road becomes another believable street. In a spreadsheet, the city changes too. Inside a file, an unusual way of writing an address can be missed.</p></li>
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k4"><span>Cards and accounts</span><span class="eg">4929 1612 0441 6028</span></button>
         <p id="k4">A card number still looks like a card number. Amounts are left alone, so the sums still work.</p></li>
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k5"><span>Government IDs</span><span class="eg">CCPPP4495N</span></button>
         <p id="k5">Aadhaar, PAN, passport and tax numbers, from India and many other countries.</p></li>
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k6"><span>Passwords and keys</span><span class="eg">[REDACTED:secret]</span></button>
-        <p id="k6">Secrets get no stand-in. They are taken out before the message leaves.</p></li>
+        <p id="k6">Secrets get no stand-in. They are taken out before the message leaves. Inside a file, a password with nothing beside it to say what it is can be missed.</p></li>
       <li data-reveal><button type="button" aria-expanded="false" aria-controls="k7"><span>Words you choose</span><span class="eg">Clients, project names</span></button>
         <p id="k7">Keep your own list of words to always hide, always leave alone, or stop from being sent at all.</p></li>
     </ul>
@@ -213,7 +213,7 @@ API key
         <h3>Safety checks</h3>
         <ul>
           <li><h4>Catches hidden instructions</h4><p>Text planted in a file to trick the AI is taken out, and common attacks typed in a message are stopped.</p></li>
-          <li><h4>Takes out secrets</h4><p>Passwords and access keys are removed. They never get a stand-in.</p></li>
+          <li><h4>Takes out secrets</h4><p>Passwords and access keys it recognises are removed. They never get a stand-in.</p></li>
           <li><h4>Removes leaking links</h4><p>Web links built to carry your data away are cut from files and replies.</p></li>
           <li><h4>Can refuse when unsure</h4><p>If the checking model stops answering, the message is held back instead of being sent half checked.</p></li>
         </ul>

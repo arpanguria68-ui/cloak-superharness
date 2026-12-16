@@ -661,6 +661,7 @@ From a laptop with Node 20+ and this repository: `SWAPARANG_CHECK_KEY=swp_... no
 - **Backups:** `deploy/oracle/backup.sh` makes a daily archive encrypted to your own GnuPG key; `scripts/pull-backup.sh` copies it off the server and tests the restore. Setup in [deploy/oracle/README-backups.md](deploy/oracle/README-backups.md).
 - **Pin `OLLAMA_IMAGE`** to a specific version for reproducible deploys. `latest` is the default.
 - **CPU models are slow.** Replies take seconds and a 3B model is weak at judging columns in short files; unsure columns are flagged for the user. Use a provider key or a GPU for real workloads.
+- **Addresses and passwords in files are found by rule, not by a model** (the models read typed text). On 45 made-up examples the rules had not seen (`eval/rules/final.mjs`), they hid 18 of 25 street addresses and 16 of 20 passwords, and changed 3 of 30 ordinary sentences. Some of those misses were fixed afterwards, so a rerun scores higher; expect about the first figures on new text.
 - **Admin sign-in is password-only.** There is no SSO or two-factor authentication.
 - **Monitoring:** `.github/workflows/uptime.yml` checks `/healthz` (public, no details), the home page, the MCP sign-in metadata and the certificate every 15 minutes; a failed run emails you. Set the `SWAPARANG_URL` repository variable.
 - **Legal pages:** `/privacy`, `/terms` and `/dpa` are drafts filled from `SWAPARANG_LEGAL_*`; they show a Draft notice until the operator and contact are set. Have them reviewed by a lawyer.
