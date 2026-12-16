@@ -53,6 +53,28 @@ document.addEventListener("DOMContentLoaded", () => {
   // ---------- setup snippets show this server's own address ----------
   for (const el of document.querySelectorAll("[data-origin]")) el.textContent = location.origin;
 
+  // ---------- the accuracy graph: slide or point to read every line at one place ----------
+  const at = $("tradeAt");
+  const plot = document.querySelector("#trade .plot");
+  const readAt = (x) => {
+    at.value = x;
+    $("tradeN").textContent = x;
+    plot.querySelector(".at").style.left = `${(100 * x) / at.max}%`;
+    const counts = [];
+    for (const li of document.querySelectorAll("#trade .key li")) {
+      const text = `${li.dataset.best.split(" ")[x]} of 54`;
+      li.querySelector("b").textContent = text;
+      counts.push(`${li.childNodes[1].textContent.trim()} ${text}`);
+    }
+    at.setAttribute("aria-valuetext", `${x} ordinary words hidden: ${counts.join(", ")}`);
+  };
+  at.addEventListener("input", () => readAt(+at.value));
+  plot.addEventListener("pointermove", (e) => {
+    const r = plot.getBoundingClientRect();
+    readAt(Math.max(0, Math.min(+at.max, Math.round(((e.clientX - r.left) / r.width) * at.max))));
+  });
+  readAt(+at.value);
+
   // ---------- things arrive once as they come into view ----------
   const io = new IntersectionObserver(
     (seen) => {

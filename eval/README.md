@@ -88,7 +88,14 @@ Where the page's other figures come from:
 | Linked sheets, 20 of 26, 0 real values sent | `results/latest-lmstudio.md`, variant v3 (2 December 2026) |
 | "Seven small models": the bars | `score-models.mts` over `decision/model-bench`, "model only", held-out set, cut-off 0.3 for every model |
 | With the rules helping, 7 and 8 ordinary words | the same script, "with hints, cut-off tuned on dev", held-out set |
+| "Longer messages take longer": the dots | `prompts/latency.json`, first run of each length (16 December 2026) |
+| "Catching more": the lines | every cut-off over the same held-out answers in `decision/model-bench` |
 | 1,754 training examples | lines in `decision/finetune/train.jsonl` |
+
+`node prompts/landing-graphs.mjs` draws both graphs into the page from those files. To measure again,
+write the longer messages with `node prompts/landing-graphs.mjs cases <folder>`, run `check-prompts.mjs`
+on `heldout.json` and each `len*.json` inside the container, and put the times in `prompts/latency.json`.
+Three runs of the 100 short messages on 16 December 2026 had medians of 0.66, 0.65 and 0.65 s.
 
 LM Studio: needed for `--provider lmstudio` (answers) and for the "Prompt injection (local model)"
 guardrail. Load the model once in LM Studio before running; the first call otherwise waits for it to load.
