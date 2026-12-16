@@ -5,7 +5,7 @@
 - The product is now called **Swaparang** (it was Cloak, then Cloaky), in the code as well as on screen: `SWAPARANG_*` settings, `swp_` keys, `swaparang-*` commands, `swaparang_file` and `swaparang_status` tools, `x-swaparang-*` headers and `~/.swaparang` folders.
 - Nothing has to be reconfigured: `CLOAK_*` settings, `ck_` keys, `cloak-*` commands, the old tool names (also in allow and deny rules), `x-cloak-*` headers, `~/.cloak` folders and `cloak-rules.md` files keep working. People have to sign in again once, because the sign-in cookies are renamed.
 - `SWAPARANG_OLD_DOMAIN`: after a move to a new address, apps connected to the previous one keep working and its pages redirect.
-- Front page: the problem it solves, the full feature list, more test results, the decision model and its benchmark, and the research behind it. `eval/README.md` says where each figure comes from.
+- Front page: rearranged on one shared grid, with the problem first and the proof beside each claim. It now covers the problem it solves, the full feature list, more test results, the decision model and its benchmark, and the research behind it. `eval/README.md` says where each figure comes from.
 
 ## 0.2.0: first public release
 
