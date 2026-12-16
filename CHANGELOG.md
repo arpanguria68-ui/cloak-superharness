@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a name at the end of a line could be left readable when the next line began with a word such as "Account" or "City", and could swallow a label such as "Phone". Names listed one per line are now each hidden.
 - The product is now called **Swaparang** (it was Cloak, then Cloaky), in the code as well as on screen: `SWAPARANG_*` settings, `swp_` keys, `swaparang-*` commands, `swaparang_file` and `swaparang_status` tools, `x-swaparang-*` headers and `~/.swaparang` folders.
 - Nothing has to be reconfigured: `CLOAK_*` settings, `ck_` keys, `cloak-*` commands, the old tool names (also in allow and deny rules), `x-cloak-*` headers, `~/.cloak` folders and `cloak-rules.md` files keep working. People have to sign in again once, because the sign-in cookies are renamed.
 - `SWAPARANG_OLD_DOMAIN`: after a move to a new address, apps connected to the previous one keep working and its pages redirect.
