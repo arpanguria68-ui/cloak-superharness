@@ -6595,7 +6595,7 @@ test("121. Street addresses and passwords in files and tool output: hidden by ru
   assert.ok(out.includes("Leeds"), "the city stays in plain text");
   assert.equal(decodeText(out, state).restored, note, "the addresses come back in the reply");
 
-  for (const t of ["REDIS_PASS=lampPost883", "my password is lampPost883", "Wifi password lampPost883", "login meera / Lamp!Post883", "MYSQL_ROOT_PASSWORD: lampPost883", "PGPASSWORD=lampPost883", '{"smtp_pass": "lampPost883"}']) {
+  for (const t of ["REDIS_PASS=lampPost883", "my password is lampPost883", "Wifi password lampPost883", "login meera / Lamp!Post883", "MYSQL_ROOT_PASSWORD: lampPost883", "PGPASSWORD=lampPost883", "DB_PASSWORD=the-post883", "password: post883-password", '{"smtp_pass": "lampPost883"}']) {
     const o = await read(t);
     assert.ok(!/post883/i.test(o) && /REDACTED|SUPPRESSED/.test(o), `${t} -> ${o}`);
   }

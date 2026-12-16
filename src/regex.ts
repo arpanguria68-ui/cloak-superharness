@@ -96,9 +96,9 @@ const NOT_A_SECRET = [
   /^(?:\$\{|\$\(|\$[A-Za-z_]|\{\{|%\(|%[A-Z_]+%|<[^>]*>?$|\[|\{|\()/,
   /^(?:await|new|async|function|typeof)\b/,
   /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(/,
-  // prose: "password is required"
-  /^(?:is|was|are|must|should|cannot|can|not|too|for|and|or|the|your|enter|case|at|reset|manager|policy|field|protected|wrong|incorrect|correct|invalid|valid|missing|empty|expired|stored|hashed|encrypted)(?![A-Za-z0-9])/i,
-  /\b(?:enter|your|must|please|forgot|required|invalid|incorrect|confirm)\b.* |\bpassword$/i
+  // prose: "password is required"; one word with a digit in it ("the-river-42") is a password
+  /^(?:is|was|are|must|should|cannot|can|not|too|for|and|or|the|your|enter|case|at|reset|manager|policy|field|protected|wrong|incorrect|correct|invalid|valid|missing|empty|expired|stored|hashed|encrypted)(?![A-Za-z0-9])(?:\S*\s|[^\d\s]*$)/i,
+  /\b(?:enter|your|must|please|forgot|required|invalid|incorrect|confirm)\b.* /i
 ];
 /** False for types, references, placeholders and ordinary words that stand where a credential would */
 export function looksLikeSecret(value: string): boolean {
