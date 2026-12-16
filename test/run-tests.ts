@@ -5430,6 +5430,7 @@ test("97. Hardening: linear helpers, bounded patterns, no guest regex, per-clien
   const { trimTrailingSlashes, stripXmlComments, parenGroups, logSafe } = await import("../src/text-util.js");
   const { RequestLimiter } = await import("../src/auth.js");
   const { DEFAULT_RULES, evaluateText } = await import("../src/guardrails.js");
+  const { detectRegexHits } = await import("../src/regex.js");
   const { parseUserRules } = await import("../src/user-rules.js");
   const { parseXmlData, parseSqlInsertDump } = await import("../src/formats.js");
 
@@ -6190,7 +6191,7 @@ test("113. Accounts can't read each other's data on the website: own vault, uplo
     return { server, call };
   };
   let { server, call } = start();
-  const REAL = /Meera|meera\.iyer|98450/;
+  const REAL = /Meera|meera\.iyer|98450[ -]?12345/; // the whole number: five digits also turn up in encrypted hex
   const rawText = "Full Name,Work Email,Phone\nMeera Iyer,meera.iyer@zentrix.example,+91 98450 12345\n";
   try {
     const admin = (await call("/api/auth/setup", "", { username: "boss", password })).cookie;
@@ -6579,4 +6580,34 @@ test("120. A name ends at its line: a label or another person below it is not pa
   assert.ok(!/Meera|Nair|98450|50100234567891/.test(cloaked), cloaked);
   assert.match(cloaked, /\nPhone: \S+\nAccount number: \S+$/);
   assert.equal(decodeAnswer(cloaked, st).restored, text);
+});
+
+test("121. Street addresses and passwords in files and tool output: hidden by rule, ordinary text left alone, never slow", async () => {
+  const { detectStreetAddresses } = await import("../src/addresses.js");
+  const { DEFAULT_RULES, evaluateText } = await import("../src/guardrails.js");
+  const { detectRegexHits } = await import("../src/regex.js");
+  const state = new SwaparangState({ salt: "rules" });
+  const read = async (t: string) => (await encodeText(evaluateText(t, "data", DEFAULT_RULES).text, state)).cloaked;
+
+  const note = "Deliver to 18 Albert Road, Leeds. Invoice to Goethestraße 23 in Leipzig.";
+  const out = await read(note);
+  assert.ok(!/18 Albert Road|Goethestraße 23/.test(out), out);
+  assert.ok(out.includes("Leeds"), "the city stays in plain text");
+  assert.equal(decodeText(out, state).restored, note, "the addresses come back in the reply");
+
+  for (const t of ["REDIS_PASS=lampPost883", "my password is lampPost883", "Wifi password lampPost883", "login meera / Lamp!Post883", "MYSQL_ROOT_PASSWORD: lampPost883", "PGPASSWORD=lampPost883", "DB_PASSWORD=the-post883", "password: post883-password", '{"smtp_pass": "lampPost883"}']) {
+    const o = await read(t);
+    assert.ok(!/post883/i.test(o) && /REDACTED|SUPPRESSED/.test(o), `${t} -> ${o}`);
+  }
+  for (const t of ["In 2024 Wall Street had a strong year.", "The 10 Best Road Trips in India", "It is a 4 lane road.", "Phase 2 starts after Phase 1 ends.", "password = os.environ[\"DB_PASSWORD\"]", "The password is required.", "Your password is case-sensitive.", "password: ${{ secrets.DB_PASSWORD }}", "password: null"]) {
+    assert.equal(await read(t), t);
+  }
+
+  // an open-ended gap in a pattern took 8 s here
+  for (const t of ["1" + " ".repeat(100_000), "password" + " ".repeat(100_000), "login:" + " ".repeat(100_000), "12 Aa Bb Cc ".repeat(8_000), "password is to now ".repeat(5_000)]) {
+    const t0 = performance.now();
+    detectStreetAddresses(t);
+    detectRegexHits(t);
+    assert.ok(performance.now() - t0 < 1500, `slow on ${JSON.stringify(t.slice(0, 20))}: ${Math.round(performance.now() - t0)} ms`);
+  }
 });

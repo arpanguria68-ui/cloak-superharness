@@ -7,7 +7,8 @@ import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { breathe } from "./limits.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
-import { detectRegexHits, LOOPBACK } from "./regex.js";
+import { detectStreetAddresses } from "./addresses.js";
+import { detectRegexHits, LOOPBACK, looksLikeSecret } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
 
 // v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
@@ -346,6 +347,12 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     claimed.push({ start: m.index!, end: m.index! + m[0].length, fake: encodeValue(m[0], "Url", state) });
     matches++;
   }
+  // Street addresses, whole, before a name in one ("Albert Road") is taken for a person
+  for (const a of detectStreetAddresses(working)) {
+    if (state.vault.hasFake(a.match) || claimed.some((c) => a.start < c.end && a.end > c.start)) continue;
+    claimed.push({ start: a.start, end: a.end, fake: encodeValue(a.match, "StreetAddress", state) });
+    matches++;
+  }
   const emails = [...working.matchAll(EMAIL_SPAN)]
     .map((m) => ({ start: m.index!, end: m.index! + m[0].length, value: m[0] }))
     .filter((em) => !claimed.some((c) => em.start < c.end && em.end > c.start));
@@ -464,6 +471,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     trimmedWorking.length < 5 ||
     (!/[@:/.\-_=]/.test(trimmedWorking) &&
       (trimmedWorking.match(/\d/g)?.length ?? 0) < 4 &&
+      !/pass|pwd|secret|credential|login|key/i.test(trimmedWorking) &&
       !/[A-Za-z0-9+]{20,}/.test(trimmedWorking)) // long opaque runs may be tokens (e.g. "Bearer abc...")
   ) {
     return { working, sentinelToFake, matches, needsOpenMasq: false };
@@ -654,6 +662,11 @@ async function runOpenMasqRaw(
         if (m.placeholder) out = out.split(m.placeholder).join(m.value);
         continue;
       }
+      // a credential never gets a stand-in; "password: string" and "password is case-sensitive" hold none
+      if (m.category === "SECRET" && m.placeholder) {
+        out = out.split(m.placeholder).join(looksLikeSecret(m.value) ? "[SUPPRESSED]" : m.value);
+        continue;
+      }
       placeholders.push(m.placeholder);
       if (!state.vault.getByFake(m.placeholder)) {
         try {
@@ -738,6 +751,7 @@ async function sectionsOf(text: string, state: SwaparangState): Promise<string[]
     const spans = [
       ...detectRegexHits(around),
       ...detectPersonNames(around),
+      ...detectStreetAddresses(around),
       ...[...around.matchAll(EMAIL_SPAN)].map((m) => ({ start: m.index!, end: m.index! + m[0].length })),
       ...links.map((l) => ({ start: l.start - from, end: l.end - from }))
     ].sort((a, b) => a.start - b.start);

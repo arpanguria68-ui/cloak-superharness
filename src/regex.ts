@@ -68,6 +68,8 @@ interface PatternSpec {
   /** Capture group holding the sensitive part (e.g. only the password in a connection string).
    *  The regex must carry the `d` flag so group offsets are available. */
   group?: number;
+  /** false: the place holds something else ("password: string"), so there is no finding at all */
+  real?: (m: string) => boolean;
   /** required keyword just before the match (see identifiers.ts) */
   context?: RegExp;
   /**
@@ -81,6 +83,34 @@ interface PatternSpec {
   profiles?: string[];
 }
 
+/** What stands after "password:" in code, forms and prose without being one */
+const NOT_A_SECRET = [
+  // a type, an empty value, a placeholder
+  /^(?:str|string|bool|boolean|int|integer|number|text|char|bytes|any|object|array|null|none|nil|undefined|true|false|optional|required|hidden|include|password|passwd|secret|token|example|redacted|masked|changeme|unknown|return)(?=$|[\s|)\]}<>?[,:])/i,
+  // types and fields in code: "privateKey: KeyObject", "apiKey: p.apiKey"
+  /^(?:NodeJS\.)?(?:[A-Z][A-Za-z]*)?(?:Buffer|BufferView|KeyLike|KeyObject|BinaryLike|CryptoKey|PrivateKey|PublicKey)(?![A-Za-z0-9])/,
+  /^!{0,2}[A-Za-z_$][\w$]*\.[\w$.]*(?:key|secret|password|pass|passphrase|token)$/i,
+  /^(?:varchar|nvarchar|secretstr|z|yup|joi|proptypes|fields?|forms?|models?)(?:[.([]|$)/i,
+  // a reference to where the value is kept, or code that fetches it
+  /^(?:process|os|self|this|config|cfg|req|request|res|env|settings|args|opts|options|user|body|data|params|props|state|form|input|credentials?|secrets?|vault|results?)[.[?]/i,
+  /^(?:\$\{|\$\(|\$[A-Za-z_]|\{\{|%\(|%[A-Z_]+%|<[^>]*>?$|\[|\{|\()/,
+  /^(?:await|new|async|function|typeof)\b/,
+  /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\(/,
+  // prose: "password is required"; one word with a digit in it ("the-river-42") is a password
+  /^(?:is|was|are|must|should|cannot|can|not|too|for|and|or|the|your|enter|case|at|reset|manager|policy|field|protected|wrong|incorrect|correct|invalid|valid|missing|empty|expired|stored|hashed|encrypted)(?![A-Za-z0-9])(?:\S*\s|[^\d\s]*$)/i,
+  /\b(?:enter|your|must|please|forgot|required|invalid|incorrect|confirm)\b.* /i
+];
+/** False for types, references, placeholders and ordinary words that stand where a credential would */
+export function looksLikeSecret(value: string): boolean {
+  const v = value.trim().replace(/^["'`]|["'`]$/g, "");
+  return v.length > 0 && !NOT_A_SECRET.some((rx) => rx.test(v));
+}
+
+/** names a credential is kept under, also inside a longer one: DB_PASSWORD, dbPassword, spring.datasource.password */
+const SECRET_KEY = String.raw`(?:password|passwd|(?<![A-Za-z])pwd?|(?:wi-?fi|network)[_ -]?key|passphrase|(?:smtp|db|mail|ftp|user|admin|root|login|auth|wifi|email|mysql|pg|redis|proxy|sudo|ssh|vpn)[._-]?pass|secret(?:[_-]?(?:access[_-]?)?key)?|api[_-]?key|(?:access|auth|refresh|bot|session|bearer)[_-]?token|(?:private|encryption|signing|account)[_-]?key)`;
+/** letters with a digit or a symbol, as passwords in a sentence have; "case-sensitive" has neither */
+const MIXED = String.raw`(?=[^\s"',;]*[A-Za-z])(?=[^\s"',;]*[\d!#$%^&*?+=~])[^\s"',;<>]{4,}[^\s"',;.:<>)]`;
+
 /** Extra credential formats. Concept "Secret" is tier 4 / suppress, so cloaking drops them. */
 export const SECRET_PATTERNS: PatternSpec[] = [
   { concept: "Secret", baseConfidence: 0.995, regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----[\s\S]{16,}?-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----/g },
@@ -91,12 +121,22 @@ export const SECRET_PATTERNS: PatternSpec[] = [
   { concept: "Secret", baseConfidence: 0.99, group: 1, regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver):\/\/[^\s:@\/]+:([^\s@\/]{3,})@/dg },
   { concept: "Secret", baseConfidence: 0.99, group: 1, regex: /\b(?:AccountKey|SharedAccessKey|sig)=([A-Za-z0-9+\/%]{30,}={0,2})/dg },
   { concept: "Secret", baseConfidence: 0.97, group: 1, regex: /\bBearer\s+([A-Za-z0-9._~+\/-]{20,}=*)/dg },
-  {
-    concept: "Secret",
-    baseConfidence: 0.96,
-    group: 1,
-    regex: /\b(?:password|passwd|pwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key)\b["']?\s*[:=]\s*["']?([^\s"',;]{6,})/dgi
-  }
+  // password = "blue kettle river": the whole quoted text
+  { concept: "Secret", baseConfidence: 0.965, group: 1, real: looksLikeSecret, regex: new RegExp(`${SECRET_KEY}["']?(?:\\s{0,20}(?::=|[:=])\\s{0,20}|["']?\\s{1,20}value=)["']([^"'\\r\\n]{4,200})["']`, "dgi") },
+  { concept: "Secret", baseConfidence: 0.96, group: 1, real: looksLikeSecret, regex: new RegExp(`${SECRET_KEY}["']?\\s{0,20}[:=]\\s{0,20}["']?([^\\s"',;]{5,}[^\\s"',;.])`, "dgi") },
+  // "my password is Sunflower42!", "Wifi password sunflower42", "password for the portal is ..."
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: new RegExp(`\\b(?:password|passphrase|passcode|passwd|wi-?fi key|network key)(?![\\w-])(?:[ \\t]{1,3}for[ \\t]{1,3}(?:[\\w.-]+[ \\t]{1,3}){1,4}?(?=is\\b))?[ \\t]{0,3}(?:(?:is|was|to|now|has|been|set|changed|reset)[ \\t]{1,3}){0,5}[:=–-]?[ \\t]{0,3}["'\`]?(${MIXED})`, "dgi") },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\b(?:password|passphrase|passcode)[ \t]{1,3}(?:is|was|to)[ \t:]+["'`]([^"'`\r\n]{4,80})["'`]/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\bpasscode[ \t]{1,3}(?:is|:)[ \t]{0,3}([^\s"',;]+-[^\s"',;]*[^\s"',;.])/dgi },
+  // "login: priya / Quiet#River9", "credentials admin:Quiet#River9", curl -u admin:..., sshpass -p ...
+  { concept: "Secret", baseConfidence: 0.955, group: 1, regex: /\b(?:login|log in|credentials?|creds|sign[- ]?in|user(?:name)?)\b[ \t:=-]{1,3}(?:(?:is|are|with|as)[ \t]{1,3})?[\w.@+-]{2,40}[ \t]{0,3}[/|:][ \t]{0,3}((?=[^\s"',;]*[A-Za-z])(?=[^\s"',;]*\d)(?=[^\s"',;]*[A-Z!#$%^&*?])[^\s"',;/]{5,}[^\s"',;./)])/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\bcurl\b[^\r\n]{0,200}?[ \t](?:-u|--user)[ \t=]+["']?[\w.@-]{1,60}:([^\s"']{4,})/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n]{0,200}?[ \t]-p["']?([^\s"']{4,})/dgi },
+  // a form or an e-mail with the value on the next line
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\b(?:password|passphrase|passcode)[ \t]{0,3}:?[ \t]{0,3}\r?\n[ \t]{0,3}((?=[^\s"',;]*[A-Za-z])(?=[^\s"',;]*\d)[^\s"',;<>=(){}]{8,})(?=[ \t]{0,3}(?:\r?\n|$))/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\bidentified[ \t]{1,3}by[ \t]{1,3}["']([^"'\r\n]{4,80})["']/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /(?<!\S)(?=\S{0,64}\d)(?=\S{0,64}[A-Za-z])([^\s"',;<>]{6,64})[ \t]{1,3}as[ \t]{1,3}(?:the|your|my|a|our)[ \t]{1,3}(?:\w{2,12}[ \t]{1,3})?password\b/dgi },
+  { concept: "Secret", baseConfidence: 0.955, group: 1, real: looksLikeSecret, regex: /\bsshpass[ \t]+-p[ \t]*["']?([^\s"']{4,})/dgi }
 ];
 
 const PATTERNS: PatternSpec[] = [
@@ -249,6 +289,7 @@ export function detectRegexHits(text: string): RegexHit[] {
       // Part of it is already swapped for a placeholder ("https://x.in/?email=__CLK_TOK_0__&phone=..."): it isn't
       // replaced as a whole, so it must not keep the phone number inside it from being found
       if (matched.includes("__CLK_TOK_")) continue;
+      if (spec.real && !spec.real(matched)) continue;
       if (spec.context) {
         const at = groupIdx ? groupIdx[0] : m.index;
         if (!spec.context.test(text.slice(Math.max(0, at - CONTEXT_WINDOW), at))) continue;
