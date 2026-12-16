@@ -6,8 +6,8 @@
   <title>Swaparang: give AI the work, not the names</title>
   <meta name="description" content="Swaparang swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply. Request access to the invited beta." />
   <meta name="theme-color" content="#ffffff" />
-  <link rel="stylesheet" href="/landing.css?v=20261216b" />
-  <script src="/landing.js?v=20261216b"></script>
+  <link rel="stylesheet" href="/landing.css?v=20261216c" />
+  <script src="/landing.js?v=20261216c"></script>
 </head>
 <body>
 <a class="skip" href="#access">Skip to the request form</a>
@@ -19,7 +19,7 @@
     <a class="wide" href="#features">Features</a>
     <a class="wide" href="#results">Results</a>
     <a class="wide" href="#research">Research</a>
-    <a class="wide" href="#questions">Questions</a>
+    <a class="wide" href="#custom">Custom setup</a><a class="wide" href="#questions">Questions</a>
     <a href="/signin">Sign in</a>
     <a class="button small" href="#access">Request access</a>
   </nav>
@@ -377,6 +377,22 @@ API key
     </div>
   </section>
 
+  <section id="custom" class="custom" aria-labelledby="customTitle">
+    <div class="wrap split">
+      <div class="head" data-reveal>
+        <h2 id="customTitle">Built around your documents</h2>
+        <p class="lead">Your files have their own names, codes and layouts. We can fine-tune Swaparang for them and help you build a solution that fits your work.</p>
+        <p><a class="button" href="#access">Ask for a custom setup</a></p>
+      </div>
+      <dl class="cases" data-reveal>
+        <div><dt>A model tuned to you</dt><dd>We train our small model on the kinds of words your documents use, so it learns which ones are private in your work.</dd></div>
+        <div><dt>Rules for your formats</dt><dd>Staff numbers, case numbers and policy codes can be hidden, kept or stopped, whichever you choose.</dd></div>
+        <div><dt>Connected to your tools</dt><dd>We help you link Swaparang to the apps, files and AI models you already use.</dd></div>
+        <div><dt>Tested on your kind of work</dt><dd>We check it on examples like yours and show you what it catches and what it misses.</dd></div>
+      </dl>
+    </div>
+  </section>
+
   <section id="questions" class="wrap split questions" aria-labelledby="qTitle">
     <div class="head" data-reveal><h2 id="qTitle">Fair questions</h2></div>
     <div class="tiles">
@@ -393,6 +409,7 @@ API key
       <div data-reveal>
         <h2 id="accessTitle">Request access</h2>
         <p class="lead">The beta is small and invited. A person reads every request. If there is room, you get a username and a password by email.</p>
+        <p>Want it set up for your documents? Say what kind they are and what you need. Please don't paste the documents themselves.</p>
       </div>
       <form id="accessForm" action="/api/access-requests" method="post" data-reveal>
         <label for="aEmail">Email</label>

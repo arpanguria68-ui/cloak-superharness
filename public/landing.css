@@ -215,6 +215,10 @@ thead th { font-size: var(--small); font-weight: 600; }
 [data-ui] .connector dt { font-size: var(--small); color: var(--muted); }
 [data-ui] .connector dd { border: 1px solid #b4bdcd; border-radius: 4px; padding: 10px 12px; overflow-wrap: anywhere; }
 
+/* ---------- custom setup: the offer, and what it includes ---------- */
+.custom { background: var(--pale); padding-block: var(--gap); }
+.custom .cases div { background: #fff; }
+
 /* ---------- questions ---------- */
 .questions { padding-block: var(--gap); }
 .tiles { display: grid; gap: 8px; align-content: start; }
@@ -231,6 +235,7 @@ thead th { font-size: var(--small); font-weight: 600; }
 .access { background: var(--accent); color: var(--accent-ink); padding-block: var(--gap); }
 .access h2 { margin-bottom: 24px; }
 .access .lead { max-width: 34ch; }
+.access .lead + p { margin-top: 20px; max-width: 42ch; }
 .access form { display: grid; gap: 10px; align-content: start; }
 .access label { font-weight: 600; }
 .access label span { font-weight: 400; }
