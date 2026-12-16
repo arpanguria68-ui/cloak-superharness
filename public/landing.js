@@ -52,14 +52,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // ---------- setup snippets show this server's own address ----------
   for (const el of document.querySelectorAll("[data-origin]")) el.textContent = location.origin;
-  const steps = [...document.querySelectorAll("#steps .step")];
-  const middle = new IntersectionObserver(
-    (seen) => {
-      for (const e of seen) if (e.isIntersecting) steps.forEach((s) => s.classList.toggle("is-on", s.contains(e.target)));
-    },
-    { rootMargin: "-49% 0px -49% 0px" }
-  );
-  for (const s of steps) middle.observe(s.querySelector(".say"));
 
   // ---------- things arrive once as they come into view ----------
   const io = new IntersectionObserver(
@@ -71,7 +63,7 @@ document.addEventListener("DOMContentLoaded", () => {
         setTimeout(() => e.target.classList.add("is-done"), 1200);
       }
     },
-    { rootMargin: "0px 0px -8% 0px" }
+    { rootMargin: "0px 0px 12% 0px" }
   );
   for (const el of document.querySelectorAll("[data-reveal]")) io.observe(el);
 

@@ -6,8 +6,8 @@
   <title>Swaparang: give AI the work, not the names</title>
   <meta name="description" content="Swaparang swaps names, contact details and account numbers for stand-ins before an AI model reads them, and puts the real ones back in its reply. Request access to the invited beta." />
   <meta name="theme-color" content="#ffffff" />
-  <link rel="stylesheet" href="/landing.css" />
-  <script src="/landing.js"></script>
+  <link rel="stylesheet" href="/landing.css?v=20261216" />
+  <script src="/landing.js?v=20261216"></script>
 </head>
 <body>
 <a class="skip" href="#access">Skip to the request form</a>
@@ -51,52 +51,8 @@
     </div>
   </section>
 
-  <section id="how" class="strip" aria-labelledby="howTitle">
-    <div class="field f-ink">
-      <h2 id="howTitle">How it works</h2>
-      <div class="record" data-ui data-reveal>
-        <p class="record-title">Your record</p>
-        <dl>
-          <div><dt>Name</dt><dd>Meera Nair</dd></div>
-          <div><dt>Phone</dt><dd>+91 98450 11223</dd></div>
-          <div><dt>PAN</dt><dd>ABCPN4821K</dd></div>
-          <div><dt>Account</dt><dd>50100234567891</dd></div>
-          <div><dt>Balance</dt><dd>₹48,200</dd></div>
-        </dl>
-      </div>
-      <p class="clause">First, you send it as you always do.</p>
-    </div>
-    <div class="field f-blue">
-      <div class="record" data-ui data-reveal style="--i:1">
-        <p class="record-title">After the swap</p>
-        <dl>
-          <div><dt>Name</dt><dd><b class="fake">Diya Gupta</b></dd></div>
-          <div><dt>Phone</dt><dd><b class="fake">+916698048431</b></dd></div>
-          <div><dt>PAN</dt><dd><b class="fake">CCPPP4495N</b></dd></div>
-          <div><dt>Account</dt><dd><b class="fake">655419122396</b></dd></div>
-          <div><dt>Balance</dt><dd>₹48,200</dd></div>
-        </dl>
-      </div>
-      <p class="clause">Then Swaparang swaps the private parts.</p>
-    </div>
-    <div class="field f-pale">
-      <div class="record" data-ui data-reveal style="--i:2">
-        <p class="record-title">The AI's reply</p>
-        <p class="record-text">Pay <b class="fake">Diya Gupta</b> ₹48,200 into account <b class="fake">655419122396</b>, then call <b class="fake">+916698048431</b> to confirm.</p>
-      </div>
-      <p class="clause">The AI answers using stand-ins.</p>
-    </div>
-    <div class="field f-white">
-      <div class="record" data-ui data-reveal style="--i:3">
-        <p class="record-title">What you read</p>
-        <p class="record-text">Pay <b class="real">Meera Nair</b> ₹48,200 into account <b class="real">50100234567891</b>, then call <b class="real">+91 98450 11223</b> to confirm.</p>
-      </div>
-      <p class="clause">Last, the real values come back to you.</p>
-    </div>
-  </section>
-
-  <section id="problem" class="wrap problem" aria-labelledby="probTitle">
-    <div class="problem-head" data-reveal>
+  <section id="problem" class="wrap split problem" aria-labelledby="probTitle">
+    <div class="head" data-reveal>
       <h2 id="probTitle">The problem it solves</h2>
       <p class="lead">The messages where AI helps most are often full of other people's details. Deleting those by hand is slow, and blanking them out leaves the AI guessing who is who.</p>
       <p>In a study of real ChatGPT conversations, personal details turned up in 48% of translation requests and 16% of code editing requests. <a href="#research">See the research</a></p>
@@ -109,8 +65,54 @@
     </dl>
   </section>
 
+  <section id="how" class="how" aria-labelledby="howTitle">
+    <h2 id="howTitle" class="wrap">How it works</h2>
+    <div class="strip">
+    <div class="field f-ink">
+      <p class="clause">First, you send it as you always do.</p>
+      <div class="record" data-ui data-reveal>
+        <p class="record-title">Your record</p>
+        <dl>
+          <div><dt>Name</dt><dd>Meera Nair</dd></div>
+          <div><dt>Phone</dt><dd>+91 98450 11223</dd></div>
+          <div><dt>PAN</dt><dd>ABCPN4821K</dd></div>
+          <div><dt>Account</dt><dd>50100234567891</dd></div>
+          <div><dt>Balance</dt><dd>₹48,200</dd></div>
+        </dl>
+      </div>
+    </div>
+    <div class="field f-blue">
+      <p class="clause">Then Swaparang swaps the private parts.</p>
+      <div class="record" data-ui data-reveal style="--i:1">
+        <p class="record-title">After the swap</p>
+        <dl>
+          <div><dt>Name</dt><dd><b class="fake">Diya Gupta</b></dd></div>
+          <div><dt>Phone</dt><dd><b class="fake">+916698048431</b></dd></div>
+          <div><dt>PAN</dt><dd><b class="fake">CCPPP4495N</b></dd></div>
+          <div><dt>Account</dt><dd><b class="fake">655419122396</b></dd></div>
+          <div><dt>Balance</dt><dd>₹48,200</dd></div>
+        </dl>
+      </div>
+    </div>
+    <div class="field f-pale">
+      <p class="clause">The AI answers using stand-ins.</p>
+      <div class="record" data-ui data-reveal style="--i:2">
+        <p class="record-title">The AI's reply</p>
+        <p class="record-text">Pay <b class="fake">Diya Gupta</b> ₹48,200 into account <b class="fake">655419122396</b>, then call <b class="fake">+916698048431</b> to confirm.</p>
+      </div>
+    </div>
+    <div class="field f-white">
+      <p class="clause">Last, the real values come back to you.</p>
+      <div class="record" data-ui data-reveal style="--i:3">
+        <p class="record-title">What you read</p>
+        <p class="record-text">Pay <b class="real">Meera Nair</b> ₹48,200 into account <b class="real">50100234567891</b>, then call <b class="real">+91 98450 11223</b> to confirm.</p>
+      </div>
+    </div>
+    </div>
+  </section>
+
   <section id="swaps" class="wrap swaps" aria-labelledby="swapsTitle">
-    <div class="swaps-head" data-reveal>
+    <div class="split swaps-head" data-reveal>
       <h2 id="swapsTitle">What it swaps</h2>
       <p>The same value always gets the same stand-in, so the AI can still count, compare and match. Choose one to see how it is handled.</p>
     </div>
@@ -132,18 +134,63 @@
     </ul>
   </section>
 
+  <section id="tools" class="tools" aria-labelledby="toolsTitle">
+    <div class="wrap">
+      <h2 id="toolsTitle" data-reveal>Keep the tools you use</h2>
+      <div class="ways">
+      <div class="way" data-reveal>
+        <div class="say"><h3>Coding assistants</h3><p>Two settings send Claude Code through Swaparang. Prompts, files and command output are swapped on the way out. Cursor, VS Code and Codex can connect as well.</p></div>
+        <div class="frag" data-ui>
+          <p class="frag-title">Terminal</p>
+          <pre><code>export ANTHROPIC_BASE_URL="<span data-origin>https://swaparang.example.com</span>"
+export ANTHROPIC_AUTH_TOKEN="swp_..."
+claude</code></pre>
+        </div>
+      </div>
+      <div class="way" data-reveal>
+        <div class="say"><h3>Your own apps</h3><p>Change the address and the key, and leave the rest of your code as it is. Swaparang answers the way the OpenAI and Anthropic services do, streaming included.</p></div>
+        <div class="frag" data-ui>
+          <p class="frag-title">Python</p>
+          <pre><code>from openai import OpenAI
+
+client = OpenAI(
+    base_url="<span data-origin>https://swaparang.example.com</span>/v1",
+    api_key="swp_...",
+)</code></pre>
+        </div>
+      </div>
+      <div class="way" data-reveal>
+        <div class="say"><h3>Claude and ChatGPT</h3><p>Add Swaparang as a connector and ask about files you keep in it. The assistant reads the swapped copy. What you type straight into the chat doesn't pass through Swaparang.</p></div>
+        <div class="frag" data-ui>
+          <p class="frag-title">Add custom connector</p>
+          <dl class="connector">
+            <div><dt>Name</dt><dd>Swaparang</dd></div>
+            <div><dt>Address</dt><dd><span data-origin>https://swaparang.example.com</span>/mcp</dd></div>
+            <div><dt>Sign in</dt><dd>With your Swaparang account</dd></div>
+          </dl>
+        </div>
+      </div>
+      <div class="way" data-reveal>
+        <div class="say"><h3>On your own computer</h3><p>The terminal version needs no account. Your provider's key and your real values stay on your machine, and any app can use the local address.</p></div>
+        <div class="frag" data-ui>
+          <p class="frag-title">Terminal</p>
+          <pre><code>swaparang-gateway
+
+Address (OpenAI style)
+  http://127.0.0.1:8788/v1
+Address (Anthropic)
+  http://127.0.0.1:8788
+API key
+  swp_...</code></pre>
+        </div>
+      </div>
+      </div>
+    </div>
+  </section>
+
   <section id="features" class="wrap features" aria-labelledby="featTitle">
     <h2 id="featTitle" data-reveal>Everything it does</h2>
     <div class="groups">
-      <div class="group" data-reveal>
-        <h3>Chats and apps</h3>
-        <ul>
-          <li><h4>Works with OpenAI and Anthropic code</h4><p>Change the address and the key. Replies can stream in word by word, with the real values already back.</p></li>
-          <li><h4>Connects to Claude and ChatGPT</h4><p>Add it as a connector and ask about files you keep in Swaparang.</p></li>
-          <li><h4>Runs on your own computer too</h4><p>A terminal version keeps your provider's key and your real values on your machine.</p></li>
-          <li><h4>Shows what the AI saw</h4><p>Look up each call and read the exact text that was sent, stand-ins included.</p></li>
-        </ul>
-      </div>
       <div class="group" data-reveal>
         <h3>Files and pictures</h3>
         <ul>
@@ -177,16 +224,20 @@
           <li><h4>Keeps people apart</h4><p>Each account has its own encrypted store. Even an admin can't open someone else's in the app.</p></li>
           <li><h4>Knows 15 privacy laws and standards</h4><p>GDPR, HIPAA, PCI DSS, India's DPDP and others. Some change what is hidden, and the rest label it for your reports. This helps with compliance but is not a certificate.</p></li>
           <li><h4>Keeps a log with no personal data</h4><p>It records what kind of detail was protected and when, never the detail itself.</p></li>
-          <li><h4>Sets limits</h4><p>Give each key a monthly allowance, and see what has been used.</p></li>
+          <li><h4>Shows every call</h4><p>Read the exact text the AI was sent, stand-ins included, and give each key a monthly limit.</p></li>
         </ul>
       </div>
     </div>
   </section>
 
   <section id="results" class="results" aria-labelledby="resTitle">
-    <div class="wrap results-grid">
-      <h2 id="resTitle" data-reveal>How it scored</h2>
-      <p class="lead" data-reveal>We ran 100 made-up messages, kept out of its training, on the live server. Each square is one message.</p>
+    <div class="wrap split">
+      <div class="head" data-reveal>
+        <h2 id="resTitle">How it scored</h2>
+        <p class="lead">We ran 100 made-up messages, kept out of its training, on the live server. Each square is one message.</p>
+        <p>The four figures were measured on 14 December 2026. We wrote these tests, and we use the tables while building Swaparang, so expect real files to be harder.</p>
+      </div>
+      <div class="scores">
       <div class="score" data-reveal>
         <p class="figure">52 of 54</p>
         <h3>Private words fully hidden</h3>
@@ -223,14 +274,13 @@
           </tbody>
         </table>
       </div>
-      <p class="fine" data-reveal>The four figures at the top were measured on 14 December 2026. We wrote these tests, and we use the tables while building Swaparang, so expect real files to be harder.</p>
+      </div>
     </div>
   </section>
 
-  <section id="model" class="wrap model" aria-labelledby="modelTitle">
-    <h2 id="modelTitle" data-reveal>A small model, trained for one question</h2>
-    <div class="model-grid">
-      <div class="model-say" data-reveal>
+  <section id="model" class="wrap split model" aria-labelledby="modelTitle">
+      <div class="head" data-reveal>
+        <h2 id="modelTitle">Our own small model</h2>
         <p class="lead">Is this word private? Fixed rules can't always tell, because Sunny can be the weather or somebody's nickname. A small model decides those.</p>
         <p>We started from Gemma 4 E2B, an open model from Google, and trained it on 1,754 made-up examples. Words from our tests were kept out of them.</p>
         <p>It answers with one letter, and Swaparang reads how sure it is. It can only add protection, never remove what the rules found.</p>
@@ -253,13 +303,14 @@
         <p>Shorter bars are better. Each model worked alone, without Swaparang's rules, and got the same question and the same cut-off. We wrote that question while testing Gemma, which may favour it.</p>
         <p>With the rules helping and each cut-off tuned, the gap nearly closes. Our model and Google's 4-bit version both missed none, and hid 7 and 8 ordinary words. Training helps most where the rules have nothing to go on.</p>
       </div>
-    </div>
   </section>
 
   <section id="research" class="research" aria-labelledby="resrTitle">
-    <div class="wrap research-grid">
-      <h2 id="resrTitle" data-reveal>The research behind it</h2>
-      <p class="lead" data-reveal>Swapping private details and putting them back is not our invention. These papers show why it matters and what works. Their results are theirs, not ours.</p>
+    <div class="wrap split">
+      <div class="head" data-reveal>
+        <h2 id="resrTitle">The research behind it</h2>
+        <p class="lead">Swapping private details and putting them back is not our invention. These papers show why it matters and what works. Their results are theirs, not ours.</p>
+      </div>
       <ul class="papers">
         <li data-reveal><h4><a href="https://arxiv.org/abs/2407.11438" rel="noopener">Trust No Bot</a></h4><p class="who">Mireshghallah and others, 2024</p><p>People share personal details with chatbots in places you wouldn't expect, such as translation and code editing. It also warns that finding personal details is not enough to catch every sensitive topic.</p></li>
         <li data-reveal><h4><a href="https://arxiv.org/abs/2012.07805" rel="noopener">Extracting Training Data from Large Language Models</a></h4><p class="who">Carlini and others, 2020</p><p>Names, phone numbers and email addresses could be pulled back out of a model that had been trained on them.</p></li>
@@ -268,59 +319,26 @@
         <li data-reveal><h4><a href="https://arxiv.org/abs/2410.11876" rel="noopener">Rescriber</a></h4><p class="who">Zhou and others, 2024</p><p>In a small study of 12 people, a tool that cleans personal details from prompts was rated about the same with a small model as with GPT-4o.</p></li>
         <li data-reveal><h4><a href="https://arxiv.org/abs/2106.09685" rel="noopener">LoRA</a></h4><p class="who">Hu and others, 2021</p><p>The method we used to train our model. It changes a small set of added numbers instead of the whole model.</p></li>
       </ul>
-      <div class="ours-list" data-reveal>
-        <h3>What we add</h3>
-        <dl>
+    </div>
+  </section>
+
+  <section id="ours" class="ours-band" aria-labelledby="oursTitle">
+    <div class="wrap split">
+      <div class="head" data-reveal>
+        <h2 id="oursTitle">What we add</h2>
+        <p>Other tools do some of these. We haven't found one that does all four, but we haven't tested them all.</p>
+      </div>
+      <dl data-reveal>
           <div><dt>One person, one stand-in, everywhere</dt><dd>Meera Nair is the same stand-in in a chat, a spreadsheet, a scanned page and a connected tool, so the AI can follow one person across all of them.</dd></div>
           <div><dt>Tables that still add up</dt><dd>Each column is understood before it is changed. Amounts stay exact, and two files still match on a swapped email or ID.</dd></div>
           <div><dt>Numbers made to be safe</dt><dd>Stand-in ID numbers pass the same format checks as real ones. Where a country has numbers it never issues, such as some US and UK ones, we use those.</dd></div>
           <div><dt>A trained check for the unclear words</dt><dd>Rules handle what they are sure of. Our model is asked only about the rest, one short question at a time.</dd></div>
-        </dl>
-        <p>Other tools do some of these. We haven't found one that does all four, but we haven't tested them all.</p>
-      </div>
+      </dl>
     </div>
   </section>
 
-  <section id="tools" class="tools" aria-labelledby="toolsTitle">
-    <div class="wrap tools-grid" id="steps">
-      <h2 id="toolsTitle">Keep the tools you use</h2>
-      <div class="step is-on">
-        <div class="frag" data-ui>
-          <p class="frag-title">Terminal</p>
-          <pre><code>export ANTHROPIC_BASE_URL="<span data-origin>https://swaparang.example.com</span>"
-export ANTHROPIC_AUTH_TOKEN="swp_..."
-claude</code></pre>
-        </div>
-        <div class="say"><h3>Coding assistants</h3><p>Two settings send Claude Code through Swaparang. Prompts, files and command output are swapped on the way out. Cursor, VS Code and Codex can connect as well.</p></div>
-      </div>
-      <div class="step">
-        <div class="frag" data-ui>
-          <p class="frag-title">Python</p>
-          <pre><code>from openai import OpenAI
-
-client = OpenAI(
-    base_url="<span data-origin>https://swaparang.example.com</span>/v1",
-    api_key="swp_...",
-)</code></pre>
-        </div>
-        <div class="say"><h3>Your own apps</h3><p>Change the address and the key, and leave the rest of your code as it is. Swaparang answers the way the OpenAI and Anthropic services do, streaming included.</p></div>
-      </div>
-      <div class="step">
-        <div class="frag" data-ui>
-          <p class="frag-title">Add custom connector</p>
-          <dl class="connector">
-            <div><dt>Name</dt><dd>Swaparang</dd></div>
-            <div><dt>Address</dt><dd><span data-origin>https://swaparang.example.com</span>/mcp</dd></div>
-            <div><dt>Sign in</dt><dd>With your Swaparang account</dd></div>
-          </dl>
-        </div>
-        <div class="say"><h3>Claude and ChatGPT</h3><p>Add Swaparang as a connector and ask about files you keep in it. The assistant reads the swapped copy. What you type straight into the chat doesn't pass through Swaparang.</p></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="questions" class="wrap questions" aria-labelledby="qTitle">
-    <h2 id="qTitle" data-reveal>Fair questions</h2>
+  <section id="questions" class="wrap split questions" aria-labelledby="qTitle">
+    <div class="head" data-reveal><h2 id="qTitle">Fair questions</h2></div>
     <div class="tiles">
       <details name="faq" open data-reveal><summary>Does it catch everything?</summary><p>No, and no detector does. In <a href="#results">our own test</a> it missed 2 private words in 54. Swaparang combines fixed rules, number checks and a small model trained for this job. It can miss an unusual name, or hide an ordinary word. Don't make it your only safeguard for data you aren't allowed to share.</p></details>
       <details name="faq" data-reveal><summary>Where are my real values kept?</summary><p>On the Swaparang server, encrypted, in a store that belongs to your account. Other accounts can't read it, and you can clear it at any time. Whoever runs the server holds its keys. To hold them yourself, run your own copy.</p></details>
@@ -331,7 +349,7 @@ client = OpenAI(
   </section>
 
   <section id="access" class="access" aria-labelledby="accessTitle">
-    <div class="wrap access-grid">
+    <div class="wrap split access-grid">
       <div data-reveal>
         <h2 id="accessTitle">Request access</h2>
         <p class="lead">The beta is small and invited. A person reads every request. If there is room, you get a username and a password by email.</p>
