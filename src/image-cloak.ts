@@ -13,7 +13,7 @@ import type { SwaparangState } from "./cache.js";
 import { encodeText } from "./encoder.js";
 import { isKnownName } from "./names.js";
 import type { TextModelSeeder } from "./text-model.js";
-import type { DocDecision, DocumentGate } from "./documents.js";
+import { cardLineText, isCard, type DocDecision, type DocumentGate } from "./documents.js";
 
 /** The document policy refused this image (an ID card, a cheque, ...): the request is not sent */
 export class DocumentBlockedError extends Error {
@@ -37,6 +37,9 @@ export interface ImageEdit {
   box: [number, number, number, number];
   /** stand-in to paint; null blacks the box out */
   text: string | null;
+  /** how much of the box, left and right, is only there because the value's place in its line is an
+   *  estimate: the painter moves that side to the gap between words it finds there */
+  slack?: [number, number];
 }
 
 export interface OcrRead {
@@ -46,13 +49,17 @@ export interface OcrRead {
   engine?: string;
   /** read before: this answer came from the cache, the OCR did not run */
   cached?: boolean;
+  /** degrees counter-clockwise that bring the picture upright. width, height and every box are the
+   *  upright picture's, so the edits and crops made from them go back with the same turn. */
+  turn?: number;
 }
 
 export interface OcrClient {
   read(image: Buffer): Promise<OcrRead>;
-  render(image: Buffer, edits: ImageEdit[]): Promise<Buffer>;
+  /** blank: nothing of the picture is kept, only the edits are drawn, on a plain card */
+  render(image: Buffer, edits: ImageEdit[], turn?: number, blank?: boolean): Promise<Buffer>;
   /** the given boxes cut out of the image, as base64 PNGs (for the review queue) */
-  crop?(image: Buffer, boxes: OcrLine["box"][]): Promise<string[]>;
+  crop?(image: Buffer, boxes: OcrLine["box"][], turn?: number): Promise<string[]>;
 }
 
 /** The OCR sidecar at OCR_URL (e.g. http://ocr:8090), or undefined when not set up */
@@ -69,14 +76,16 @@ export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined 
   return {
     async read(image) {
       const j = await post("/ocr", { image: image.toString("base64") });
-      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined };
+      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined, turn: Number(j.turn) || 0 };
     },
-    async crop(image, boxes) {
-      const j = await post("/crop", { image: image.toString("base64"), boxes });
+    async crop(image, boxes, turn = 0) {
+      const j = await post("/crop", { image: image.toString("base64"), boxes, turn });
       return Array.isArray(j.crops) ? j.crops.map(String) : [];
     },
-    async render(image, edits) {
-      const j = await post("/render", { image: image.toString("base64"), edits });
+    async render(image, edits, turn = 0, blank = false) {
+      const j = await post("/render", { image: image.toString("base64"), edits, turn, blank });
+      // an older sidecar would keep the face and the QR code
+      if (blank && j.blank !== true) throw new Error("OCR /render: this OCR service can't redraw cards, update it");
       return Buffer.from(String(j.image ?? ""), "base64");
     }
   };
@@ -100,11 +109,11 @@ export function cachedOcr(client: OcrClient, opts: { max?: number; ttlMs?: numbe
   const copy = (r: OcrRead): OcrRead => ({ ...r, lines: r.lines.map((l) => ({ ...l, box: [...l.box] as OcrLine["box"] })) });
   return {
     ...client,
-    async render(image, edits) {
-      const k = `${hash(image)}.${hash(JSON.stringify(edits))}`;
+    async render(image, edits, turn = 0, blank = false) {
+      const k = `${hash(image)}.${hash(JSON.stringify([turn, blank, edits]))}`;
       const hit = painted.get(k);
       if (hit && Date.now() - hit.at < ttl) return hit.png;
-      const png = await client.render(image, edits);
+      const png = await client.render(image, edits, turn, blank);
       if (hit) {
         painted.delete(k);
         paintedBytes -= hit.png.length;
@@ -217,7 +226,10 @@ export function mergeRows(lines: OcrLine[]): OcrLine[] {
   // Left to right, so a piece always finds the one before it. Going top to bottom, a second half
   // sitting a pixel higher ("12345" after "+91 98450 1") came first and was never joined.
   const out: Array<OcrLine & { parts: NonNullable<OcrLine["parts"]> }> = [];
-  for (const l of [...lines].sort((a, b) => a.box[0] - b.box[0] || a.box[1] - b.box[1])) {
+  // "HDFC0001234A/c 5010..." : the OCR lost the space before the label, and with it what the number is
+  const apart = (t: string) => t.replace(/(?<=\d)(?=a\/c\b)/gi, " ");
+  const read = lines.map((l) => ({ ...l, text: apart(l.text), ...(l.alt ? { alt: apart(l.alt) } : {}) }));
+  for (const l of read.sort((a, b) => a.box[0] - b.box[0] || a.box[1] - b.box[1])) {
     let prev: (typeof out)[number] | undefined;
     let nearest = Infinity;
     for (const p of out) {
@@ -243,6 +255,7 @@ export function mergeRows(lines: OcrLine[]): OcrLine[] {
       }
       const start = prev.text.length + (twice > 0 ? 0 : 1);
       prev.text = `${prev.text}${twice > 0 ? "" : " "}${l.text}`;
+      if (l.alt) prev.alt = prev.alt ? `${prev.alt} ${l.alt}` : l.alt;
       prev.parts.push({ start, end: prev.text.length, box: [...l.box] as OcrLine["box"] });
       prev.box = [Math.min(prev.box[0], l.box[0]), Math.min(prev.box[1], l.box[1]), Math.max(prev.box[2], l.box[2]), Math.max(prev.box[3], l.box[3])];
     } else out.push({ ...l, box: [...l.box] as OcrLine["box"], parts: [{ start: 0, end: l.text.length, box: [...l.box] as OcrLine["box"] }] });
@@ -275,6 +288,12 @@ export function bareNumber(text: string): boolean {
   return /^[\s\d+\-()/:.#]*$/.test(t) && (t.match(/\d/g) ?? []).length >= 7 && !/\d,\d{3}|\.\d{2}$/.test(t);
 }
 
+/** The text the document check reads: both readings of a line the OCR read twice, since a card's name
+ *  can be right in only one of them */
+export function documentText(lines: OcrLine[]): string {
+  return lines.flatMap((l) => (l.alt ? [l.text, l.alt] : [l.text])).join("\n");
+}
+
 /**
  * Cloak one image. Throws when OCR fails: an image that couldn't be checked is not sent. With a
  * document check, the image's type decides first: a blocked type throws DocumentBlockedError, a
@@ -284,7 +303,7 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
   const read = await ocr.read(image);
   const cached = read.cached === true;
   const lines = mergeRows(read.lines);
-  const document = opts.documents ? await opts.documents(lines.map((l) => l.text).join("\n")) : undefined;
+  const document = opts.documents ? await opts.documents(documentText(lines)) : undefined;
   if (document?.action === "block") throw new DocumentBlockedError(document);
   const textOnly = document?.action === "text";
   if (!lines.length) return { image, replaced: 0, text: "", cached, document, textOnly };
@@ -296,12 +315,26 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
     const enc = await encodeText(line.text, state);
     out.push(enc.cloaked);
     const span = changedSpan(line.text, enc.cloaked);
-    if (span) edits.push({ box: subBox(line, span.start, span.end), text: span.text.trim() || null });
-    else if (bareNumber(line.text)) edits.push({ box: subBox(line, 0, line.text.length), text: null });
+    if (span) {
+      const box = subBox(line, span.start, span.end);
+      const exact = subBox(line, span.start, span.end, 0);
+      edits.push({ box, text: span.text.trim() || null, slack: [exact[0] - box[0], box[2] - exact[2]] });
+    }
+    else if (bareNumber(line.text)) {
+      edits.push({ box: subBox(line, 0, line.text.length), text: null });
+      out[out.length - 1] = "[number hidden]"; // the text may go in the picture's place
+    }
+  }
+  // An identity card that the admin lets through: a face, a signature, a QR code or a name in a script the
+  // OCR can't read is not in its text. So the card is redrawn with its printed words and the stand-ins only.
+  if (document && isCard(document)) {
+    const shown = lines.map((l, i) => ({ box: subBox(l, 0, l.text.length), text: cardLineText(l.text, out[i], l.score) })).filter((l) => l.text);
+    const text = shown.map((l) => l.text).join("\n");
+    return { image: textOnly ? image : await ocr.render(image, shown, read.turn ?? 0, true), replaced: edits.length, text, cached, document, textOnly };
   }
   if (textOnly) return { image, replaced: edits.length, text: out.join("\n"), cached, document, textOnly };
   if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached, document };
-  return { image: await ocr.render(image, edits), replaced: edits.length, text: out.join("\n"), cached, document };
+  return { image: await ocr.render(image, edits, read.turn ?? 0), replaced: edits.length, text: out.join("\n"), cached, document };
 }
 
 /** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */

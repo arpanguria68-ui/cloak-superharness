@@ -418,7 +418,11 @@ export const IDENTIFIER_PATTERNS: IdentifierPattern[] = [
   // HIPAA identifiers that need a keyword
   { concept: "HealthId", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.96, context: kw("mrn|medical record|patient|chart|hospital|uhid") },
   { concept: "HealthPlanId", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.95, context: kw("member|policy|subscriber|insurance|beneficiary|health plan|group") },
-  { concept: "BankAccount", regex: /\b\d[\d -]{4,22}\d\b/g, confidence: 0.95, context: kw("account|acct|a\\/c|ac(?=\\W{0,3}(?:no|number|num)\\b)") },
+  { concept: "BankAccount", regex: /\b\d[\d -]{4,22}\d\b/g, confidence: 0.95, context: kw("account|acct|ac(?=\\W{0,3}(?:no|number|num)\\b)") },
+  // "A/c" with the code before it run on, as OCR reads it: "HDFC0001234A/c 50100234567812"
+  { concept: "BankAccount", regex: /\b\d[\d -]{4,22}\d\b/g, confidence: 0.95, context: /(?<![A-Za-z])a\/c\W{0,6}(?:(?:no|nr|num|number|id|#)\W{0,3})?$/i },
+  // a payment address at any bank, when the text says that is what it is
+  { concept: "UPI", regex: /\b[A-Za-z0-9][A-Za-z0-9._-]{1,60}@[A-Za-z][A-Za-z0-9]{1,30}\b(?!\.[A-Za-z])/g, confidence: 0.95, context: kw("upi|vpa|bhim|gpay|phonepe") },
   { concept: "LicenseNumber", regex: new RegExp(`\\b${NUMERIC_ID}\\b`, "gi"), confidence: 0.94, context: kw("driver'?s?\\s*licen[cs]e|driving\\s*licen[cs]e|licen[cs]e|dl|certificate") },
   { concept: "Passport", regex: /\b(?=[A-Z0-9]*\d)[A-Z0-9]{6,9}\b/g, confidence: 0.95, context: kw("passport|passeport|reisepass|pasaporte") },
   { concept: "VIN", regex: /\b[A-HJ-NPR-Z0-9]{17}\b/g, confidence: 0.94, validator: vinOk },

@@ -6611,3 +6611,126 @@ test("121. Street addresses and passwords in files and tool output: hidden by ru
     assert.ok(performance.now() - t0 < 1500, `slow on ${JSON.stringify(t.slice(0, 20))}: ${Math.round(performance.now() - t0)} ms`);
   }
 });
+
+test("122. A card is blocked when its name is cut off, misread or beside another card; the turn goes back to the painter", async () => {
+  const { classifyByRules, decideDocument, documentGate, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const { cloakImage, cachedOcr, documentText } = await import("../src/image-cloak.js");
+  const act = (t: string, p = DEFAULT_DOC_POLICY) => decideDocument(classifyByRules(t), p).action;
+
+  const PAN_CUT = "ABCDE1234F\n/Name\nMEERA NAIR\n/Father's Name\nRAVI NAIR\n/Date of Birth\n12/04/1991\n/Signature\nGOVT. OF INDIA";
+  const SSN = "123-45-6789\nTHIS NUMBER HAS BEEN ESTABLISHED FOR\nMEERA NAIR\n04/12/1991\nDATE OF BIRTH\nSIGNATURE";
+  const TWO = "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nDRIVING LICENCE\nDL-012345678901\nMEERA NAIR\nMEDICARE HEALTH INSURANCE";
+  for (const t of [PAN_CUT, SSN, TWO, "SocAL SECURIDY\n123-45-6789\nMEERA NAIR"]) assert.equal(act(t), "block", t);
+  // ordinary papers and talk about cards still go, cloaked
+  for (const t of [
+    "Name: Meera Nair\nFather's Name: Ravi Nair\nDate of Birth: 12/04/1991\nPhone: 98450 11223\nSignature:",
+    "Government of India\nMinistry of Commerce\nDear Meera Nair,\nWe have received your request about the export scheme and will reply within ten days.\nYours faithfully, Arjun Rao",
+    "Is it safe to send my PAN card and driving licence to the bank?\nYes, but ask them why they need your social security number first.",
+    "Order summary\nCard: 4539 1488 0343 6467\nName: Arjun Rao\nAmount due: Rs 48,200"
+  ]) assert.equal(act(t), "cloak", t);
+
+  // no model needed for any of them, so it holds when the model is down; an admin who allows cards still can
+  let asked = 0;
+  const gate = documentGate(() => DEFAULT_DOC_POLICY, async () => { asked++; throw new Error("down"); });
+  for (const t of [PAN_CUT, SSN, TWO]) assert.equal((await gate(t)).action, "block");
+  assert.equal(asked, 0);
+  const open = { ...DEFAULT_DOC_POLICY, actions: Object.fromEntries(Object.keys(DEFAULT_DOC_POLICY.actions).map((k) => [k, "cloak" as const])) };
+  for (const t of [PAN_CUT, SSN, TWO]) assert.equal(act(t, open), "cloak");
+
+  // the second reading of a line counts towards what the document is
+  const box: [number, number, number, number] = [0, 0, 100, 20];
+  assert.equal(documentText([{ text: "WN3G", alt: "SOCIAL SECURITY", box }]), "WN3G\nSOCIAL SECURITY");
+
+  // boxes are the upright picture's: the painter must get the same turn, and a cached picture is per turn
+  const turns: (number | undefined)[] = [];
+  const ocr = cachedOcr({
+    read: async () => ({ width: 300, height: 200, turn: 352, lines: [{ text: "Name: Meera Nair", box }] }),
+    render: async (_i, _e, turn) => { turns.push(turn); return Buffer.from(`P${turn}`); }
+  });
+  const r = await cloakImage(Buffer.from("I"), new SwaparangState({ salt: "turn" }), ocr);
+  assert.equal(r.image.toString(), "P352");
+  assert.equal((await ocr.render(Buffer.from("I"), [{ box, text: "x" }], 90)).toString(), "P90");
+  assert.equal((await ocr.render(Buffer.from("I"), [{ box, text: "x" }])).toString(), "P0");
+  assert.deepEqual(turns, [352, 90, 0]);
+
+  // a value inside a line has room to move to the gap beside it; at the line's own end there is none
+  let edits: { slack?: [number, number] }[] = [];
+  await cloakImage(Buffer.from("I"), new SwaparangState({ salt: "turn" }), {
+    read: async () => ({ width: 300, height: 200, lines: [{ text: "Name: Meera Nair", box }] }),
+    render: async (_i, e) => { edits = e; return Buffer.from("P"); }
+  });
+  assert.ok(edits[0].slack![0] > 0 && edits[0].slack![1] === 0, JSON.stringify(edits));
+
+  // a number blacked out in the picture is not in the text that can go in its place
+  const dob = await cloakImage(Buffer.from("I"), new SwaparangState({ salt: "turn" }), {
+    read: async () => ({ width: 300, height: 200, lines: [{ text: "12/04/1991", box }] }),
+    render: async () => Buffer.from("P")
+  });
+  assert.equal(dob.text, "[number hidden]");
+});
+
+test("123. A label run into the code before it, and a payment address at any bank: both are hidden", async () => {
+  const hide = async (t: string) => (await encodeText(t, new SwaparangState({ salt: "glued" }))).cloaked;
+  assert.ok(!(await hide("Bank: HDFC0001234A/c 50100234567812")).includes("50100234567812"));
+  for (const t of ["use UPI meera.iyer@okhdfc", "UPI ID: meera.iyer@somebank", "VPA meera.iyer@okhdfc please"]) {
+    const o = await hide(t);
+    assert.ok(!/meera|iyer/i.test(o), o);
+  }
+  // also when a model has already named a piece of it
+  const state = new SwaparangState({ salt: "glued" });
+  encodeValue("meera", "PersonName", state);
+  const note = "use UPI meera.iyer@okhdfc";
+  const o = (await encodeText(note, state)).cloaked;
+  assert.ok(!/meera|iyer/i.test(o), o);
+  assert.equal(decodeText(o, state).restored, note);
+  const { mergeRows } = await import("../src/image-cloak.js");
+  assert.equal(mergeRows([{ text: "Bank: HDFC0001234A/c 50100234567812", box: [0, 0, 300, 20] }])[0].text, "Bank: HDFC0001234 A/c 50100234567812");
+  for (const t of ["we are at 5@home", "install lodash@latest", "the UPI limit is 1 lakh"]) assert.equal(await hide(t), t);
+});
+
+test("124. An ID card an admin allows is redrawn: printed words and stand-ins only, whatever the OCR missed", async () => {
+  const { cardLineText, documentGate, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const { cloakImage, ocrClientFromEnv } = await import("../src/image-cloak.js");
+  for (const [real, cloaked, shown] of [
+    ["INCOME TAX DEPARTMENT", "INCOME TAX DEPARTMENT", "INCOME TAX DEPARTMENT"],
+    ["INCOMETAXDEPARTMENT", "INCOMETAXDEPARTMENT", "INCOMETAXDEPARTMENT"],
+    ["Name: MEERA NAIR", "Name: Aarav Shah", "Name: Aarav Shah"],
+    ["Name: MEERA NAIR", "Name: MEERA NAIR", "Name:"], // nothing recognised the name
+    ["DOB: 12/04/1991", "DOB: 12/04/1991", "DOB:"],
+    ["\u092e\u0940\u0930\u093e \u0928\u093e\u092f\u0930", "\u092e\u0940\u0930\u093e \u0928\u093e\u092f\u0930", ""], // a name in Hindi
+    ["UPI meera.iyer@okhdfc", "UPI Aarav Shah.iyer@okhdfc", "Aarav"], // half a value left over
+    ["P<INDNAIR<<MEERA<<<<<<", "P<INDNAIR<<MEERA<<<<<<", ""]
+  ]) assert.equal(cardLineText(real, cloaked), shown, real);
+  // a label stays even where a model took it for a name, with its Hindi half read as noise
+  for (const [real, shown] of [["DATEOF BIRTH", "DATEOF BIRTH"], ["fCTT T TT/Father's Name", "Father's Name"], ["HRT RCT/GOVERNMENT OF INDIA", "GOVERNMENT OF INDIA"], ["MEERA NAIR / Name", "Name"]]) {
+    assert.equal(cardLineText(real, "Kiara Mittal", 0.65), shown);
+  }
+  assert.equal(cardLineText("3TRTOR", "Sai Gupta", 0.68), "", "noise is not turned into a person");
+
+  const box = (y: number): [number, number, number, number] => [0, y, 200, y + 20];
+  const lines = ["INCOME TAX DEPARTMENT", "Permanent Account Number", "ABCDE1234F", "Name", "MEERA NAIR", "Kolkata zxq", "12/04/1991"].map((text, i) => ({ text, box: box(i * 30) }));
+  let drawn: { text: string | null }[] = [];
+  let blank: boolean | undefined;
+  const ocr = { read: async () => ({ width: 300, height: 300, lines }), render: async (_i: Buffer, e: typeof drawn, _t?: number, b?: boolean) => { drawn = e; blank = b; return Buffer.from("P"); } };
+  const run = (action: "cloak" | "text" | "block") => cloakImage(Buffer.from("I"), new SwaparangState({ salt: "card" }), ocr, undefined, { documents: documentGate(() => ({ ...DEFAULT_DOC_POLICY, actions: { ...DEFAULT_DOC_POLICY.actions, pan: action } })) });
+  const r = await run("cloak");
+  assert.equal(blank, true, "nothing of the picture is kept");
+  const all = drawn.map((e) => e.text).join("\n");
+  assert.ok(/INCOME TAX DEPARTMENT/.test(all) && !/ABCDE1234F|MEERA|NAIR|Kolkata|1991/i.test(all), all);
+  assert.equal(r.text, all);
+  const t = await run("text");
+  assert.ok(t.textOnly && !/ABCDE1234F|MEERA|Kolkata|12\/04/i.test(t.text), t.text);
+  await assert.rejects(run("block"));
+
+  // an OCR service from before this would send the face along: refused
+  const http = await import("node:http");
+  const old = http.createServer((_q, s) => s.end(JSON.stringify({ image: "" })));
+  await new Promise<void>((ok) => old.listen(0, "127.0.0.1", ok));
+  try {
+    const client = ocrClientFromEnv({ OCR_URL: `http://127.0.0.1:${(old.address() as { port: number }).port}` })!;
+    await client.render(Buffer.from("I"), []);
+    await assert.rejects(client.render(Buffer.from("I"), [], 0, true), /update it/);
+  } finally {
+    old.close();
+  }
+});

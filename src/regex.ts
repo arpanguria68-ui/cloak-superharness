@@ -208,8 +208,8 @@ const PATTERNS: PatternSpec[] = [
   },
   {
     concept: "UPI",
-    regex: /\b[A-Za-z0-9._-]{2,}@(?:okicici|okaxis|oksbi|okhdfcbank|ybl|paytm|upi|ibl|axl)\b/gi,
-    afterAt: /(?:okicici|okaxis|oksbi|okhdfcbank|ybl|paytm|upi|ibl|axl)\b/iy,
+    regex: /\b[A-Za-z0-9._-]{2,}@(?:okicici|okaxis|oksbi|okhdfcbank|okhdfc|ybl|paytm|upi|ibl|axl)\b/gi,
+    afterAt: /(?:okicici|okaxis|oksbi|okhdfcbank|okhdfc|ybl|paytm|upi|ibl|axl)\b/iy,
     localChar: /[A-Za-z0-9._-]/,
     baseConfidence: 0.95
   },
@@ -252,6 +252,27 @@ const IDENTIFIER_SPECS = new Set(PATTERNS.slice(PATTERNS.length - IDENTIFIER_PAT
 
 /** localhost, 127.x or [::1], bare or as a URL */
 export const LOOPBACK = /^(?:https?:\/\/)?(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?:[:/?#]|$)/i;
+
+const UPI_SPECS = PATTERNS.filter((p) => p.concept === "UPI");
+
+/** Payment addresses ("meera.iyer@okhdfc"), whole */
+export function detectPaymentAddresses(text: string): { match: string; start: number; end: number }[] {
+  if (!text.includes("@")) return [];
+  const out: { match: string; start: number; end: number }[] = [];
+  for (const spec of UPI_SPECS) {
+    spec.regex.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = nextMatch(spec, text)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      spec.regex.lastIndex = end;
+      if (spec.context && !spec.context.test(text.slice(Math.max(0, start - 40), start))) continue;
+      if (!out.some((o) => start < o.end && end > o.start)) out.push({ match: m[0], start, end });
+    }
+    spec.regex.lastIndex = 0;
+  }
+  return out;
+}
 
 /** The next match of a pattern; one with `afterAt` only looks at runs that end in an "@" with a domain after it */
 function nextMatch(spec: PatternSpec, text: string): RegExpExecArray | null {
