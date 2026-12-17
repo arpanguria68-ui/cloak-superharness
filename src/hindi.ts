@@ -253,11 +253,12 @@ export function detectHindiNames(text: string): HindiHit[] {
 
 const STREET_WORDS = "नगर|मार्ग|रोड|सड़क|कॉलोनी|कालोनी|गली|मोहल्ला|विहार|पुरम|पुरी|गंज|चौक|बाजार|बाज़ार|अपार्टमेंट|अपार्टमेंट्स|सोसाइटी|भवन|सदन|निवास|एन्क्लेव|लेन|सेक्टर|ब्लॉक|पेठ|वाडी|टोला|पाड़ा|बाग|कुंज|पार्क|एक्सटेंशन|लाइन्स|लाइंस";
 const W = `[${LETTER}]+`;
-/** "42 गांधी नगर, जयपुर, राजस्थान 302015", "मकान नं. 7/B, शिव कॉलोनी" */
+/** "42 गांधी नगर, जयपुर, राजस्थान 302015", "मकान नं. 7/B, शिव कॉलोनी".
+ *  Gaps are at most 8 spaces: without a limit, a long run of them takes quadratic time */
 const HOUSE = new RegExp(
-  `(?<![${LETTER}\\p{N}/-])((?:(?:मकान|फ्लैट|प्लॉट|हाउस|भूखंड)[ \\t]*(?:नंबर|नं\\.?|संख्या|सं\\.?)?[ \\t]*[:\\-]?[ \\t]*)?` +
-    `[\\d०-९]{1,5}(?:[/-][\\dA-Za-z०-९]{1,4})?[ \\t]?[A-Z]?,?[ \\t]+(?<between>(?:${W}[ \\t]+){0,3}?)(?:${STREET_WORDS})(?![${LETTER}])` +
-    `(?:,?[ \\t]*(?:सेक्टर|ब्लॉक|वार्ड)?[ \\t-]*[\\d०-९]{1,3}(?![\\d०-९]))?)(?<tail>(?:,[ \\t]*${W}(?:[ \\t]+${W}){0,2}){0,4}(?:[ \\t,–-]*[\\d०-९]{3}[ ]?[\\d०-९]{3}(?![\\d०-९]))?)`,
+  `(?<![${LETTER}\\p{N}/-])((?:(?:मकान|फ्लैट|प्लॉट|हाउस|भूखंड)[ \\t]{0,8}(?:नंबर|नं\\.?|संख्या|सं\\.?)?[ \\t]{0,8}[:\\-]?[ \\t]{0,8})?` +
+    `[\\d०-९]{1,5}(?:[/-][\\dA-Za-z०-९]{1,4})?[ \\t]?[A-Z]?,?[ \\t]{1,8}(?<between>(?:${W}[ \\t]{1,8}){0,3}?)(?:${STREET_WORDS})(?![${LETTER}])` +
+    `(?:,?[ \\t]{0,8}(?:सेक्टर|ब्लॉक|वार्ड)?[ \\t-]{0,8}[\\d०-९]{1,3}(?![\\d०-९]))?)(?<tail>(?:,[ \\t]{0,8}${W}(?:[ \\t]{1,8}${W}){0,2}){0,4}(?:[ \\t,–-]{0,8}[\\d०-९]{3}[ ]?[\\d०-९]{3}(?![\\d०-९]))?)`,
   "gu"
 );
 /** what "पता:" is followed by, to the end of the line or sentence */
@@ -270,8 +271,11 @@ export function detectHindiAddresses(text: string): HindiHit[] {
   if (!HINDI.test(text)) return [];
   const out: HindiHit[] = [];
   const add = (start: number, value: string) => {
-    const match = value.replace(/[\s,;|.-]+$/, "");
-    const end = start + match.length;
+    // a loop, not /[...]+$/: that one gets slow on a long run of spaces
+    let length = value.length;
+    while (length > 0 && /[\s,;|.-]/.test(value[length - 1])) length--;
+    const match = value.slice(0, length);
+    const end = start + length;
     if (match.length > 3 && !out.some((o) => start < o.end && end > o.start)) out.push({ match, start, end });
   };
   for (const m of text.matchAll(ADDRESS_LABEL)) {

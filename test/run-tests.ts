@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { detectHindiAddresses } from "../src/hindi.js";
 import { AccessRequests } from "../src/access-requests.js";
 import { SwaparangState } from "../src/cache.js";
 import { SwaparangEngine } from "../src/engine.js";
@@ -6818,4 +6819,16 @@ test("127. Hindi: a value is never replaced inside a longer word, and the govern
   // nor is a stand-in found inside one in the reply
   const fake = state.vault.getByReal("PersonName", "राम")!.fake;
   assert.equal(decodeText(`${fake} और ${fake}ों`, state).restored, `राम और ${fake}ों`);
+});
+
+test("128. Hindi: long runs of spaces don't slow the address rules down", () => {
+  for (const gap of [" ", "\t"]) {
+    const run = gap.repeat(100_000);
+    for (const text of [`पता: 4 शिव कॉलोनी${run}x`, `मकान नंबर${run}`, `42 गांधी${run}!`, `42 गांधी नगर,${run}`]) {
+      const started = Date.now();
+      detectHindiAddresses(text);
+      assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+    }
+  }
+  assert.equal(detectHindiAddresses("42  गांधी नगर, जयपुर, राजस्थान 302015")[0]?.match, "42  गांधी नगर, जयपुर, राजस्थान 302015");
 });
