@@ -27,6 +27,7 @@ import { decisionTextDetector, makeDecider } from "./decision.js";
 import { mountGateway } from "./gateway.js";
 import { mountChatPage } from "./gateway-page.js";
 import { GatewayStore, validateBaseUrl, type ConnectionKind, type PublicConnection } from "./gateway-store.js";
+import { modelKey } from "./model-names.js";
 import { classifyInjectionWithLmStudio } from "./guard-model.js";
 import { DEFAULT_RULES } from "./guardrails.js";
 import { decisionModelFromEnv, promptSeederFromEnv } from "./prompt-models.js";
@@ -274,9 +275,6 @@ export interface Io {
 }
 
 const PAGE = 15;
-
-/** Model names compared without case, spaces, hyphens, dots or underscores */
-const modelKey = (s: string) => s.toLowerCase().replace(/[\s_.\-]+/g, "");
 
 async function pickModel(io: Io, models: string[]): Promise<string> {
   let shown = models;

@@ -14,6 +14,7 @@ import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
+import { postWithModel } from "./model-names.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, type OcrClient } from "./image-cloak.js";
@@ -470,10 +471,13 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         if (!res.writableFinished) abort.abort();
       });
       const timeout = setTimeout(() => abort.abort(), 10 * 60_000);
-      const call = async (url: string, headers: Record<string, string>, body: unknown) => {
+      const call = async (base: string, path: string, headers: Record<string, string>, body: Record<string, unknown>) => {
         let up: globalThis.Response;
+        let hint: string | undefined;
         try {
-          up = await fetchUpstream(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
+          const r = await postWithModel(conn.id, base + path, base, headers, body, abort.signal);
+          ({ up, hint } = r);
+          if (rec) rec.model = r.model;
         } catch (err) {
           clearTimeout(timeout);
           throw makeError(502, `Couldn't reach ${conn.name}: ${(err as Error).message}`, "api_error");
@@ -488,7 +492,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
           } catch {
             // not JSON
           }
-          throw makeError(up.status >= 500 ? 502 : up.status, `${conn.name}: ${msg}`, "api_error");
+          throw makeError(up.status >= 500 ? 502 : up.status, `${conn.name}: ${hint ? `${hint} (${msg.trim()})` : msg}`, "api_error");
         }
         return up;
       };
@@ -504,10 +508,10 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       const fwd = withAnthropicSystemNote(req.body, ctx.systemNote);
       if (native) {
         const { base, headers } = nativeHeaders(req, conn);
-        up = await call(`${base}/messages`, headers, { ...fwd, model });
+        up = await call(base, "/messages", headers, { ...fwd, model });
       } else {
         const { base, headers } = ctx.upstream(conn);
-        up = await call(`${base}/chat/completions`, headers, toChatCompletions(fwd, model));
+        up = await call(base, "/chat/completions", headers, toChatCompletions(fwd, model) as Record<string, unknown>);
       }
 
       // ---------- non-streamed
