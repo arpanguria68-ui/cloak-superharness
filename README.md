@@ -676,11 +676,13 @@ From a laptop with Node 20+ and this repository: `SWAPARANG_CHECK_KEY=swp_... no
 - **Pin `OLLAMA_IMAGE`** to a specific version for reproducible deploys. `latest` is the default.
 - **CPU models are slow.** Replies take seconds and a 3B model is weak at judging columns in short files; unsure columns are flagged for the user. Use a provider key or a GPU for real workloads.
 - **Addresses and passwords in files are found by rule, not by a model** (the models read typed text). On 45 made-up examples the rules had not seen (`eval/rules/final.mjs`), they hid 18 of 25 street addresses and 16 of 20 passwords, and changed 3 of 30 ordinary sentences. Some of those misses were fixed afterwards, so a rerun scores higher; expect about the first figures on new text.
-- **Admin sign-in is password-only.** There is no SSO or two-factor authentication.
+- **The second step at sign-in is optional.** Each password account can turn it on under **Users & account**: a code from any authenticator app
+  (TOTP), with ten single-use recovery codes. Nothing forces admins to, and the users list shows who has. The secret is stored encrypted with the
+  gateway secret. Swaparang keys don't ask for it, and accounts that sign in through a provider use that provider's own second step.
 - **Monitoring:** `.github/workflows/uptime.yml` checks `/healthz` (public, no details), the home page, the MCP sign-in metadata and the certificate every 15 minutes; a failed run emails you. Set the `SWAPARANG_URL` repository variable.
 - **Legal pages:** `/privacy`, `/terms` and `/dpa` are drafts filled from `SWAPARANG_LEGAL_*`; they show a Draft notice until the operator and contact are set. Have them reviewed by a lawyer.
 - **Tested on x86.** The ARM64 image was only built and started under emulation, so run `scripts/post-deploy-check.mjs` on the real A1 VM after the first deploy.
-- **A forgotten admin password** is recovered with `SWAPARANG_ADMIN_RESET=true` for one restart (see `.env.example`).
+- **A forgotten admin password** is recovered with `SWAPARANG_ADMIN_RESET=true` for one restart, which also turns off that admin's second step (see `.env.example`).
 
 **What to expect from the free VM**
 - On 4 ARM cores, a 3B model answers at roughly 8–12 tokens per second and the 1.5B guard and classifier at about twice that. That's fine for testing; use a provider key on the Gateway card for production speed.

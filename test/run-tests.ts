@@ -6901,3 +6901,151 @@ test("129. While the document model can't answer, only a picture that could be o
     upstream.close();
   }
 });
+
+test("130. Second step at sign-in: standard codes, used once, guesses slowed down, recovery codes, and no way round it", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { base32, unbase32, codeAt, stepAt, matchCode, sixDigits, hashRecovery, newRecoveryCodes, qrPath, setupUri, newSecret } = await import("../src/two-step.js");
+
+  // RFC 6238 appendix B (SHA-1, last six digits)
+  const rfc = base32(Buffer.from("12345678901234567890"));
+  assert.equal(unbase32(rfc).toString(), "12345678901234567890");
+  for (const [t, code] of [[59, "287082"], [1111111109, "081804"], [1111111111, "050471"], [1234567890, "005924"], [2000000000, "279037"], [20000000000, "353130"]] as [number, string][]) assert.equal(codeAt(rfc, stepAt(t * 1000)), code);
+  // one step either side, never twice
+  const at = 1_800_000_000_000;
+  assert.equal(matchCode(rfc, codeAt(rfc, stepAt(at) - 1), 0, at), stepAt(at) - 1);
+  assert.equal(matchCode(rfc, codeAt(rfc, stepAt(at) - 2), 0, at), undefined);
+  assert.equal(matchCode(rfc, codeAt(rfc, stepAt(at)), stepAt(at), at), undefined);
+  assert.equal(sixDigits(" 123 456 "), "123456");
+  for (const bad of ["12345", "1234567", "abcdef", 123456, null, ["1"], "\u0661\u0662\u0663\u0664\u0665\u0666"]) assert.equal(sixDigits(bad), undefined);
+  const ten = newRecoveryCodes();
+  assert.equal(new Set(ten).size, 10);
+  for (const c of ten) assert.ok(/^[a-z2-7]{5}-[a-z2-7]{5}$/.test(c) && hashRecovery(c) === hashRecovery(c.toUpperCase().replace("-", " ")));
+  assert.equal(qrPath(setupUri("x".repeat(32), newSecret())).size, 41); // the longest name fits
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "swaparang-two-step-"));
+  const usersPath = path.join(dir, "users.json");
+  const boot = () => {
+    const { app } = createApp({ usersPath, gatewayPath: null, gatewaySecret: "two-step-test-secret", guardrailsPath: null, oidc: null, ssoProviders: [] });
+    const server = app.listen(0);
+    const call = async (url: string, cookie = "", body?: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${url}`, { method: body === undefined ? "GET" : "POST", redirect: "manual", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const text = await r.text();
+      return { status: r.status, text, json: JSON.parse(text), cookie: (r.headers.get("set-cookie") ?? "").split(";")[0] };
+    };
+    return { server, call };
+  };
+  let { server, call } = boot();
+  const stop = () => { server.closeAllConnections(); server.close(); };
+  const password = "boss-own-pass";
+  const login = (code?: unknown, pw = password) => call("/api/auth/login", "", { username: "boss", password: pw, ...(code === undefined ? {} : { code }) });
+  // the clock moves on between codes instead of waiting for it
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  try {
+    const boss = (await call("/api/auth/setup", "", { username: "boss", password })).cookie;
+    const other = (await login()).cookie; // a second browser
+    assert.equal((await call("/api/auth/two-step/start", "", { password })).status, 401);
+    assert.equal((await call("/api/auth/two-step/start", boss, { password: "not-the-password" })).status, 400);
+    assert.equal((await call("/api/auth/two-step/confirm", boss, { code: "000000" })).json.restart, true);
+
+    const { secret } = (await call("/api/auth/two-step/start", boss, { password })).json;
+    const code = () => codeAt(secret, stepAt(Date.now()));
+    const wrongCode = () => String((Number(code()) + 500_000) % 1_000_000).padStart(6, "0");
+    assert.equal((await call("/api/auth/two-step/confirm", boss, { code: wrongCode() })).status, 400);
+    assert.equal((await login()).status, 200); // not on until a code proved the app works
+    const used = code();
+    const on = await call("/api/auth/two-step/confirm", boss, { code: used });
+    const recovery: string[] = on.json.recovery;
+    assert.equal(recovery.length, 10);
+    assert.equal((await call("/api/auth/me", other)).json.user, null); // the other browser is signed out
+    assert.equal((await call("/api/auth/me", boss)).json.user.twoStep, true);
+
+    // neither the file nor any answer gives the secret or the codes away
+    const file = fs.readFileSync(usersPath, "utf8");
+    const users = await call("/api/users", boss);
+    assert.equal(users.json.users[0].twoStep, true);
+    for (const text of [file, users.text, (await call("/api/auth/me", boss)).text]) for (const s of [secret, recovery[0], recovery[0].replace("-", "").toUpperCase()]) assert.ok(!text.includes(s));
+    assert.ok(!users.text.includes("secretEnc"));
+
+    // the password alone opens nothing, and a wrong password doesn't reveal that a code is needed
+    const half = await login();
+    assert.deepEqual([half.status, half.json.needsCode, half.cookie], [401, true, ""]);
+    assert.equal((await login(undefined, "wrong-password")).json.needsCode, undefined);
+    assert.equal((await login(used)).status, 401); // seen being typed, replayed
+    for (const odd of [["123456"], { a: 1 }, 123456, true]) assert.equal((await login(odd)).cookie, "");
+    ahead += 60_000;
+    const good = await login(code());
+    assert.equal(good.status, 200);
+    assert.ok(good.cookie);
+    assert.equal((await login(code())).status, 401);
+
+    // it survives a restart; a recovery code works once, however it is typed
+    stop();
+    ({ server, call } = boot());
+    assert.equal((await login(recovery[0].toUpperCase().replace("-", " "))).status, 200);
+    assert.equal((await login(recovery[0])).status, 401);
+
+    // guessing: locked after five, for longer each time, and the right password in between doesn't reset it
+    ahead += 3_600_000;
+    const locks: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      let r = await login(wrongCode());
+      for (let i = 0; i < 6 && r.status !== 429; i++) { await login(); r = await login(wrongCode()); }
+      assert.equal(r.status, 429);
+      const start = Date.now();
+      while ((await login(wrongCode())).status === 429) ahead += 30_000;
+      locks.push(Math.round((Date.now() - start) / 60_000));
+    }
+    assert.ok(locks[0] < locks[1] && locks[1] < locks[2], JSON.stringify(locks));
+    for (let i = 0; i < 6; i++) await login(wrongCode());
+    assert.equal((await login(code())).status, 429); // also for a right one: the lock can't be used to test guesses
+    const back = await login(recovery[1]); // but the owner isn't shut out
+    assert.equal(back.status, 200);
+    ahead += 60_000;
+    assert.equal((await login(code())).status, 200);
+
+    // a borrowed session can't change it: password and code, both
+    const me = back.cookie;
+    for (const what of ["start", "recovery", "off"]) {
+      assert.equal((await call(`/api/auth/two-step/${what}`, me, { password })).status, 400, what);
+      assert.equal((await call(`/api/auth/two-step/${what}`, me, { password: "wrong-password", code: recovery[2] })).status, 400, what);
+    }
+    const id = (await call("/api/auth/me", me)).json.user.id;
+    assert.equal((await call(`/api/users/${id}/two-step/off`, me, {})).status, 400);
+    assert.equal((await call(`/api/users/${id}/password`, me, { password })).status, 200); // a new password leaves it on
+    assert.equal((await login()).json.needsCode, true);
+    const again = (await login(recovery[3])).cookie;
+    const fresh = (await call("/api/auth/two-step/recovery", again, { password, code: recovery[4] })).json.recovery as string[];
+    assert.equal((await login(recovery[5])).status, 401); // the old list is void
+    assert.equal((await login(fresh[0])).status, 200);
+
+    // someone else who lost their phone: only an admin can turn it off for them
+    const tess = (await call("/api/users", again, { username: "tess", password: "temporary-1" })).json.user;
+    let t = (await call("/api/auth/login", "", { username: "tess", password: "temporary-1" })).cookie;
+    assert.equal((await call("/api/auth/two-step/start", t, { password: "temporary-1" })).status, 403); // own password first
+    await call("/api/auth/password", t, { next: "tess-own-pass" });
+    const ts = (await call("/api/auth/two-step/start", t, { password: "tess-own-pass" })).json.secret;
+    assert.equal((await call("/api/auth/two-step/confirm", t, { code: codeAt(ts, stepAt(Date.now())) })).status, 200);
+    assert.equal((await call(`/api/users/${id}/two-step/off`, t, {})).status, 403);
+    assert.equal((await call(`/api/users/${tess.id}/two-step/off`, again, {})).status, 200);
+    assert.equal((await call("/api/auth/me", t)).json.user, null);
+    assert.equal((await call("/api/auth/login", "", { username: "tess", password: "tess-own-pass" })).status, 200);
+
+    // the server's operator can recover a lost admin
+    stop();
+    Object.assign(process.env, { SWAPARANG_ADMIN_RESET: "true", SWAPARANG_ADMIN_USER: "boss", SWAPARANG_ADMIN_PASSWORD: "recovered-pass" });
+    try {
+      ({ server, call } = boot());
+    } finally {
+      for (const k of ["SWAPARANG_ADMIN_RESET", "SWAPARANG_ADMIN_USER", "SWAPARANG_ADMIN_PASSWORD"]) delete process.env[k];
+    }
+    assert.equal((await login(undefined, "recovered-pass")).status, 200);
+  } finally {
+    Date.now = realNow;
+    stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

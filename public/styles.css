@@ -402,6 +402,11 @@ input[type="checkbox"], input[type="radio"] { width: auto; accent-color: var(--a
 .auth-card h2 { margin: 6px 0 0; font-size: 18px; }
 .auth-card .subtitle { margin: 0 0 8px; }
 .auth-card .btn { margin-top: 12px; justify-content: center; }
+.ts-scan { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+.ts-scan > div { flex: 1 1 240px; min-width: 0; }
+#tsQr { width: 220px; height: 220px; background: #fff; border-radius: 8px; flex: none; } /* white in both themes: cameras need dark on light */
+#tsSecret { display: block; overflow-wrap: anywhere; user-select: all; font-size: 14px; }
+#tsCodes { columns: 2; max-width: 320px; margin: 0; font-size: 15px; line-height: 1.8; user-select: all; }
 .auth-sso { display: flex; flex-direction: column; }
 .auth-or { margin-top: 12px; text-align: center; color: var(--muted); font-size: 13px; }
 .auth-sso .btn { text-decoration: none; }

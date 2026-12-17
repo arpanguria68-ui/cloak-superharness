@@ -1755,14 +1755,26 @@ document.getElementById("authForm")?.addEventListener("submit", async (e) => {
     return;
   }
   const btn = document.getElementById("authSubmit");
+  const codeWrap = document.getElementById("authCodeWrap");
+  const codeBox = document.getElementById("authCode");
   btn.disabled = true;
   try {
     const res = await fetch(change ? "/api/auth/password" : AUTH.mode === "setup" ? "/api/auth/setup" : "/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(change ? { next: password } : { username, password })
+      body: JSON.stringify(change ? { next: password } : { username, password, ...(codeWrap.hidden ? {} : { code: codeBox.value }) })
     });
     const data = await res.json().catch(() => ({}));
+    if (data.needsCode) {
+      // the password was right: ask for the second step, and say so only as an error once a code was tried
+      const first = codeWrap.hidden;
+      codeWrap.hidden = false;
+      document.getElementById("authTitle").textContent = "Enter your code";
+      err.textContent = first ? "" : data.error;
+      codeBox.value = "";
+      codeBox.focus();
+      return;
+    }
     if (!res.ok) {
       err.textContent = data.error || (change ? "Couldn't save the password. Try again." : "Sign-in failed.");
       return;
@@ -1772,6 +1784,18 @@ document.getElementById("authForm")?.addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
+
+// another name or password starts over: the code belongs to the one typed before
+for (const id of ["authUser", "authPass"]) {
+  document.getElementById(id)?.addEventListener("input", () => {
+    const wrap = document.getElementById("authCodeWrap");
+    if (wrap.hidden) return;
+    wrap.hidden = true;
+    document.getElementById("authCode").value = "";
+    document.getElementById("authTitle").textContent = "Sign in";
+    document.getElementById("authError").textContent = "";
+  });
+}
 
 for (const id of ["logoutBtn", "authSignOut"]) {
   document.getElementById(id)?.addEventListener("click", async () => {
@@ -1908,6 +1932,7 @@ function renderAccount(user) {
   }
   if (out) out.hidden = !user || user.id === "local";
   const isAdmin = user?.role === "admin";
+  renderTwoStep();
   document.getElementById("clearVaultBtn").hidden = !user; // clears only this account's own vault
   const card = document.getElementById("accountCard");
   if (card) card.hidden = !user || user.id === "local";
@@ -1947,13 +1972,14 @@ async function loadUsers() {
     .map((u) => {
       const self = u.id === AUTH.user?.id;
       const via = u.sso ? PROVIDER[u.sso.provider] || "SSO" : "";
-      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.mustChangePassword ? ' <span class="pill muted" title="Hasn\'t chosen their own password yet">temporary password</span>' : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
+      return `<tr${u.disabled ? ' class="row-off"' : ""}><td>${escapeHtml(u.username)}${self ? " (you)" : ""}${via ? ` <span class="pill muted" title="${escapeHtml(u.sso.email || "Signs in through " + via)}">${escapeHtml(via)}</span>` : ""}${u.mustChangePassword ? ' <span class="pill muted" title="Hasn\'t chosen their own password yet">temporary password</span>' : ""}${u.twoStep ? ' <span class="pill muted" title="Signing in needs a code as well as the password">second step on</span>' : ""}${u.disabled ? ' <span class="pill bad">off</span>' : ""}${u.sso?.email ? `<div class="cell-sub">${escapeHtml(u.sso.email)}</div>` : ""}</td><td><span class="pill ${u.role === "admin" ? "bad" : "muted"}">${escapeHtml(u.role)}</span></td><td class="num">${usageCell(u)}</td><td>${escapeHtml(u.createdAt.slice(0, 10))}</td><td class="user-actions">${
         `<button class="btn small" data-limit="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-current="${u.monthlyLimit || 0}">Limit</button> ` +
         `<button class="btn small" data-resetvault="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset vault</button> ` +
         (self
           ? ""
           : `<button class="btn small" data-toggleoff="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}" data-off="${u.disabled ? "1" : ""}">${u.disabled ? "Turn on" : "Turn off"}</button> ` +
             (u.sso ? "" : `<button class="btn small" data-reset="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Reset password</button> `) +
+            (u.twoStep ? `<button class="btn small" data-twostepoff="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Turn off second step</button> ` : "") +
             `<button class="btn small danger" data-deluser="${escapeHtml(u.id)}" data-name="${escapeHtml(u.username)}">Delete</button>`)
       }</td></tr>`;
     })
@@ -2051,6 +2077,15 @@ document.getElementById("userList")?.addEventListener("click", async (e) => {
   const reset = e.target.closest("[data-reset]");
   const resetVault = e.target.closest("[data-resetvault]");
   const status = document.getElementById("userStatus");
+  const stepOff = e.target.closest("[data-twostepoff]");
+  if (stepOff) {
+    if (!window.confirm(`Turn off the second step for ${stepOff.dataset.name}? Only do this if you're sure it's them asking, for example after they lost their phone. They're signed out, and their password alone will be enough until they set it up again.`)) return;
+    const res = await fetch(`/api/users/${encodeURIComponent(stepOff.dataset.twostepoff)}/two-step/off`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    status.textContent = res.ok ? `Second step turned off for ${stepOff.dataset.name}.` : data.error || "That didn't work.";
+    loadUsers();
+    return;
+  }
   if (resetVault) {
     if (!window.confirm(`Reset the gateway and MCP vault for ${resetVault.dataset.name}? Fakes it handed out before can no longer be turned back into real values. Keys, files and settings are kept. This can't be undone.`)) return;
     const res = await fetch(`/api/users/${encodeURIComponent(resetVault.dataset.resetvault)}/vault/reset`, { method: "POST" });
@@ -2123,6 +2158,99 @@ document.getElementById("pwChangeBtn")?.addEventListener("click", async () => {
   const data = await res.json().catch(() => ({}));
   status.textContent = res.ok ? "Password changed. Other sessions were signed out." : data.error || "Could not change the password.";
   if (res.ok) for (const id of ["pwCurrent", "pwNew", "pwNew2"]) document.getElementById(id).value = "";
+});
+
+// ---------- Second step at sign-in ----------
+const tsEl = (id) => document.getElementById(id);
+
+function renderTwoStep() {
+  const u = AUTH.user;
+  tsEl("twoStepBox").hidden = !u || u.id === "local" || u.via === "sso";
+  const on = !!u?.twoStep;
+  tsEl("twoStepState").textContent = on ? "on" : "off";
+  tsEl("twoStepInfo").textContent = on
+    ? `Signing in needs your password and a code. Unused recovery codes: ${u.recoveryLeft}.`
+    : `${u?.role === "admin" ? "Recommended for admins. " : ""}Signing in will also need a code from an app on your phone, so a stolen password alone isn't enough. Swaparang keys your apps already use keep working.`;
+  tsEl("tsCodeWrap").hidden = !on;
+  tsEl("tsCode").required = on;
+  tsEl("tsStart").textContent = on ? "Move to a new phone" : "Set up";
+  tsEl("tsStart").classList.toggle("primary", !on);
+  tsEl("tsNewCodes").hidden = tsEl("tsOff").hidden = !on;
+}
+
+function showTwoStep(part) {
+  for (const id of ["twoStepForm", "twoStepScan", "twoStepCodes"]) tsEl(id).hidden = id !== part;
+  if (part !== "twoStepScan") {
+    tsEl("tsSecret").textContent = tsEl("tsConfirm").value = "";
+    tsEl("tsQr").replaceChildren();
+  }
+  if (part !== "twoStepCodes") tsEl("tsCodes").textContent = "";
+}
+
+async function twoStepCall(what, body) {
+  const res = await fetch(`/api/auth/two-step/${what}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  const data = (await res?.json().catch(() => null)) || {};
+  tsEl("tsStatus").textContent = res?.ok ? "" : data.error || "That didn't work. Try again.";
+  return { ok: !!res?.ok, data };
+}
+
+function showRecovery(codes) {
+  AUTH.user.twoStep = true;
+  AUTH.user.recoveryLeft = codes.length;
+  renderTwoStep();
+  showTwoStep("twoStepCodes");
+  tsEl("tsCodes").textContent = codes.join("\n");
+}
+
+tsEl("twoStepForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const what = e.submitter?.dataset.ts || "start";
+  if (what === "off" && !window.confirm("Turn off the second step? Your password alone will be enough to sign in.")) return;
+  const { ok, data } = await twoStepCall(what, { password: tsEl("tsPass").value, code: tsEl("tsCode").value });
+  tsEl("tsCode").value = "";
+  if (!ok) return;
+  tsEl("tsPass").value = "";
+  if (what === "recovery") return showRecovery(data.recovery);
+  if (what === "off") {
+    AUTH.user.twoStep = false;
+    renderTwoStep();
+    tsEl("tsStatus").textContent = "The second step is off.";
+    return;
+  }
+  showTwoStep("twoStepScan");
+  const svg = tsEl("tsQr");
+  svg.setAttribute("viewBox", `-4 -4 ${data.qr.size + 8} ${data.qr.size + 8}`);
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", data.qr.path);
+  path.setAttribute("fill", "#000");
+  svg.replaceChildren(path);
+  tsEl("tsSecret").textContent = data.secret.replace(/(.{4})(?=.)/g, "$1 ");
+  tsEl("tsConfirm").focus();
+});
+
+tsEl("twoStepScan")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const { ok, data } = await twoStepCall("confirm", { code: tsEl("tsConfirm").value });
+  tsEl("tsConfirm").value = "";
+  if (ok) {
+    showRecovery(data.recovery);
+    tsEl("tsStatus").textContent = "The second step is on. Other browsers signed in to this account were signed out.";
+    loadUsers();
+  } else if (data.restart) showTwoStep("twoStepForm");
+});
+
+tsEl("tsCancel")?.addEventListener("click", () => {
+  showTwoStep("twoStepForm");
+  tsEl("tsStatus").textContent = "";
+});
+tsEl("tsSaved")?.addEventListener("click", () => {
+  showTwoStep("twoStepForm");
+  tsEl("tsStatus").textContent = "";
+});
+tsEl("tsCopy")?.addEventListener("click", async () => {
+  const done = await navigator.clipboard.writeText(tsEl("tsCodes").textContent).then(() => true, () => false);
+  tsEl("tsStatus").textContent = done ? "Copied. Paste them somewhere safe." : "Couldn't copy. Select the codes and copy them.";
 });
 
 // ---------- Gateway: connections + Swaparang keys ----------
