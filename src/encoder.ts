@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { hideKnownFileNames } from "./path-names.js";
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
 import crypto from "node:crypto";
 import { SwaparangState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
@@ -729,11 +730,12 @@ export async function encodeText(
   opts?: { identitySeed?: string }
 ): Promise<{ cloaked: string; matchCount: number }> {
   const shield = shieldMarkers(text);
+  shield.text = hideKnownFileNames(shield.text, state.vault, (fake) => `${MARK_OPEN}${markIndex(shield.markers.push(fake) - 1)}${MARK_CLOSE}`);
   // a saved vault is written once per text, not once per new value
   state.vault.beginBatch();
   try {
     const out = shield.text.length > SECTION * 1.5 ? await encodeLongText(shield.text, state, opts) : await encodeTextUnshielded(shield.text, state, opts);
-    return { cloaked: unshieldMarkers(out.cloaked, shield.markers), matchCount: out.matchCount };
+    return { cloaked: unshieldMarkers(hideKnownFileNames(out.cloaked, state.vault), shield.markers), matchCount: out.matchCount };
   } finally {
     state.vault.endBatch(true);
   }

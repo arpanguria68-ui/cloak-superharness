@@ -17,6 +17,7 @@ import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { matchModel, postWithModel, upstreamModels } from "./model-names.js";
+import { mapJsonStrings } from "./path-names.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
@@ -598,7 +599,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           if (typeof msg.content === "string") msg.content = guardResponse(decodeOut(msg.content), rules).text;
           // Thinking models return their reasoning separately; it carries fake values too
           for (const f of REASONING_FIELDS) if (typeof msg[f] === "string") msg[f] = decodeOut(msg[f] as string);
-          for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = decodeOut(tc.function.arguments);
+          for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = mapJsonStrings(tc.function.arguments, decodeOut);
         }
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
         if (deps.showSent && (req.get("x-swaparang-show-sent") ?? req.get("x-cloak-show-sent")) === "1") {
@@ -681,7 +682,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
             content += d.flush();
             const calls = toolBuf.get(idx);
             if (calls?.size) {
-              delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: decodeOut(tc.function?.arguments ?? "") } }));
+              delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: mapJsonStrings(tc.function?.arguments ?? "", decodeOut) } }));
               toolBuf.delete(idx);
             }
           }

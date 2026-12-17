@@ -7201,3 +7201,68 @@ test("134. A model named the way a website shows it reaches the model, and an un
     upstream.close();
   }
 });
+
+test("135. A hidden file path comes back in tool calls, with other slashes, and as the file's name alone", async () => {
+  const http = await import("node:http");
+  const { mapJsonStrings } = await import("../src/path-names.js");
+  const real = "C:\\Users\\user\\Downloads\\bankingbranch.xlsx";
+  const state = new SwaparangState({ salt: "files" });
+  const sent = (await encodeText(`@${real}  can you create a dashboard`, state)).cloaked;
+  const fake = /(\w+)\.xlsx/.exec(sent)![1];
+  assert.notEqual(fake, "bankingbranch");
+  const back = (s: string) => decodeText(s, state).restored;
+  for (const form of ["C:\\Users\\user\\Downloads\\@@.xlsx", "C:\\\\Users\\\\user\\\\Downloads\\\\@@.xlsx", "C:/Users/user/Downloads/@@.xlsx", "/mnt/c/Users/user/Downloads/@@.xlsx", "open @@.xlsx", "-Filter '@@*'", "@@_dashboard.xlsx"]) {
+    assert.equal(back(form.replace("@@", fake)), form.replace("@@", "bankingbranch"));
+  }
+  assert.equal(back(`x${fake}y`), `x${fake}y`, "not inside another word");
+  // what "dir" prints must match what the model was told
+  const listing = (await encodeText("-a---- 17-12-2026 83174 bankingbranch.xlsx", state)).cloaked;
+  assert.ok(listing.includes(`${fake}.xlsx`) && !listing.includes("bankingbranch"), listing);
+  // also when the detection model took the name for something else in between: one file, one stand-in
+  state.vault.put("bankingbranch", "\u010cezmolikud-Asiseisopoh", "Organisation", "replace");
+  for (const line of ["83174 bankingbranch.xlsx", `'${fake}.xlsx' does not exist`]) {
+    const seen = (await encodeText(line, state)).cloaked;
+    assert.ok(seen.includes(`${fake}.xlsx`) && !seen.includes("Asiseisopoh"), seen);
+  }
+  // JSON keeps its shape: numbers, spacing, quotes, and text that was cut off
+  assert.equal(mapJsonStrings('{"a": 12345678901234567890, "b":"x\\\\y"', (v) => v.replace("x", 'q"')), '{"a": 12345678901234567890, "b":"q\\"\\\\y"');
+
+  // the whole way, streamed, as DeepSeek Harness does it
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      if (req.url !== "/v1/chat/completions") return void res.writeHead(404).end();
+      const body = JSON.parse(raw);
+      const path = /@(C:\S+\.xlsx)/.exec(body.messages.at(-1).content)![1];
+      assert.ok(!raw.includes("bankingbranch"), "the AI service never sees the name");
+      const args = JSON.stringify({ command: `python -c "load(r'${path}')"` });
+      const call = (a: string) => ({ tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "pwsh", arguments: a } }] });
+      if (!body.stream) return void res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, ...call(args) } }] }));
+      res.setHeader("content-type", "text/event-stream");
+      for (const part of args.match(/[\s\S]{1,7}/g)!) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: call(part) }] })}\n\n`);
+      res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "files", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "harness", connectionId: con.connection.id })).json()).secret;
+    const ask = { messages: [{ role: "user", content: `@${real}  can you create a dashboard` }] };
+    const want = { command: `python -c "load(r'${real}')"` };
+    const whole = await (await post("/v1/chat/completions", ask, key)).json();
+    assert.deepEqual(JSON.parse(whole.choices[0].message.tool_calls[0].function.arguments), want);
+    const sse = await (await post("/v1/chat/completions", { ...ask, stream: true }, key)).text();
+    const args = sse.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.tool_calls?.[0]?.function?.arguments ?? "").join("");
+    assert.deepEqual(JSON.parse(args), want);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
