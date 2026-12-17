@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import ExcelJS from "exceljs";
 import { Readable } from "node:stream";
 import { excelSerialToIso, isLikelyExcelSerialDate } from "./regex.js";
 import { CellValue, Row, SheetTable } from "./types.js";
-import { parenGroups, stripXmlComments } from "./text-util.js";
+import { columnKey, parenGroups, stripXmlComments } from "./text-util.js";
 
 /**
  * Normalize raw parsed cells using Excel-compatible rules:
@@ -109,7 +112,7 @@ export function parseDelimitedText(text: string, sheetName = "Sheet1", delimiter
     return { sheetName, headers: [], rows: [] };
   }
 
-  const headers = nonEmpty[0].map((h, idx) => h.trim() || `Column_${idx + 1}`);
+  const headers = nonEmpty[0].map((h, idx) => columnKey(h.trim()) || `Column_${idx + 1}`);
   const rows: Row[] = nonEmpty.slice(1).map((r) => {
     const obj: Row = {};
     for (let i = 0; i < headers.length; i++) {
@@ -139,7 +142,7 @@ export function serializeToCsv(headers: string[], rows: Row[]): string {
 function flattenObject(obj: Record<string, unknown>, prefix = ""): Row {
   const out: Row = {};
   for (const [k, v] of Object.entries(obj)) {
-    const key = prefix ? `${prefix}.${k}` : k;
+    const key = prefix ? `${prefix}.${k}` : columnKey(k);
     if (v === null || v === undefined) {
       out[key] = null;
     } else if (Array.isArray(v)) {
@@ -229,7 +232,7 @@ export function parseXmlData(text: string, sheetName = "XmlTable"): SheetTable {
     if (fields.length === 0) continue;
     const row: Row = {};
     for (const f of fields) {
-      const col = f[1];
+      const col = columnKey(f[1]);
       const val = f[2].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").trim();
       headerSet.add(col);
       row[col] = val === "" ? null : val;
@@ -263,7 +266,7 @@ export function parseSqlInsertDump(text: string, sheetName = "SqlTable"): SheetT
   const statements = text.slice(0, text.lastIndexOf(";") + 1);
   while ((m = insertRe.exec(statements)) !== null) {
     tableName = m[1] || sheetName;
-    const cols = m[2].split(",").map((c) => c.trim().replace(/^[`"\[]|[`"\]]$/g, ""));
+    const cols = m[2].split(",").map((c) => columnKey(c.trim().replace(/^[`"\[]|[`"\]]$/g, "")));
     if (headers.length === 0) headers = cols;
 
     const valuesPart = m[3].trim();
@@ -386,7 +389,7 @@ function extractHeaderAndRows(sheetName: string, rawRows: CellValue[][]): SheetT
   const seenHeaders = new Map<string, number>();
   for (let c = 0; c < effectiveColCount; c++) {
     const v = headerArr[c];
-    const base = v !== null && v !== undefined && String(v).trim() ? String(v).trim() : `Column_${c + 1}`;
+    const base = v !== null && v !== undefined && String(v).trim() ? columnKey(String(v).trim()) : `Column_${c + 1}`;
     const count = (seenHeaders.get(base) ?? 0) + 1;
     seenHeaders.set(base, count);
     headers.push(count === 1 ? base : `${base}_${count}`);
@@ -408,7 +411,37 @@ function extractHeaderAndRows(sheetName: string, rawRows: CellValue[][]): SheetT
   return normalizeTableCells({ sheetName, headers, rows });
 }
 
+let streaming = 0;
+
+/**
+ * ExcelJS's streaming reader writes each sheet, as it is, to a temporary file, and leaves the file behind
+ * when the workbook turns out to be damaged. Removed a little after the last reader stops: a reader that
+ * failed may still be opening its file, and ExcelJS doesn't catch the error if that file is gone.
+ */
+function sweepExcelTemp() {
+  if (streaming > 0) return; // the one now running sweeps when it ends
+  const ours = `tmp-${process.pid}-`; // the name the "tmp" package gives; only ExcelJS uses it here
+  for (const name of fs.readdirSync(os.tmpdir())) if (name.startsWith(ours)) fs.rmSync(path.join(os.tmpdir(), name), { force: true });
+}
+
 export async function parseXlsxStreaming(buffer: Buffer): Promise<SheetTable[]> {
+  streaming++;
+  try {
+    return await readXlsxStream(buffer);
+  } finally {
+    if (--streaming === 0) {
+      setTimeout(() => {
+        try {
+          sweepExcelTemp();
+        } catch (err) {
+          console.warn(`[swaparang] Could not remove temporary Excel files: ${(err as Error).message}`);
+        }
+      }, 3000).unref();
+    }
+  }
+}
+
+async function readXlsxStream(buffer: Buffer): Promise<SheetTable[]> {
   const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {
     worksheets: "emit",
     sharedStrings: "cache",
@@ -475,7 +508,7 @@ export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
     const seenHeaders = new Map<string, number>();
     for (let c = 1; c <= effectiveColCount; c++) {
       const v = normalizeExcelCell(headerRow.getCell(c).value);
-      const base = v && String(v).trim() ? String(v).trim() : `Column_${c}`;
+      const base = v && String(v).trim() ? columnKey(String(v).trim()) : `Column_${c}`;
       const count = (seenHeaders.get(base) ?? 0) + 1;
       seenHeaders.set(base, count);
       headers.push(count === 1 ? base : `${base}_${count}`);

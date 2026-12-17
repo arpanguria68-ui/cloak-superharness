@@ -97,7 +97,12 @@ export function jsonlAudit(file: string, maxBytes = 20 * 1024 * 1024): (r: Audit
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
   return (r) => {
     try {
+      // another process may have rotated it just now: that must not cost this line
       if (fs.existsSync(file) && fs.statSync(file).size > maxBytes) fs.renameSync(file, `${file}.1`);
+    } catch (err) {
+      console.error("[swaparang-mcp] audit rotation failed:", (err as Error).message);
+    }
+    try {
       fs.appendFileSync(file, JSON.stringify(r) + "\n", { mode: 0o600 });
     } catch (err) {
       console.error("[swaparang-mcp] audit write failed:", (err as Error).message);
@@ -531,7 +536,7 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
    * rules are rarely "sure" about a name column, so "probable" must count too.
    */
   function refusal(p: ColumnProfile, r: ColumnRule, modelFlagged = false): string | null {
-    if (r.concept && !ontology.concepts[r.concept]) return `unknown type "${r.concept}"`;
+    if (r.concept && !Object.hasOwn(ontology.concepts, r.concept)) return `unknown type "${r.concept}"`;
     if (opts.allowKeepSensitive) return null;
     const base = ontology.concepts[p.concept]?.handling ?? "replace";
     const enforced = effectiveHandling(p.concept, base) !== base;
@@ -752,7 +757,7 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
     for (let i = 0; i < pre.tables.length; i++) {
       const t = pre.tables[i];
       let profiles = profilesFor(t);
-      const unsure = () => profiles.filter((p) => p.action !== "auto" && !savedRules(t)[p.name]);
+      const unsure = () => profiles.filter((p) => p.action !== "auto" && !Object.hasOwn(savedRules(t), p.name));
       if (opts.askUncertain && unsure().length > 0 && !opts.schemaStore?.get(t.headers)) {
         const asked = await elicitRules(t, name, "uncertain");
         if (asked) profiles = profilesFor(t);
@@ -762,7 +767,7 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
       const csv = serializeToCsv(out.columns.map((c) => c.name), out.cloakedRows);
       parts.push(renderSheet(name, wanted[i].sheetName, csv, out.cloakedRows.length, wanted[i].rows.length));
       if (fromUser || fromModel) parts.push(`[Swaparang column rules: ${fromUser} set by the user, ${fromModel} from the local model]`);
-      const open = unsure().filter((p) => !columnRules[p.name]);
+      const open = unsure().filter((p) => !Object.hasOwn(columnRules, p.name));
       const scanned = open.filter((p) => p.action === "ignore").map((p) => p.name);
       const probable = open.filter((p) => p.action !== "ignore").map((p) => `${p.name} as ${labelFor(p.concept)}`);
       if (scanned.length > 0 || probable.length > 0) {

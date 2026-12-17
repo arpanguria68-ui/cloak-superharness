@@ -212,7 +212,7 @@ export function mountMcpHttp(app: Express, deps: McpHttpDeps): { sessions: () =>
       const st = fs.statSync(path.join(dir, d.name));
       return { name: d.name, bytes: st.size, modified: st.mtime.toISOString() };
     });
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD, files: 1 } }).single("file");
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD, files: 1, fields: 0 } }).single("file");
 
   for (const prefix of ["/v1", "/openai/v1"]) {
     app.get(`${prefix}/workspace/files`, fileRoute((_k, dir, _req, res) => {

@@ -7049,3 +7049,69 @@ test("130. Second step at sign-in: standard codes, used once, guesses slowed dow
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("131. Columns named after JavaScript's own properties are kept and hidden like any other", async () => {
+  const { parseDelimitedText, parseJsonData, parseXmlData, parseSqlInsertDump } = await import("../src/formats.js");
+  const { SwaparangEngine } = await import("../src/engine.js");
+  const text = "Call Meera Nair on 9845011223";
+  const direct = (n: string) => ({ sheetName: "t", headers: ["id", n], rows: [JSON.parse(`{"id":"1","${n}":"${text}"}`)] });
+  for (const n of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "prototype"]) {
+    const tables = [parseDelimitedText(`id,${n}\n1,${text}\n`), parseJsonData(`[{"id":"1","${n}":"${text}"}]`), parseXmlData(`<rows><row><id>1</id><${n}>${text}</${n}></row></rows>`), parseSqlInsertDump(`INSERT INTO t (id, ${n}) VALUES (1, '${text}');`), direct(n)];
+    for (const [i, table] of tables.entries()) {
+      const out = await new SwaparangEngine(new SwaparangState({ salt: "own" })).cloakTable(table);
+      const name = n === "__proto__" ? "proto" : n;
+      const cell = Object.getOwnPropertyDescriptor(out.cloakedRows[0], name)?.value;
+      assert.match(String(cell), /^Call /, `${n} ${i}: ${cell}`); // scanned as text, not taken for a column with a rule
+      assert.ok(!JSON.stringify([out.cloakedRows, out.payload]).match(/Meera|9845011223/), `${n} ${i}`);
+      assert.notEqual(out.columns.find((c) => c.name === name)?.method, "user-rule");
+    }
+  }
+  assert.equal(({} as Record<string, unknown>).id, undefined);
+});
+
+test("132. An upload is one file and nothing else, and one client can't try names without end", async () => {
+  const { app } = createApp({ auth: "off", salt: "up", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const send = (fields: string[], file: boolean) => {
+    const form = new FormData();
+    for (const f of fields) form.append(f, "x");
+    if (file) form.append("file", new Blob(["Name,Email\nMeera Nair,meera@example.in\n"]), "a.csv");
+    return fetch(`${base}/api/ingest`, { method: "POST", body: form });
+  };
+  try {
+    assert.equal((await send([], true)).status, 200);
+    // this one used to keep the whole server busy for seconds
+    const t0 = performance.now();
+    assert.ok((await send(["a[0]", "a[99999999]", "a[k]"], false)).status >= 400);
+    assert.ok(performance.now() - t0 < 1000, `${performance.now() - t0} ms`);
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+
+    const tries = [];
+    for (let i = 0; i < 70; i++) tries.push((await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: `name-${i}`, password: "x" }) })).status);
+    assert.ok(tries.slice(0, 50).every((s) => s === 401) && tries.includes(429), tries.join());
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("133. A damaged workbook is refused and leaves no copy of its sheets in the temp folder", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const crypto = await import("node:crypto");
+  const { writeXlsxBuffer, parseXlsxStreaming, parseXlsxBuffer } = await import("../src/formats.js");
+  const rows = Array.from({ length: 4000 }, (_, i) => ({ Name: `Person ${i}`, Note: crypto.randomBytes(1200).toString("base64") }));
+  const good = await writeXlsxBuffer([{ sheetName: "People", headers: ["Name", "Note"], rows }]);
+  assert.ok(good.length > 4 * 1024 * 1024, `${good.length}`); // big enough for the streaming reader
+  const left = () => fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith(`tmp-${process.pid}-`));
+  // one that is fine is read whole while another one fails beside it
+  const [bad, ok] = await Promise.allSettled([parseXlsxStreaming(good.subarray(0, Math.floor(good.length * 0.9))), parseXlsxStreaming(good)]);
+  assert.equal(bad.status, "rejected");
+  assert.ok(ok.status === "fulfilled" && ok.value[0].rows.length === 4000 && ok.value[0].rows[3999].Note === rows[3999].Note);
+  await assert.rejects(parseXlsxBuffer(good.subarray(0, Math.floor(good.length * 0.9))));
+  assert.ok(left().length > 0); // the case this is about
+  for (let i = 0; i < 100 && left().length > 0; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(left(), []);
+});

@@ -5,6 +5,7 @@ import { encodePayload, encodeTexts, encodeValue } from "./encoder.js";
 import { effectiveHandling } from "./compliance.js";
 import { inferIndianStatePrefix } from "./fakes.js";
 import { generaliseValue } from "./identifiers.js";
+import { columnKey } from "./text-util.js";
 import { sampleRows, streamArrowChunks } from "./stream.js";
 import { ColumnProfile, ColumnRule, EncodedPayload, ReviewItem, Row, SheetTable } from "./types.js";
 
@@ -57,13 +58,18 @@ export class SwaparangEngine {
       columnRules?: Record<string, ColumnRule>;
     }
   ): Promise<SwaparangSheetResult> {
+    // a table handed over as JSON hasn't been through the file parsers (formats.ts)
+    if (table.headers.includes("__proto__")) {
+      const headers = table.headers.map(columnKey);
+      table = { ...table, headers, rows: table.rows.map((r) => Object.fromEntries(table.headers.map((h, i) => [headers[i], Object.hasOwn(r, h) ? r[h] : null]))) };
+    }
     const sample = sampleRows(table.rows, 60);
     const columns = classifyColumns(table.headers, sample, {
       enableHybridSemantic: opts?.enableHybridSemantic ?? false
     });
-    const rules = opts?.columnRules ?? {};
+    const rules = new Map(Object.entries(opts?.columnRules ?? {})); // a Map: a column may be called "constructor"
     for (const c of columns) {
-      const r = rules[c.name];
+      const r = rules.get(c.name);
       if (r) applyRuleToProfile(c, r);
     }
     const colByName = new Map(columns.map((c) => [c.name, c]));
@@ -158,7 +164,7 @@ export class SwaparangEngine {
             continue;
           }
 
-          const rule = rules[h];
+          const rule = rules.get(h);
           if (rule) {
             if (rule.action === "keep") outRow[h] = rawVal;
             else if (rule.action === "remove") outRow[h] = "[SUPPRESSED]";
@@ -206,7 +212,7 @@ export class SwaparangEngine {
         // Second pass: FreeText columns (using pre-seeded vault from pass 1!)
         for (const h of table.headers) {
           const profile = colByName.get(h)!;
-          if (profile.concept !== "FreeText" || rules[h]) continue;
+          if (profile.concept !== "FreeText" || rules.has(h)) continue;
           const rawVal = row[h];
           if (rawVal === null || rawVal === undefined || String(rawVal).trim() === "") {
             outRow[h] = rawVal ?? null;

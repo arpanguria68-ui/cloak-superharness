@@ -170,7 +170,8 @@ export function createApp(opts?: {
       res.status(429).json({ error: "Too many requests. Wait a minute and try again." });
     });
   }
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
+  // one file and no other form fields: multer builds objects from field names, and a crafted name can stall the server
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 0 } });
 
   const state = new SwaparangState({
     salt: opts?.salt,
@@ -762,7 +763,13 @@ export function createApp(opts?: {
     }
   });
 
-  app.post("/api/auth/login", (req, res) => {
+  // Checking a password is slow on purpose, and the lock below counts per name: this also limits one client trying many names
+  const loginLimiter = new RequestLimiter(60);
+  app.post("/api/auth/login", (req, res, next) => {
+    if (loginLimiter.allow(req.ip || "unknown")) return next();
+    res.setHeader("Retry-After", "60");
+    res.status(429).json({ error: "Too many sign-in attempts. Wait a minute and try again." });
+  }, (req, res) => {
     const body = req.body as { username?: unknown; password?: unknown; code?: unknown };
     const username = typeof body.username === "string" ? body.username.trim().slice(0, 64) : "";
     const password = typeof body.password === "string" ? body.password.slice(0, 200) : "";

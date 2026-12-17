@@ -37,3 +37,9 @@ export function parenGroups(s: string): string[] {
 export function logSafe(s: string, max = 300): string {
   return s.slice(0, max).replace(/[\u0000-\u001f\u007f]/g, " ");
 }
+
+/**
+ * A column name as a row's property. "__proto__" is the one name JavaScript doesn't store as given:
+ * the whole column would silently go missing, so it gets another.
+ */
+export const columnKey = (name: string): string => (name === "__proto__" ? "proto" : name);
