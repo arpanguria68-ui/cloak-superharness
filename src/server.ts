@@ -45,6 +45,7 @@ import { mountGateway } from "./gateway.js";
 import { checkLmStudioHealth, mockAllowed, pickPlaygroundModel, providerConfigError } from "./providers.js";
 import { LangfuseConfig, LangSmithConfig, ProviderConfig, SheetTable, VariantId } from "./types.js";
 import { runVariant1 } from "./variants/variant1.js";
+import { hashRecovery, matchCode, newRecoveryCodes, newSecret, qrPath, setupUri, sixDigits } from "./two-step.js";
 import { GUEST_COOKIE, GuestStore, guestEndpointError, turnstileFromEnv, verifyTurnstile, type TurnstileConfig, guestModeFromEnv, guestPricesFromEnv, runWithGuestService, type GuestSession } from "./guest.js";
 import { runVariant2 } from "./variants/variant2.js";
 import { runVariant3 } from "./variants/variant3.js";
@@ -272,6 +273,10 @@ export function createApp(opts?: {
     const existing = userStore.findByName(process.env.SWAPARANG_ADMIN_USER);
     if (existing && existing.role === "admin") {
       userStore.setPassword(existing.id, process.env.SWAPARANG_ADMIN_PASSWORD);
+      if (existing.twoStep) {
+        userStore.setTwoStep(existing.id, undefined);
+        console.warn(`[swaparang] SWAPARANG_ADMIN_RESET: the second step of "${existing.username}" was turned off. Set it up again after signing in.`);
+      }
       console.warn(`[swaparang] SWAPARANG_ADMIN_RESET: password for admin "${existing.username}" set from SWAPARANG_ADMIN_PASSWORD. Remove SWAPARANG_ADMIN_RESET now.`);
     } else if (!existing) {
       userStore.create({ username: process.env.SWAPARANG_ADMIN_USER, password: process.env.SWAPARANG_ADMIN_PASSWORD, role: "admin" });
@@ -340,6 +345,7 @@ export function createApp(opts?: {
   // Sign-ins live next to the accounts file, so a restart or deploy does not sign everyone out
   const sessions = new SessionStore(usersPath ? path.join(path.dirname(usersPath), "sessions.json") : undefined);
   const throttle = new LoginThrottle();
+  const codeThrottle = new LoginThrottle(60 * 60_000);
   const LOCAL_ADMIN: SessionUser = { id: "local", username: "local", role: "admin" };
   const userOf = (res: Response): SessionUser => res.locals.user as SessionUser;
   const requireAdmin = (_req: Request, res: Response, next: NextFunction) => {
@@ -353,7 +359,19 @@ export function createApp(opts?: {
     const token = readCookie(req.headers.cookie, SESSION_COOKIE);
     const found = userStore.get(sessions.userId(token) ?? "");
     const user = found?.disabled ? undefined : found;
-    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}), ...(user.mustChangePassword ? { mustChangePassword: true } : {}) } : undefined;
+    return user ? { id: user.id, username: user.username, role: user.role, ...(user.oidc ? { via: "sso" as const } : {}), ...(user.mustChangePassword ? { mustChangePassword: true } : {}), ...(user.twoStep ? { twoStep: true, recoveryLeft: user.twoStep.recovery.length } : {}) } : undefined;
+  };
+  /** The second step of someone whose password was right. Says what went wrong, or nothing when the code was. */
+  const secondStepError = (userId: string, code: unknown): { status: number; error: string } | undefined => {
+    // only the short codes can be guessed, so a lock never shuts out someone holding a recovery code
+    const wait = hashRecovery(code) ? 0 : codeThrottle.lockedFor(userId);
+    if (wait > 0) return { status: 429, error: `Too many wrong codes. Try again in ${wait > 90 ? `${Math.ceil(wait / 60)} minutes` : `${wait} s`}, or use a recovery code.` };
+    if (userStore.useSecondStep(userId, code, (enc) => gatewayStore.decrypt(enc))) {
+      codeThrottle.succeed(userId);
+      return undefined;
+    }
+    codeThrottle.fail(userId);
+    return { status: 401, error: "That code isn't right, or it was used already. Wait for the next one and try again." };
   };
   const startSession = (req: Request, res: Response, userId: string) => {
     res.setHeader("Set-Cookie", sessionCookie(sessions.create(userId), req.secure));
@@ -745,7 +763,7 @@ export function createApp(opts?: {
   });
 
   app.post("/api/auth/login", (req, res) => {
-    const body = req.body as { username?: unknown; password?: unknown };
+    const body = req.body as { username?: unknown; password?: unknown; code?: unknown };
     const username = typeof body.username === "string" ? body.username.trim().slice(0, 64) : "";
     const password = typeof body.password === "string" ? body.password.slice(0, 200) : "";
     const wait = throttle.lockedFor(username);
@@ -765,6 +783,17 @@ export function createApp(opts?: {
       return;
     }
     throttle.succeed(username);
+    if (user.twoStep) {
+      if (typeof body.code !== "string" || !body.code.trim()) {
+        res.status(401).json({ needsCode: true, error: "Enter the code from your authenticator app." });
+        return;
+      }
+      const wrong = secondStepError(user.id, body.code);
+      if (wrong) {
+        res.status(wrong.status).json({ needsCode: true, error: wrong.error });
+        return;
+      }
+    }
     startSession(req, res, user.id);
     res.json({ user: { id: user.id, username: user.username, role: user.role, ...(user.mustChangePassword ? { mustChangePassword: true } : {}) } });
   });
@@ -880,6 +909,90 @@ export function createApp(opts?: {
       res.json({ ok: true });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  // Second step at sign-in, for one's own account. Every change asks for the password again, and once it is
+  // on also for a code, so a borrowed browser session can't turn it on, off or read new recovery codes.
+  const pendingTwoStep = new Map<string, { secret: string; expires: number }>();
+  const ownAccount = (res: Response, body: { password?: unknown; code?: unknown }) => {
+    const u = userStore.get(userOf(res).id);
+    const no = (status: number, error: string) => void res.status(status).json({ error });
+    if (!u || u.oidc || !u.passwordHash) return no(400, "This account signs in through a provider. Turn on its second step there.");
+    const wait = throttle.lockedFor(u.username);
+    if (wait > 0) return no(429, `Too many failed attempts. Try again in ${wait} s.`);
+    if (typeof body.password !== "string" || !userStore.authenticate(u.username, body.password.slice(0, 200))) {
+      throttle.fail(u.username);
+      return no(400, "Password is wrong.");
+    }
+    throttle.succeed(u.username);
+    if (u.twoStep) {
+      const wrong = secondStepError(u.id, body.code);
+      // not 401: the page takes that for an ended session
+      if (wrong) return no(wrong.status === 401 ? 400 : wrong.status, wrong.error);
+    }
+    return u;
+  };
+  app.post("/api/auth/two-step/start", (req, res) => {
+    const u = ownAccount(res, req.body ?? {});
+    if (!u) return;
+    const secret = newSecret();
+    pendingTwoStep.set(u.id, { secret, expires: Date.now() + 10 * 60_000 });
+    res.setHeader("cache-control", "no-store");
+    res.json({ secret, qr: qrPath(setupUri(u.username, secret)) });
+  });
+  app.post("/api/auth/two-step/confirm", (req, res) => {
+    const me = userOf(res);
+    const p = pendingTwoStep.get(me.id);
+    if (!p || p.expires < Date.now()) {
+      pendingTwoStep.delete(me.id);
+      res.status(400).json({ error: "That took more than 10 minutes. Start again.", restart: true });
+      return;
+    }
+    const code = sixDigits(req.body?.code);
+    const step = code && matchCode(p.secret, code);
+    if (!step) {
+      res.status(400).json({ error: "That code doesn't match. Check that your phone's clock is set automatically, then try the next code." });
+      return;
+    }
+    pendingTwoStep.delete(me.id);
+    const recovery = newRecoveryCodes();
+    userStore.setTwoStep(me.id, { secretEnc: gatewayStore.encrypt(p.secret), lastStep: step, recovery: recovery.map((c) => hashRecovery(c)!) });
+    sessions.revokeUser(me.id, readCookie(req.headers.cookie, SESSION_COOKIE));
+    res.setHeader("cache-control", "no-store");
+    res.json({ ok: true, recovery });
+  });
+  app.post("/api/auth/two-step/recovery", (req, res) => {
+    const u = ownAccount(res, req.body ?? {});
+    if (!u) return;
+    if (!u.twoStep) {
+      res.status(400).json({ error: "The second step is off." });
+      return;
+    }
+    const recovery = newRecoveryCodes();
+    userStore.setTwoStep(u.id, { ...u.twoStep, recovery: recovery.map((c) => hashRecovery(c)!) });
+    res.setHeader("cache-control", "no-store");
+    res.json({ ok: true, recovery });
+  });
+  app.post("/api/auth/two-step/off", (req, res) => {
+    const u = ownAccount(res, req.body ?? {});
+    if (!u) return;
+    userStore.setTwoStep(u.id, undefined);
+    res.json({ ok: true });
+  });
+  // someone else lost their phone and their recovery codes
+  app.post("/api/users/:id/two-step/off", requireAdmin, (req, res) => {
+    const id = String(req.params.id);
+    if (id === userOf(res).id) {
+      res.status(400).json({ error: "Turn off your own second step under your account, with your password and a code." });
+      return;
+    }
+    try {
+      userStore.setTwoStep(id, undefined);
+      sessions.revokeUser(id);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(404).json({ error: (err as Error).message });
     }
   });
 

@@ -158,7 +158,7 @@ export class GatewayStore {
     return !!this.filePath;
   }
 
-  private encrypt(plain: string): string {
+  encrypt(plain: string): string {
     if (!plain) return "";
     const iv = crypto.randomBytes(12);
     const c = crypto.createCipheriv("aes-256-gcm", this.secret, iv);
@@ -166,10 +166,10 @@ export class GatewayStore {
     return `v1:${iv.toString("base64")}:${c.getAuthTag().toString("base64")}:${body.toString("base64")}`;
   }
 
-  private decrypt(enc: string): string {
+  decrypt(enc: string): string {
     if (!enc) return "";
     const [v, iv, tag, body] = enc.split(":");
-    if (v !== "v1" || !iv || !tag || !body) throw new Error("Stored API key is unreadable.");
+    if (v !== "v1" || !iv || !tag || !body) throw new Error("Stored secret is unreadable.");
     const d = crypto.createDecipheriv("aes-256-gcm", this.secret, Buffer.from(iv, "base64"));
     d.setAuthTag(Buffer.from(tag, "base64"));
     return Buffer.concat([d.update(Buffer.from(body, "base64")), d.final()]).toString("utf8");

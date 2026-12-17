@@ -213,7 +213,8 @@ button.primary{background:#238636;border-color:#2ea043}.err{color:#f85149;min-he
       res.send(page("Sign in to Swaparang", `<h1>Sign in to Swaparang</h1><p><b>${esc(p.client.client_name)}</b> wants to use Swaparang on your behalf.</p>
 ${buttons}${buttons ? `<p style="text-align:center;margin:14px 0 6px">or with a Swaparang password</p>` : ""}
 <form id="f"><label for="u">Username</label><input id="u" autocomplete="username" required><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required>
-<p class="err" id="e"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
+<div id="cw" hidden><label for="c">Code from your authenticator app, or a recovery code</label><input id="c" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="40"></div>
+<p class="err" id="e" role="alert"></p><div class="row"><button class="${buttons ? "" : "primary"}" type="submit">Sign in</button></div></form>
 <script src="/oauth-login.js"></script>`));
       return;
     }

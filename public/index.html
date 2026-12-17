@@ -906,7 +906,7 @@
         </div>
       </section>
 
-      <section class="view" data-view="account" data-title="Users &amp; account" data-sub="Who can sign in, and your own password.">
+      <section class="view" data-view="account" data-title="Users &amp; account" data-sub="Who can sign in, and how you sign in.">
         <div class="narrow">
           <div class="card" id="accountCard" hidden>
             <div class="card-head">
@@ -955,6 +955,46 @@
               <div class="btn-row"><button id="pwChangeBtn" class="btn small primary">Change password</button></div>
               <div id="pwStatus" class="guard-status" role="status"></div>
             </details>
+            <details class="guard-add" id="twoStepBox" hidden>
+              <summary>Second step at sign-in: <span id="twoStepState">off</span></summary>
+              <p class="subtitle" id="twoStepInfo"></p>
+              <form id="twoStepForm">
+                <div class="grid-2">
+                  <div>
+                    <label class="field-label" for="tsPass">Current password</label>
+                    <input id="tsPass" type="password" maxlength="200" autocomplete="current-password" required />
+                  </div>
+                  <div id="tsCodeWrap">
+                    <label class="field-label" for="tsCode">Code from your app, or a recovery code</label>
+                    <input id="tsCode" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="40" />
+                  </div>
+                </div>
+                <div class="btn-row">
+                  <button class="btn small primary" type="submit" data-ts="start" id="tsStart">Set up</button>
+                  <button class="btn small" type="submit" data-ts="recovery" id="tsNewCodes">New recovery codes</button>
+                  <button class="btn small danger" type="submit" data-ts="off" id="tsOff">Turn off</button>
+                </div>
+              </form>
+              <form id="twoStepScan" hidden>
+                <p class="subtitle">Scan this with an authenticator app, such as Google Authenticator, Microsoft Authenticator or 2FAS. Then type the code it shows.</p>
+                <div class="ts-scan">
+                  <svg id="tsQr" role="img" aria-label="QR code for your authenticator app"></svg>
+                  <div>
+                    <div class="field-label">Can't scan it? Type this key into the app</div>
+                    <code id="tsSecret"></code>
+                    <label class="field-label" for="tsConfirm">6-digit code</label>
+                    <input id="tsConfirm" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required />
+                    <div class="btn-row"><button class="btn small primary" type="submit">Turn on</button><button class="btn small" type="button" id="tsCancel">Cancel</button></div>
+                  </div>
+                </div>
+              </form>
+              <div id="twoStepCodes" hidden>
+                <p class="subtitle"><b>Save these recovery codes now. They aren't shown again.</b> Each one works once in place of a code, if you lose your phone. Keep them in your password manager or on paper, not on that phone.</p>
+                <pre id="tsCodes"></pre>
+                <div class="btn-row"><button class="btn small" type="button" id="tsCopy">Copy</button><button class="btn small primary" type="button" id="tsSaved">I've saved them</button></div>
+              </div>
+              <div id="tsStatus" class="guard-status" role="status"></div>
+            </details>
           </div>
         </div>
       </section>
@@ -975,6 +1015,10 @@
       <div id="authConfirmWrap" hidden>
         <label class="field-label" for="authPass2">Repeat password</label>
         <input id="authPass2" type="password" autocomplete="new-password" maxlength="200" />
+      </div>
+      <div id="authCodeWrap" hidden>
+        <label class="field-label" for="authCode">Code from your authenticator app, or a recovery code</label>
+        <input id="authCode" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="40" />
       </div>
       <div id="authError" class="guard-error" role="alert"></div>
       <button id="authSubmit" class="btn primary" type="submit">Sign in</button>

@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { hashRecovery, matchCode, sixDigits } from "./two-step.js";
 
 /**
  * Local accounts for the workbench. Admins manage users and the organisation guardrails;
@@ -29,6 +30,8 @@ export interface User {
   disabled?: boolean;
   /** the password was set by an admin: the person picks their own before anything else works */
   mustChangePassword?: boolean;
+  /** second step at sign-in: the authenticator secret (encrypted), the last code's time step, hashes of unused recovery codes */
+  twoStep?: { secretEnc: string; lastStep: number; recovery: string[] };
 }
 
 export interface SessionUser {
@@ -39,9 +42,13 @@ export interface SessionUser {
   via?: "sso";
   /** signed in with a temporary password: only choosing a new one is allowed */
   mustChangePassword?: boolean;
+  /** a code is asked for at sign-in */
+  twoStep?: boolean;
+  /** unused recovery codes */
+  recoveryLeft?: number;
 }
 
-export type PublicUser = Omit<User, "passwordHash">;
+export type PublicUser = Omit<User, "passwordHash" | "twoStep">;
 
 const SCRYPT_KEYLEN = 32;
 const SCRYPT_OPTS = { N: 16384, r: 8, p: 1 };
@@ -99,8 +106,8 @@ export class UserStore {
     return this.users.length;
   }
 
-  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string; provider?: string } }> {
-    return this.users.map(({ passwordHash: _h, oidc, ...u }) => (oidc ? { ...u, sso: { email: oidc.email, provider: oidc.provider } } : u));
+  list(): Array<Omit<PublicUser, "oidc"> & { sso?: { email?: string; provider?: string }; twoStep?: boolean }> {
+    return this.users.map(({ passwordHash: _h, oidc, twoStep, ...u }) => ({ ...u, ...(twoStep ? { twoStep: true } : {}), ...(oidc ? { sso: { email: oidc.email, provider: oidc.provider } } : {}) }));
   }
 
   /** an admin sets a person's monthly call limit (0 = none) */
@@ -184,7 +191,7 @@ export class UserStore {
     const user: User = { id: `usr-${crypto.randomBytes(6).toString("hex")}`, username, role, passwordHash: hashPassword(password), createdAt: new Date().toISOString(), ...(opts.temporary ? { mustChangePassword: true } : {}) };
     this.users.push(user);
     this.persist();
-    const { passwordHash: _h, ...pub } = user;
+    const { passwordHash: _h, twoStep: _t, ...pub } = user;
     return pub;
   }
 
@@ -205,6 +212,39 @@ export class UserStore {
     // an account that signs in through a provider never types this password, so it can't be held up by it
     user.mustChangePassword = (opts.temporary && !user.oidc) || undefined;
     this.persist();
+  }
+
+  /** Turn the second step on (or replace its recovery codes), or off with undefined */
+  setTwoStep(id: string, twoStep: User["twoStep"]): void {
+    const user = this.get(id);
+    if (!user) throw new Error("User not found.");
+    user.twoStep = twoStep;
+    this.persist();
+  }
+
+  /** True for a right code, which is then used up. `open` decrypts the stored secret. */
+  useSecondStep(id: string, input: unknown, open: (enc: string) => string): boolean {
+    const t = this.get(id)?.twoStep;
+    if (!t) return false;
+    const code = sixDigits(input);
+    if (code) {
+      let secret: string;
+      try {
+        secret = open(t.secretEnc);
+      } catch {
+        console.warn("[swaparang] A second-step secret can't be decrypted (was SWAPARANG_GATEWAY_SECRET changed?). Recovery codes still work.");
+        return false;
+      }
+      const step = matchCode(secret, code, t.lastStep);
+      if (step === undefined) return false;
+      t.lastStep = step;
+    } else {
+      const hash = hashRecovery(input);
+      if (!hash || !t.recovery.includes(hash)) return false;
+      t.recovery = t.recovery.filter((h) => h !== hash);
+    }
+    this.persist();
+    return true;
   }
 
   private persist() {
@@ -313,7 +353,6 @@ export function readCookie(header: string | undefined, name: string): string | u
   return undefined;
 }
 
-/** Slows password guessing: after 5 failures a username is locked for a minute. */
 /** Requests per client per minute (fixed window), so one client can't flood the server. */
 export class RequestLimiter {
   private hits = new Map<string, { count: number; window: number }>();
@@ -333,8 +372,13 @@ export class RequestLimiter {
   }
 }
 
+/**
+ * Slows guessing: after 5 failures a name is locked for a minute. With `maxLockMs`, each further lock is
+ * twice as long up to that, until a success: six digits are few enough to guess at 5 a minute.
+ */
 export class LoginThrottle {
-  private fails = new Map<string, { count: number; until: number }>();
+  private fails = new Map<string, { count: number; until: number; locks: number }>();
+  constructor(private readonly maxLockMs = 60_000) {}
 
   lockedFor(username: string): number {
     const f = this.fails.get(username.toLowerCase());
@@ -343,10 +387,10 @@ export class LoginThrottle {
 
   fail(username: string): void {
     const key = username.toLowerCase();
-    const f = this.fails.get(key) ?? { count: 0, until: 0 };
+    const f = this.fails.get(key) ?? { count: 0, until: 0, locks: 0 };
     f.count++;
     if (f.count >= 5) {
-      f.until = Date.now() + 60_000;
+      f.until = Date.now() + Math.min(this.maxLockMs, 60_000 * 2 ** f.locks++);
       f.count = 0;
     }
     this.fails.set(key, f);
