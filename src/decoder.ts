@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { pathParts } from "./path-names.js";
 import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
 import { SwaparangState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
 import { computeSourceDigest, ENCODER_VERSION, verifyPayloadIntegrity } from "./encoder.js";
@@ -155,6 +156,16 @@ export function decodeText(
         restoredCount++;
       }
       start = out.indexOf(rec.fake, whole ? end : start + 1);
+    }
+  }
+  // 1a. Parts of a hidden path: the file's name alone, or the path with other slashes
+  for (const [fake, real] of pathParts(records, (s) => state.vault.isKnownReal(s))) {
+    for (let start = out.indexOf(fake); start >= 0; start = out.indexOf(fake, start + fake.length)) {
+      const end = start + fake.length;
+      if (inWord(out[start - 1]) || inWord(out[end]) || overlapsDec(start, end)) continue;
+      taken.fill(1, start, end);
+      decClaimed.push({ start, end, real });
+      restoredCount++;
     }
   }
   const sentinelToReal = new Map<string, string>();
