@@ -7226,6 +7226,14 @@ test("135. A hidden file path comes back in tool calls, with other slashes, and 
   }
   // JSON keeps its shape: numbers, spacing, quotes, and text that was cut off
   assert.equal(mapJsonStrings('{"a": 12345678901234567890, "b":"x\\\\y"', (v) => v.replace("x", 'q"')), '{"a": 12345678901234567890, "b":"q\\"\\\\y"');
+  assert.equal(mapJsonStrings(`{"a":"open ${fake}.xlsx`, back), '{"a":"open bankingbranch.xlsx', "cut off");
+  // very long unbroken text takes time in step with its length
+  const { hideKnownFileNames } = await import("../src/path-names.js");
+  assert.equal(hideKnownFileNames("see bankingbranch.xlsx.", state.vault), `see ${fake}.xlsx.`);
+  const began = performance.now();
+  for (const long of ["!".repeat(400_000), ".".repeat(400_000), "a.b".repeat(130_000)]) assert.equal(hideKnownFileNames(long, state.vault), long);
+  for (const long of ['"' + '\\"'.repeat(100_000), '"' + '\\"'.repeat(100_000) + "\\"]) assert.equal(mapJsonStrings(long, (v) => v), long);
+  assert.ok(performance.now() - began < 2000, "no slow searches");
 
   // the whole way, streamed, as DeepSeek Harness does it
   const upstream = http.createServer((req, res) => {

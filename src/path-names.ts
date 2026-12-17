@@ -39,7 +39,19 @@ export function pathParts(records: Iterable<Rec>, isReal: (s: string) => boolean
   return [...found].filter((p): p is [string, string] => p[1] !== null && !isReal(p[0])).sort((a, b) => b[0].length - a[0].length);
 }
 
-const FILE_NAME = /[^\s\\/:*?"'`<>|,;()[\]{}=]+\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/g;
+const WORD = /[^\s\\/:*?"'`<>|,;()[\]{}=]+/g;
+const MAX_NAME = 255;
+
+/** The longest known file name this word starts with ("report.xlsx" in "report.xlsx."), looking no further than a name can be long */
+function knownNameAt(word: string, map: Map<string, string>): string | undefined {
+  let found: string | undefined;
+  for (let dot = word.indexOf("."); dot >= 0 && dot < MAX_NAME; dot = word.indexOf(".", dot + 1)) {
+    const ext = /^\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/.exec(word.slice(dot, dot + 7))?.[0];
+    const name = ext && word.slice(0, dot + ext.length);
+    if (name && map.has(name)) found = name;
+  }
+  return found;
+}
 const cache = new WeakMap<Vault, { size: number; map: Map<string, string> }>();
 
 /**
@@ -61,11 +73,11 @@ export function hideKnownFileNames(text: string, vault: Vault, bare?: (fake: str
   }
   const { map } = hit;
   if (!map.size) return text;
-  return text.replace(FILE_NAME, (name, at: number) => {
-    const fake = map.get(name);
-    if (!fake) return name;
-    if (!bare) return fake;
-    return /[\\/]/.test(text[at - 1] ?? "") ? name : bare(fake);
+  return text.replace(WORD, (word, at: number) => {
+    const name = knownNameAt(word, map);
+    if (!name || (bare && /[\\/]/.test(text[at - 1] ?? ""))) return word;
+    const fake = map.get(name)!;
+    return (bare ? bare(fake) : fake) + word.slice(name.length);
   });
 }
 
@@ -74,12 +86,12 @@ export function hideKnownFileNames(text: string, vault: Vault, bare?: (fake: str
  * and matches nothing, and a value with a quote would break the JSON. Works on cut-off JSON too.
  */
 export function mapJsonStrings(json: string, change: (s: string) => string): string {
-  return json.replace(/"(?:[^"\\]|\\.)*"/gs, (lit) => {
+  return json.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)/gs, (lit) => {
     let s: string;
     try {
       s = JSON.parse(lit) as string;
     } catch {
-      return lit;
+      return change(lit); // cut off, or not quite JSON: read it as plain text
     }
     const out = change(s);
     return out === s ? lit : JSON.stringify(out);
