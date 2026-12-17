@@ -91,7 +91,9 @@ With the OCR sidecar running, Swaparang reads the text in every inline image bef
   apostrophes and lost accents. Prose that only mentions a document is never a sure match.
 - **Unclear images go to a local model.** Below the confidence threshold, a local model
   (`SWAPARANG_DOCUMENT_MODEL`, else `SWAPARANG_PLAYGROUND_MODEL`) is asked to pick a type; a type the text
-  shows no sign of counts half.
+  shows no sign of counts half. The model is loaded when the server starts and kept loaded. While it
+  can't answer, an image whose text shows some sign of a stricter type is refused with "try again"
+  (HTTP 503, `document_check_unavailable`); other images still go, cloaked.
 - **Being unsure which card it is doesn't let it through.** Two cards in one picture, or a card whose
   name is cut off, is blocked by its fields and issuer, without asking the model.
 - **The admin chooses what happens per type:** cloak and send, text only (the picture is

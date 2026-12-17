@@ -388,6 +388,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         try {
           r = await cloakImage(Buffer.from(String(src.data), "base64"), state, ctx.ocr, ctx.textModel, { documents: ctx.documents });
         } catch (e) {
+          if (e instanceof DocumentBlockedError && e.decision.retry) throw makeError(503, e.message, "api_error", "document_check_unavailable");
           if (e instanceof DocumentBlockedError) {
             (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
             throw makeError(422, e.message, "invalid_request_error", "document_blocked");

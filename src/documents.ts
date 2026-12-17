@@ -344,6 +344,21 @@ export function documentModelFromEnv(env = process.env): DocModel | undefined {
   return openAiDocumentModel({ baseUrl: base, model, timeoutMs: Number(env.SWAPARANG_DOCUMENT_MODEL_TIMEOUT_MS) || 20_000 });
 }
 
+/** The same model, loaded as the server starts (for a long-running server, not a one-off script) */
+export function startDocumentModel(env = process.env): DocModel | undefined {
+  const model = documentModelFromEnv(env);
+  const patient = documentModelFromEnv({ ...env, SWAPARANG_DOCUMENT_MODEL_TIMEOUT_MS: "300000" });
+  if (!model || !patient) return undefined;
+  const t0 = Date.now();
+  let told = false;
+  const load = async () => {
+    await patient("Invoice 1042\nTotal 310.00");
+    if (!told) console.log(`[swaparang] Document model ready after ${Math.round((Date.now() - t0) / 1000)} s`);
+    told = true;
+  };
+  return warmedDocumentModel(model, load, { onError: (e) => console.warn(`[swaparang] Document model not ready yet: ${e.message}`) });
+}
+
 export function openAiDocumentModel(opts: { baseUrl: string; model: string; apiKey?: string; timeoutMs?: number }): DocModel {
   const ids = DOC_TYPES.filter((t) => t.id !== "photo").map((t) => t.id);
   const list = DOC_TYPES.filter((t) => t.id !== "photo")
@@ -440,6 +455,44 @@ export function cachedDocumentModel(model: DocModel, opts: { max?: number; ttlMs
   };
 }
 
+/**
+ * Load the model when the server starts, and keep it loaded. The first question to a local model waits
+ * minutes for it to load, and a question that gives up early can cancel the loading too. Until it has
+ * answered once, a question waits at most `waitMs` and then fails, without being sent.
+ */
+export function warmedDocumentModel(
+  model: DocModel,
+  load: () => Promise<unknown>,
+  opts: { waitMs?: number; retryMs?: number; againMs?: number; onError?: (e: Error) => void } = {}
+): DocModel {
+  let ready = false;
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms).unref());
+  const loaded = (async () => {
+    for (let said = false; !ready; ) {
+      try {
+        await load();
+        ready = true;
+      } catch (e) {
+        if (!said) opts.onError?.(e as Error);
+        said = true;
+        await sleep(opts.retryMs ?? 15_000);
+      }
+    }
+  })();
+  // a local server unloads a model nobody asked for a day
+  setInterval(() => void (ready && load().catch(() => {})), opts.againMs ?? 12 * 3600_000).unref();
+  return async (text) => {
+    if (!ready) {
+      // not unref'd: someone is waiting for this answer
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([loaded, new Promise<void>((r) => (timer = setTimeout(r, opts.waitMs ?? 20_000)))]);
+      clearTimeout(timer);
+      if (!ready) throw new Error("still loading");
+    }
+    return model(text);
+  };
+}
+
 /** Rules first; the model only when the rules aren't sure. A model that fails leaves the rules' answer. */
 export async function classifyDocument(text: string, opts: { model?: DocModel; minConfidence?: number; onError?: (e: Error) => void } = {}): Promise<DocClass> {
   const ruled = classifyByRules(text);
@@ -447,7 +500,7 @@ export async function classifyDocument(text: string, opts: { model?: DocModel; m
   if (ruled.confidence >= min || !opts.model || ruled.type === "photo") return ruled;
   try {
     const m = await opts.model(text);
-    if (!m) return ruled;
+    if (!m) throw new Error("no usable answer");
     // agreeing with the rules adds up; disagreeing, the surer one wins
     if (m.type === ruled.type) return { ...ruled, confidence: Math.round(Math.max(ruled.confidence, m.confidence) * 100) / 100, by: "model" };
     // a type the text shows no sign of: small models are confidently wrong here ("a note is a form"),
@@ -469,6 +522,8 @@ export interface DocDecision {
   unsure: boolean;
   /** for a block */
   message?: string;
+  /** blocked only because the model couldn't be asked just now: the same image may go later */
+  retry?: boolean;
 }
 
 /** Cards whose picture itself identifies someone: face, signature, QR code, machine-readable lines */
@@ -554,7 +609,25 @@ export function decideDocument(doc: DocClass, policy: DocPolicy): DocDecision {
   return { action, document: doc, unsure, message };
 }
 
-/** Classify an image's text and decide, with the policy as it is now */
+const STRICTER: Record<DocAction, number> = { cloak: 0, text: 1, block: 2 };
+
+/**
+ * The type the model could have named that the policy treats more strictly than `action`. Only a type
+ * the text shows some sign of can become sure (see classifyDocument), so a picture without any such
+ * sign doesn't depend on the model.
+ */
+function stricterType(text: string, action: DocAction, policy: DocPolicy): DocType | undefined {
+  const stricter = (id: string) => STRICTER[policy.actions[id] ?? "cloak"] > STRICTER[action];
+  const shown = scoreAll(text).find((x) => x.score > 0 && stricter(x.id));
+  if (shown) return TYPE_BY_ID.get(shown.id);
+  if (policy.minConfidence <= 0.5) return DOC_TYPES.find((t) => t.id !== "photo" && stricter(t.id)); // half of a sure answer is enough
+  return looksLikeCard(text) && stricter("national_id") ? TYPE_BY_ID.get("national_id") : undefined;
+}
+
+/**
+ * Classify an image's text and decide, with the policy as it is now. When the model is needed but can't
+ * be asked (loading, down, too slow), an image that could be of a stricter type is refused for now.
+ */
 export type DocumentGate = (text: string) => Promise<DocDecision>;
 
 export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onError?: (e: Error) => void): DocumentGate {
@@ -563,7 +636,13 @@ export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onErr
     // what the signs already refuse needs no model: quicker, and it holds when the model is down
     const ruled = decideDocument(classifyByRules(text), policy);
     if (ruled.action === "block" && (!ruled.unsure || policy.unsure !== "block")) return ruled;
-    return decideDocument(await classifyDocument(text, { model, minConfidence: policy.minConfidence, onError }), policy);
+    let failed = false;
+    const doc = await classifyDocument(text, { model, minConfidence: policy.minConfidence, onError: (e) => { failed = true; onError?.(e); } });
+    const decision = decideDocument(doc, policy);
+    const could = failed ? stricterType(text, decision.action, policy) : undefined;
+    if (!could) return decision;
+    const message = `This image wasn't sent: it may be of the type "${could.label}", and the check that tells can't run right now. Try again in a minute.`;
+    return { ...decision, action: "block", message, retry: true };
   };
 }
 
