@@ -78,6 +78,10 @@ With the OCR sidecar running, Swaparang reads the text in every inline image bef
   painted along the original angle, and the rest of the picture is left as it was.
 - **Text in images is cloaked.** Personal values found in the OCR text get the same stand-ins as
   in typed text, and the stand-ins are painted over the original values in the picture.
+- **Hindi is read too.** Each line also goes to a Devanagari reader. Names, addresses and numbers after
+  Hindi labels are hidden and get Hindi stand-ins, in pictures and in typed text; the labels stay.
+- **Faces are covered.** A face finder looks at every picture, also one without any text, and each face
+  becomes a plain grey figure. Nothing of it is left to sharpen or undo.
 - **Each image is classified first.** Weighted signs in the OCR text (titles, field labels,
   machine-readable lines, number formats) recognise 18 types from many countries: passports,
   national ID cards (CNI, DNI, Personalausweis, NRIC, Emirates ID...), Aadhaar, PAN, voter IDs,
@@ -100,7 +104,7 @@ With the OCR sidecar running, Swaparang reads the text in every inline image bef
   face, signature, QR code and names in a script the OCR can't read never leave.
 - A blocked image returns HTTP 422 `document_blocked` on the OpenAI and Anthropic routes.
 
-Not covered yet: faces and signatures in pictures that are not identity cards or cheques (photos, forms, medical reports), images sent as remote URLs, and images or PDFs through MCP tools.
+Not covered yet: signatures in pictures that are not identity cards or cheques (forms, medical reports), handwriting, faces turned far away or very small, names in scripts other than Latin and Devanagari, images sent as remote URLs, and images or PDFs through MCP tools.
 
 ### The gateway in your terminal: swaparang-gateway
 

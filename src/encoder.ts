@@ -6,6 +6,7 @@ import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { breathe } from "./limits.js";
+import { asciiDigits, detectHindiAddresses, detectHindiNames, hasHindi, insideHindiWord, isHindiCommon, sharesHindiWord } from "./hindi.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { detectStreetAddresses } from "./addresses.js";
 import { detectPaymentAddresses, detectRegexHits, LOOPBACK, looksLikeSecret } from "./regex.js";
@@ -26,8 +27,8 @@ export interface EncodeValueOpts {
 }
 
 function hasUsableSubstringOverlap(real: string, fake: string): boolean {
-  const cleanReal = real.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const cleanFake = fake.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const cleanReal = asciiDigits(real).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const cleanFake = asciiDigits(fake).toLowerCase().replace(/[^a-z0-9]/g, "");
   if (cleanReal.length < 4 || cleanFake.length < 4) {
     return cleanReal === cleanFake && cleanReal.length > 0;
   }
@@ -65,11 +66,11 @@ function leaksReal(real: string, fake: string, concept: string): boolean {
       return hasUsableSubstringOverlap(real.slice(0, at), fake.slice(0, fat));
     }
   }
-  return hasUsableSubstringOverlap(real, fake);
+  return hasUsableSubstringOverlap(real, fake) || sharesHindiWord(real, fake);
 }
 
 /** Lower-case words of a person name ("Meera  R. Iyer" -> ["meera", "r", "iyer"]) */
-const nameWords = (name: string): string[] => name.toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, "")).filter(Boolean);
+const nameWords = (name: string): string[] => name.toLowerCase().split(/\s+/).map((w) => w.replace(/[^\p{L}\p{M}]/gu, "")).filter(Boolean);
 
 /** The real name's words mapped to its stand-in's: first to first, last to last, middles by position */
 function nameWordMap(real: string, fake: string): Map<string, string> | null {
@@ -157,7 +158,7 @@ function nameFromKnownEmail(name: string, state: SwaparangState): string | null 
  *  would leave no stand-in names to pick from. */
 function reusesRealNameWord(fake: string, avoidWords?: Iterable<string>): boolean {
   if (!avoidWords) return false;
-  const avoid = new Set([...avoidWords].map((w) => w.toLowerCase().replace(/[^\p{L}]/gu, "")));
+  const avoid = new Set([...avoidWords].map((w) => w.toLowerCase().replace(/[^\p{L}\p{M}]/gu, "")));
   return nameWords(fake).some((w) => w.length >= 3 && avoid.has(w));
 }
 
@@ -286,7 +287,7 @@ function shortStandIn(word: string, owner: VaultRecord, parts: NameParts, state:
   const part = real[0].toLowerCase() === w ? fake[0] : real[real.length - 1].toLowerCase() === w ? fake[fake.length - 1] : "";
   const known = state.vault.getByReal(NAME_PART, word);
   if (known) return known.fake === part ? part : null;
-  if (parts.saved >= MAX_NAME_PARTS || !/^[A-Z][a-z]{2,}$/.test(part) || isNameStopword(part)) return null;
+  if (parts.saved >= MAX_NAME_PARTS || !/^(?:[A-Z][a-z]{2,}|[\u0900-\u0963\u0970-\u097F]{3,})$/.test(part) || isNameStopword(part)) return null;
   if (parts.fakeWords.get(part.toLowerCase()) !== 1 || parts.map.has(part.toLowerCase())) return null;
   if (state.vault.hasFake(part) || state.vault.isKnownReal(part) || textLower.includes(part.toLowerCase())) return null;
   state.vault.put(word, part, NAME_PART, "replace");
@@ -348,7 +349,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     matches++;
   }
   // Street addresses, whole, before a name in one ("Albert Road") is taken for a person
-  for (const a of detectStreetAddresses(working)) {
+  for (const a of [...detectHindiAddresses(working), ...detectStreetAddresses(working)]) {
     if (state.vault.hasFake(a.match) || claimed.some((c) => a.start < c.end && a.end > c.start)) continue;
     claimed.push({ start: a.start, end: a.end, fake: encodeValue(a.match, "StreetAddress", state) });
     matches++;
@@ -369,12 +370,16 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   //     vault entry ("Rahul") would split "Rahul Mehta" and leave the real surname uncloaked.
   //     Offline rules (honorifics, surnames, known first names, person cues). Names in prose belong
   //     to other people, so they're seeded by value (an existing PersonName entry is reused).
-  const detectedNames = detectPersonNames(working);
+  const hindiNames = detectHindiNames(working);
+  // full names first: a lone first name is then known to be theirs (1c), not somebody else's
+  const alone = hindiNames.filter((d) => !/\s/.test(d.match));
+  const detectedNames = [...hindiNames.filter((d) => /\s/.test(d.match)), ...alone, ...detectPersonNames(working)];
   const textNameWords = detectedNames.flatMap((d) => nameWords(d.match));
   for (const detected of detectedNames) {
     // Prefer a known PersonName inside the run ("Escalate Aarav Sharma" -> "Aarav Sharma") so the
     // fake matches the one the structured column already produced
     let hit = detected;
+    if (alone.includes(detected) && personNameParts(state).map.has(detected.match)) continue;
     if (!state.vault.getByReal("PersonName", hit.match)) {
       const words = [...hit.match.matchAll(/\S+/g)];
       // Only narrow to a multi-word known name; a lone surname entry ("Rao") must not split the run
@@ -427,7 +432,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     while ((m = rx.exec(working)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
-      if (!overlapsClaimed(start, end)) {
+      if (!overlapsClaimed(start, end) && !insideHindiWord(working, start, end)) {
         claimed.push({ start, end, fake: rec.fake });
         matches++;
       }
@@ -443,12 +448,12 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   const parts = personNameParts(state);
   if (parts.map.size > 0) {
     const inText = new Set(claimed.map((c) => c.fake));
-    for (const m of working.matchAll(/(?<![A-Za-z0-9_'])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g)) {
+    for (const m of working.matchAll(/(?<![A-Za-z0-9_'])[A-Z][a-z]{2,}(?![A-Za-z0-9_])|[\u0900-\u0963\u0970-\u097F]{3,}/g)) {
       const start = m.index!;
       const end = start + m[0].length;
       if (overlapsClaimed(start, end)) continue;
       const owners = parts.map.get(m[0].toLowerCase());
-      if (!owners || isNameStopword(m[0])) continue;
+      if (!owners || isNameStopword(m[0]) || isHindiCommon(m[0])) continue;
       const only = owners.length === 1 ? owners[0] : undefined;
       const inName = only !== undefined && insideLongerName(working, start, end, only.real.toLowerCase().endsWith(` ${m[0].toLowerCase()}`));
       const short = only && (inName || inText.has(only.fake) || opts?.namedInText?.has(only.fake)) ? shortStandIn(m[0], only, parts, state, workingLower) : null;
@@ -476,7 +481,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   if (
     trimmedWorking.length < 5 ||
     (!/[@:/.\-_=]/.test(trimmedWorking) &&
-      (trimmedWorking.match(/\d/g)?.length ?? 0) < 4 &&
+      (trimmedWorking.match(/[\d०-९]/g)?.length ?? 0) < 4 &&
       !/pass|pwd|secret|credential|login|key/i.test(trimmedWorking) &&
       !/[A-Za-z0-9+]{20,}/.test(trimmedWorking)) // long opaque runs may be tokens (e.g. "Bearer abc...")
   ) {
@@ -649,7 +654,8 @@ async function runOpenMasqRaw(
   // Only the candidate fakes present in the text (O(1) vs O(vaultSize))
   const omVault: OpenMasqVault = {};
   for (const rec of state.vault.findCandidateFakesForText(text)) {
-    omVault[rec.fake] = rec.real;
+    // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these
+    if (!hasHindi(rec.real)) omVault[rec.fake] = rec.real;
   }
   try {
     const res = await pseudonymize(text, {
@@ -779,7 +785,7 @@ async function encodeLongText(text: string, state: SwaparangState, opts?: { iden
   const sections = await sectionsOf(text, state);
   const namedInText = new Set<string>();
   for (const s of sections) {
-    const names = detectPersonNames(s);
+    const names = [...detectHindiNames(s).filter((d) => /\s/.test(d.match)), ...detectPersonNames(s)];
     const words = names.flatMap((d) => nameWords(d.match));
     for (const d of names) {
       if (!state.vault.getByReal("PersonName", d.match) && !knownAsOther(d.match, state)) encodeValue(d.match, "PersonName", state, { avoidNameWords: words });
@@ -818,7 +824,7 @@ function splitStandalone(text: string, value: string): string[] {
   const parts: string[] = [];
   let from = 0;
   for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + value.length)) {
-    if (/[\p{L}\p{N}]/u.test(text[at - 1] ?? "") || /[\p{L}\p{N}]/u.test(text[at + value.length] ?? "")) continue;
+    if (/[\p{L}\p{M}\p{N}]/u.test(text[at - 1] ?? "") || /[\p{L}\p{M}\p{N}]/u.test(text[at + value.length] ?? "")) continue;
     parts.push(text.slice(from, at));
     from = at + value.length;
   }

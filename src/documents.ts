@@ -2,7 +2,7 @@
 /**
  * What kind of document an image is, and whether it may go to an AI model at all.
  *
- * Cloaking an image replaces the text it can read. It can't touch a face photo, a signature, an
+ * Cloaking an image replaces the text it can read. It covers the faces it finds, but can't touch a signature, an
  * Aadhaar QR code (which holds the card's details) or a passport's machine-readable lines, so for an
  * identity card "cloaked" still leaks the person. The text the OCR read decides the type: clear
  * signs first, for documents worldwide and in their own languages (an issuing authority, a document's
@@ -52,7 +52,7 @@ export const DOC_TYPES: DocType[] = [
   { id: "invoice", label: "Invoice or receipt", hint: "Invoice, receipt, bill to, VAT / GSTIN / ABN; facture, Rechnung, factura, fattura", defaultAction: "cloak", why: "Mostly text, which is swapped" },
   { id: "form", label: "Form", hint: "Application, KYC or registration form, signature of applicant; formulaire, Antrag, solicitud", defaultAction: "cloak", why: "Typed text is swapped; choose Text only to keep signatures out" },
   { id: "other", label: "Screenshot or other document", hint: "Text that matches none of the above", defaultAction: "cloak", why: "Mostly text, which is swapped" },
-  { id: "photo", label: "Photo (no text)", hint: "The OCR found no text", defaultAction: "cloak", why: "Nothing to read, so nothing is replaced; block to keep photos of people out" }
+  { id: "photo", label: "Photo (no text)", hint: "The OCR found no text", defaultAction: "cloak", why: "Faces are covered; block to keep photos of people out altogether" }
 ];
 
 const TYPE_BY_ID = new Map(DOC_TYPES.map((t) => [t.id, t]));

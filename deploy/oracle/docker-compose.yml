@@ -295,7 +295,7 @@ services:
       resources:
         limits:
           cpus: "${OCR_CPUS:-2}"
-          memory: ${OCR_MEMORY:-1g}
+          memory: ${OCR_MEMORY:-2g}
 
   vllm:
     logging: *logging

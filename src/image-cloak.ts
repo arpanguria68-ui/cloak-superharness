@@ -5,8 +5,9 @@
  * it. The model reads "Name: Ritvik Garg" where the image said the real name, and the reply is
  * decoded like any other, so stand-ins in images and in text stay one person.
  *
- * Only text is handled: faces, signatures and photos on an ID card are not detected. A key still has
- * to allow images; with OCR set up those images are cloaked instead of passed through unchanged.
+ * Faces the sidecar finds are covered with a plain grey figure, also in a picture without any text.
+ * Signatures are not detected. A key still has to allow images; with OCR set up those images are
+ * cloaked instead of passed through unchanged.
  */
 import crypto from "node:crypto";
 import type { SwaparangState } from "./cache.js";
@@ -40,12 +41,16 @@ export interface ImageEdit {
   /** how much of the box, left and right, is only there because the value's place in its line is an
    *  estimate: the painter moves that side to the gap between words it finds there */
   slack?: [number, number];
+  /** a person's face: covered with a plain figure */
+  face?: true;
 }
 
 export interface OcrRead {
   width: number;
   height: number;
   lines: OcrLine[];
+  /** boxes around the faces in the picture (an older sidecar doesn't look for them) */
+  faces?: OcrLine["box"][];
   engine?: string;
   /** read before: this answer came from the cache, the OCR did not run */
   cached?: boolean;
@@ -76,7 +81,7 @@ export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined 
   return {
     async read(image) {
       const j = await post("/ocr", { image: image.toString("base64") });
-      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined, turn: Number(j.turn) || 0 };
+      return { width: Number(j.width), height: Number(j.height), lines: (j.lines as OcrLine[]) ?? [], faces: (j.faces as OcrLine["box"][]) ?? [], engine: typeof j.engine === "string" ? j.engine : undefined, turn: Number(j.turn) || 0 };
     },
     async crop(image, boxes, turn = 0) {
       const j = await post("/crop", { image: image.toString("base64"), boxes, turn });
@@ -163,13 +168,16 @@ export function changedSpan(real: string, cloaked: string): { start: number; end
   while (s < real.length - p && s < cloaked.length - p && real[real.length - 1 - s] === cloaked[cloaked.length - 1 - s]) s++;
   // start and end on word edges: a stand-in sharing a first letter with the real value
   // ("Ananya" -> "Aarav") would otherwise leave that letter of the real value showing
-  while (p > 0 && /[\p{L}\p{N}@._%+-]/u.test(real[p - 1])) p--;
-  while (s > 0 && /[\p{L}\p{N}@._%+-]/u.test(real[real.length - s])) s--;
+  while (p > 0 && /[\p{L}\p{M}\p{N}@._%+-]/u.test(real[p - 1])) p--;
+  while (s > 0 && /[\p{L}\p{M}\p{N}@._%+-]/u.test(real[real.length - s])) s--;
   return { start: p, end: real.length - s, text: cloaked.slice(p, cloaked.length - s) };
 }
 
 /** Rough width of a character in a proportional font, relative to an average one */
-function charWeight(c: string): number {
+function charWeight(c: string, i?: number, all?: string[]): number {
+  // Hindi vowel signs above and below a letter take no room; a letter joined to the next one takes half
+  if (/\p{Mn}/u.test(c)) return 0;
+  if (/\p{Mc}/u.test(c) || (i !== undefined && all?.[i + 1] === "\u094d")) return 0.5;
   if (/[ilj.,:;'!|\s()[\]]/.test(c)) return 0.45;
   if (/[ftrI1"-]/.test(c)) return 0.65;
   if (/[mwMW@]/.test(c)) return 1.45;
@@ -205,7 +213,7 @@ export function subBox(line: OcrLine, start: number, end: number, pad = 1.3): [n
 
 export interface ImageResult {
   image: Buffer;
-  /** values painted over */
+  /** values painted over, and faces covered */
   replaced: number;
   /** the image's text as the model will read it (stand-ins), for the trace */
   text: string;
@@ -306,7 +314,11 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
   const document = opts.documents ? await opts.documents(documentText(lines)) : undefined;
   if (document?.action === "block") throw new DocumentBlockedError(document);
   const textOnly = document?.action === "text";
-  if (!lines.length) return { image, replaced: 0, text: "", cached, document, textOnly };
+  const faces: ImageEdit[] = (read.faces ?? []).map((box) => ({ box, text: null, face: true }));
+  if (!lines.length) {
+    const hide = faces.length > 0 && !textOnly;
+    return { image: hide ? await ocr.render(image, faces, read.turn ?? 0) : image, replaced: hide ? faces.length : 0, text: "", cached, document, textOnly };
+  }
   // the text model sees the whole image's text at once (names without a cue, kinds from context)
   if (textModel) await textModel([{ text: lines.map((l) => l.text).join("\n"), typed: true }], state);
   const edits: ImageEdit[] = [];
@@ -333,6 +345,7 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
     return { image: textOnly ? image : await ocr.render(image, shown, read.turn ?? 0, true), replaced: edits.length, text, cached, document, textOnly };
   }
   if (textOnly) return { image, replaced: edits.length, text: out.join("\n"), cached, document, textOnly };
+  edits.push(...faces);
   if (!edits.length) return { image, replaced: 0, text: out.join("\n"), cached, document };
   return { image: await ocr.render(image, edits, read.turn ?? 0), replaced: edits.length, text: out.join("\n"), cached, document };
 }

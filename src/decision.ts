@@ -17,6 +17,7 @@
 import { fairTurns, type Turns } from "./fair-turn.js";
 import type { TextDetector, TextSpan } from "./text-model.js";
 import { breathe } from "./limits.js";
+import { hasHindi, hindiCandidates } from "./hindi.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { nameGender } from "@openmasq/redact";
 
@@ -439,9 +440,11 @@ function rankedSpans(input: string): Map<string, number> {
   }
   // words with letters beyond ASCII, with the next word when it is lower-case too ("zoë ångström-lindqvist")
   for (const m of text.matchAll(/(?<![\p{L}])(?<![\p{M}'’-](?=[\p{L}\p{M}'’-]))([\p{L}\p{M}'’-]*[^\x00-\x7F\s\p{P}\p{N}][\p{L}\p{M}'’-]*)(\s+[\p{Ll}\p{M}'’-]{2,})?/gu)) {
+    if (hasHindi(m[1])) continue; // below, in whole runs
     const next = m[2]?.trim();
     add(next && !STOP.has(next.toLowerCase()) ? `${m[1]} ${next}` : m[1]);
   }
+  for (const run of hindiCandidates(text)) add(run);
   // after a cue word: up to 3 words, stopping at the first stopword
   for (const m of text.matchAll(CUES)) {
     const run = text.slice(m.index! + m[0].length).match(/^[\p{L}\p{M}'’.-]+(?:[^\S\r\n]+[\p{L}\p{M}'’.-]+){0,2}/u)?.[0] ?? "";

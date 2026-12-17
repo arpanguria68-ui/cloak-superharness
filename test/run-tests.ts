@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { detectHindiAddresses } from "../src/hindi.js";
 import { AccessRequests } from "../src/access-requests.js";
 import { SwaparangState } from "../src/cache.js";
 import { SwaparangEngine } from "../src/engine.js";
@@ -6733,4 +6734,101 @@ test("124. An ID card an admin allows is redrawn: printed words and stand-ins on
   } finally {
     old.close();
   }
+});
+
+test("125. Hindi: names, addresses and numbers after Hindi labels are hidden, labels stay, and all comes back", async () => {
+  const hide = async (t: string) => {
+    const state = new SwaparangState({ salt: "hindi" });
+    const cloaked = (await encodeText(t, state)).cloaked;
+    return { cloaked, back: decodeText(cloaked, state).restored };
+  };
+  for (const [text, hidden, kept] of [
+    ["नाम: मीरा नायर\nपिता का नाम: सुरेश नायर\nपता: 42 शिव विहार, पुणे 411038\nव्यवसाय: अध्यापिका", ["मीरा", "सुरेश", "नायर", "शिव विहार", "411038"], ["नाम:", "पिता का नाम:", "पता:", "व्यवसाय: अध्यापिका"]],
+    ["खाता संख्या: 50100234567812\nमोबाइल नंबर 98450 21763", ["50100234567812", "98450 21763"], ["खाता संख्या:", "मोबाइल नंबर"]],
+    ["मेरा नाम राहुल वर्मा है और मेरा फ़ोन नंबर ९८४५०२१७६३ है।", ["राहुल", "वर्मा", "९८४५०२१७६३"], ["मेरा नाम", "है और मेरा फ़ोन नंबर"]],
+    ["श्रीमती कमला बागड़ी जी को सूचित करें।", ["कमला", "बागड़ी"], ["श्रीमती", "जी को सूचित करें।"]],
+    ["मकान नं. 7/B, आदर्श कॉलोनी, भोपाल में रहते हैं", ["7/B", "भोपाल"], ["में रहते हैं"]],
+    ["ठीक है, मेरा नंबर 998876655है", ["998876655"], ["मेरा नंबर"]],
+    ["नाम: Sunita Sharma", ["Sunita", "Sharma"], ["नाम:"]]
+  ] as Array<[string, string[], string[]]>) {
+    const { cloaked, back } = await hide(text);
+    for (const v of hidden) assert.ok(!cloaked.includes(v), `${v} left in: ${cloaked}`);
+    for (const v of kept) assert.ok(cloaked.includes(v), `${v} missing in: ${cloaked}`);
+    assert.equal(back, text);
+  }
+  const dob = await hide("जन्म तिथि: 14/08/1991");
+  assert.ok(dob.cloaked.startsWith("जन्म तिथि: ") && !dob.cloaked.includes("14/08"), dob.cloaked);
+
+  // ordinary sentences: nothing in them is anybody
+  for (const t of ["मुझे इसका पता नहीं है।", "सरकार ने नई योजना शुरू की और लोगों ने विश्वास जताया।", "2 किलो चावल बाजार से लाओ।", "बैंक का नाम: पंजाब नेशनल बैंक"]) assert.equal((await hide(t)).cloaked, t);
+
+  // a stand-in for a Hindi name is Hindi; a first name alone stays the same person; "राम" is not in "रामपुर"
+  const state = new SwaparangState({ salt: "hindi" });
+  const note = "इमरान शेख की रिपोर्ट ठीक है। इमरान को फ़ोन करें।";
+  const { cloaked } = await encodeText(note, state);
+  const first = state.vault.allRecords().find((r) => r.real === "इमरान शेख")!.fake.split(" ")[0];
+  assert.ok(/[ऀ-ॿ]/.test(first) && cloaked.includes(`${first} को फ़ोन`), cloaked);
+  assert.equal(decodeText(cloaked, state).restored, note);
+  encodeValue("राम", "PersonName", state);
+  assert.equal((await encodeText("रामपुर में बारिश हुई", state)).cloaked, "रामपुर में बारिश हुई");
+
+  // the local model is asked about unknown words in whole runs, not about everyday ones or labels
+  const { candidateSpans } = await import("../src/decision.js");
+  assert.deepEqual(candidateSpans("बैठक में फाल्गुनी दवेरा भी शामिल होंगी।\nव्यवसाय: अध्यापिका"), ["फाल्गुनी दवेरा"]);
+});
+
+test("126. Faces in a picture are covered, also without any text; an older OCR service still works", async () => {
+  const { cachedOcr, cloakImage } = await import("../src/image-cloak.js");
+  type Edit = { box: number[]; text: string | null; face?: true };
+  const face: [number, number, number, number] = [10, 10, 60, 70];
+  const run = async (lines: { text: string; box: [number, number, number, number] }[], faces?: (typeof face)[], documents?: Parameters<typeof cloakImage>[4]) => {
+    let drawn: Edit[] = [];
+    const ocr = cachedOcr({ read: async () => ({ width: 300, height: 200, lines, faces, turn: 90 }), render: async (_i, e) => { drawn = e as Edit[]; return Buffer.from("P"); } });
+    const r = await cloakImage(Buffer.from("I"), new SwaparangState({ salt: "face" }), ocr, undefined, documents);
+    return { r, drawn };
+  };
+  const photo = await run([], [face]);
+  assert.deepEqual(photo.drawn, [{ box: face, text: null, face: true }]);
+  // the gateway sends the repainted picture only when something was replaced
+  assert.ok(photo.r.replaced === 1 && photo.r.image.toString() === "P");
+
+  const line = (text: string) => [{ text, box: [0, 100, 200, 120] as [number, number, number, number] }];
+  const resume = await run(line("Name: Meera Nair"), [face]);
+  assert.ok(resume.r.replaced === 2 && resume.drawn.filter((e) => e.face).length === 1);
+  assert.equal((await run(line("Quarterly plan"), [face])).r.replaced, 1);
+
+  for (const faces of [undefined, []]) {
+    const none = await run([], faces);
+    assert.ok(none.r.replaced === 0 && none.r.image.toString() === "I");
+  }
+  // nothing of the picture is sent when the policy says text only
+  const { DEFAULT_DOC_POLICY, documentGate } = await import("../src/documents.js");
+  const text = await run([], [face], { documents: documentGate(() => ({ ...DEFAULT_DOC_POLICY, actions: { ...DEFAULT_DOC_POLICY.actions, photo: "text" } })) });
+  assert.ok(text.r.textOnly && text.drawn.length === 0);
+});
+
+test("127. Hindi: a value is never replaced inside a longer word, and the government is nobody", async () => {
+  const state = new SwaparangState({ salt: "hindi-words" });
+  encodeValue("परम नैनवाल", "PersonName", state);
+  encodeValue("राम", "PersonName", state);
+  const text = "परम्परागत जोखिम 1234 रुपये है, रामपुर में राम मिला। केंद्र सरकार और राज्य सरकार ने कहा। इसका नाम विमान पड़ा। https://example.com/a";
+  const { cloaked } = await encodeText(text, state);
+  for (const same of ["परम्परागत जोखिम 1234", "रामपुर में ", "केंद्र सरकार और राज्य सरकार ने कहा। इसका नाम विमान पड़ा।"]) assert.ok(cloaked.includes(same), cloaked);
+  assert.ok(!cloaked.includes("में राम मिला"), cloaked);
+  assert.equal(decodeText(cloaked, state).restored, text);
+  // nor is a stand-in found inside one in the reply
+  const fake = state.vault.getByReal("PersonName", "राम")!.fake;
+  assert.equal(decodeText(`${fake} और ${fake}ों`, state).restored, `राम और ${fake}ों`);
+});
+
+test("128. Hindi: long runs of spaces don't slow the address rules down", () => {
+  for (const gap of [" ", "\t"]) {
+    const run = gap.repeat(100_000);
+    for (const text of [`पता: 4 शिव कॉलोनी${run}x`, `मकान नंबर${run}`, `42 गांधी${run}!`, `42 गांधी नगर,${run}`]) {
+      const started = Date.now();
+      detectHindiAddresses(text);
+      assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+    }
+  }
+  assert.equal(detectHindiAddresses("42  गांधी नगर, जयपुर, राजस्थान 302015")[0]?.match, "42  गांधी नगर, जयपुर, राजस्थान 302015");
 });

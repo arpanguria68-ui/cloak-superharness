@@ -7,10 +7,13 @@ A text detector (RapidOCR: PP-OCR models on ONNX Runtime) runs first. The slant 
 says how far the picture is turned, so a card photographed sideways, upside down or at an angle is
 turned upright before it is read. OCR_ENGINE picks the readers: "mirage" (default: Cactus Mirage, to be
 fine-tuned, with the detector's own reading beside it, so a line one of them misses is still found) or
-"rapid" (the detector's reading only).
+"rapid" (the detector's reading only). Every line is also read by a Hindi (Devanagari) reader, which the
+main ones leave out, and a face finder (YuNet) looks for people.
 
-  POST /ocr     {"image": "<base64>"}  -> {"width", "height", "turn", "lines": [{"text", "box": [x0, y0, x1, y1], "score"}]}
-  POST /render  {"image": "<base64>", "turn": 0, "blank": false, "edits": [{"box": [x0, y0, x1, y1], "text": "stand-in" | null, "slack": [left, right]}]}
+  POST /ocr     {"image": "<base64>"}  -> {"width", "height", "turn", "lines": [{"text", "box": [x0, y0, x1, y1], "score"}],
+                                            "faces": [[x0, y0, x1, y1], ...]}
+  POST /render  {"image": "<base64>", "turn": 0, "blank": false, "edits": [{"box": [x0, y0, x1, y1], "text": "stand-in" | null, "slack": [left, right]}
+                                                                                            | {"box": [...], "face": true}]}
                                        -> {"image": "<base64 png>"}
   POST /crop    {"image": "<base64>", "turn": 0, "boxes": [[x0, y0, x1, y1], ...]}  -> {"crops": ["<base64 png>", ...]}
   GET  /health
@@ -31,43 +34,115 @@ cards, where a face, a signature or a QR code says who it is and no text reading
 
 An edit with text paints the box in the surrounding background colours and writes the stand-in in the
 original ink colour, so the model reads a consistent stand-in Swaparang can restore in the reply; an edit
-without text blacks the box out. Images and text are never logged or stored.
+without text blacks the box out, and one with "face" becomes a plain grey figure. Images and text are never logged or stored.
 """
-import base64, io, json, math, os, re, sys, tempfile, threading
+import base64, ctypes, io, json, math, os, re, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from rapidocr import RapidOCR
+from rapidocr.utils.process_img import get_rotate_crop_image
+from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
 MAX_BYTES = int(os.environ.get("OCR_MAX_BYTES", 20 * 1024 * 1024))
 MAX_PIXELS = int(os.environ.get("OCR_MAX_PIXELS", 40_000_000))
 FONT = os.environ.get("OCR_FONT", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 BOLD = os.environ.get("OCR_FONT_BOLD", FONT.replace("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"))
+# Devanagari letters join and reorder: they need their own font, and libfribidi for Pillow to shape them
+FONT_HINDI = os.environ.get("OCR_FONT_HINDI", "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf")
+HINDI_MODEL = os.environ.get("OCR_HINDI_MODEL", "/models/hindi.onnx")
+FACE_MODEL = os.environ.get("OCR_FACE_MODEL", "/models/face.onnx")
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 ENGINE = os.environ.get("OCR_ENGINE", "mirage").strip().lower()
 lock = threading.Lock()  # one OCR at a time: the engine uses every core it is given
 
 # as many threads as the container has processors: more of them only wait for each other
-_rapid = RapidOCR(params={"EngineConfig.onnxruntime.intra_op_num_threads": int(os.environ.get("OCR_THREADS", 2)),
-                          "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+THREADS = int(os.environ.get("OCR_THREADS", 2))
+_engine = {"EngineConfig.onnxruntime.intra_op_num_threads": THREADS, "EngineConfig.onnxruntime.inter_op_num_threads": 1}
+_rapid = RapidOCR(params=_engine)
+_hindi = RapidOCR(params={**_engine, "Rec.model_path": HINDI_MODEL, "Rec.lang_type": LangRec.DEVANAGARI,
+                          "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE})
+cv2.setNumThreads(THREADS)
+_faces = cv2.FaceDetectorYN.create(FACE_MODEL, "", (640, 640), 0.6, 0.3, 200)
+DEVANAGARI = re.compile(r"[\u0900-\u097f]")
 
 
 def bgr(img):
     return np.asarray(img)[:, :, ::-1]
 
 
-def detect(img):
-    """The detector's lines: text, score, box and the four corners (which carry the slant)"""
+def read_by(reader, piece):
     # every switch on every call: RapidOCR keeps the ones the last call used
-    r = _rapid(bgr(img), use_det=True, use_cls=True, use_rec=True)
+    r = reader(piece, use_det=False, use_cls=False, use_rec=True, text_score=0.0)
+    return ((r.txts or [""])[0] or "").strip(), float((r.scores or [0])[0] or 0)
+
+
+def read_line(piece):
+    """One line cut out of the picture, by both readers: text, score and the other reading. The main
+    reader leaves Hindi out of what it returns, often without a sign, so every line goes to both."""
+    text, score = read_by(_rapid, piece)
+    hindi, sure = read_by(_hindi, piece)
+    if len(DEVANAGARI.findall(hindi)) >= 2 and (sure >= 0.75 or sure > score):
+        return hindi, sure, text if score >= 0.8 else ""
+    return text, score, ""
+
+
+def detect(img):
+    """Where the lines are: their boxes, and the four corners (which carry the slant)"""
+    r = _rapid(bgr(img).copy(), use_det=True, use_cls=False, use_rec=False)
+    quads = [np.asarray(q, dtype=float) for q in (r.boxes if r.boxes is not None else [])]
+    return [{"box": [*q.min(0).tolist(), *q.max(0).tolist()], "quad": q} for q in quads]
+
+
+def read_lines(img, found):
+    """The detector's lines with their text and score; a line nothing could be read in is left out"""
+    a = bgr(img).copy()
     out = []
-    for quad, text, score in zip(r.boxes if r.boxes is not None else [], r.txts or [], r.scores or []):
-        q = np.asarray(quad, dtype=float)
-        if text.strip():
-            out.append({"text": text, "box": [*q.min(0).tolist(), *q.max(0).tolist()], "score": round(float(score), 3), "quad": q})
+    for l in found:
+        piece = get_rotate_crop_image(a, l["quad"].astype(np.float32))
+        text, score, alt = read_line(piece)
+        if score < 0.8:  # perhaps standing on its head: two cards in one picture, each its own way up
+            flipped = read_line(cv2.rotate(piece, cv2.ROTATE_180))
+            if flipped[1] > score:
+                text, score, alt = flipped
+        if text and score >= 0.5:
+            out.append({"text": text, "score": round(score, 3), **l, **({"alt": alt} if alt else {})})
     return out
+
+
+def find_faces(img):
+    """Boxes around the heads in an upright picture. A photo without writing can lie on its side, so the
+    picture is looked at all four ways up; once small for large faces, once large for small ones."""
+    found = []
+    w, h = img.size
+    for quarter in range(4):
+        a = np.ascontiguousarray(np.rot90(bgr(img), quarter))  # counter-clockwise
+        for side in (640, 1600) if quarter == 0 and max(w, h) > 640 else (640,):
+            k = min(1.0, side / max(a.shape[:2]))
+            small = cv2.resize(a, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else a
+            if min(small.shape[:2]) < 16:
+                continue
+            _faces.setInputSize((small.shape[1], small.shape[0]))
+            _, hits = _faces.detect(small)
+            for f in [] if hits is None else hits:
+                if f[14] < (0.6 if quarter == 0 else 0.8):
+                    continue
+                x0, y0, fw, fh = (float(v) / k for v in f[:4])
+                x1, y1 = x0 + fw, y0 + fh
+                # hair, ears and chin as well
+                x0, x1, y0, y1 = x0 - 0.3 * fw, x1 + 0.3 * fw, y0 - 0.4 * fh, y1 + 0.2 * fh
+                for left in range(quarter, 0, -1):  # back a quarter at a time
+                    side_w = w if left % 2 else h
+                    x0, y0, x1, y1 = side_w - y1, x0, side_w - y0, x1
+                found.append((float(f[14]), [max(0.0, x0), max(0.0, y0), min(float(w), x1), min(float(h), y1)]))
+    kept = []
+    for score, box in sorted(found, key=lambda f: -f[0]):
+        if box[2] > box[0] and box[3] > box[1] and all(overlap(box, k) < 0.5 for k in kept):
+            kept.append(box)
+    return kept
 
 
 if ENGINE == "rapid":
@@ -132,8 +207,8 @@ def upside_down(img, found):
             break
         piece = img.crop([int(v) for v in (max(0, l["box"][0] - 3), max(0, l["box"][1] - 3), l["box"][2] + 4, l["box"][3] + 4)])
         for flip in (False, True):
-            r = _rapid(bgr(piece.transpose(Image.Transpose.ROTATE_180) if flip else piece), use_det=False, use_cls=False, use_rec=True)
-            score = float(r.scores[0]) * min(1, len(r.txts[0].strip()) / 4) if r.txts and r.scores else 0.0
+            text, sure, _ = read_line(bgr(piece.transpose(Image.Transpose.ROTATE_180) if flip else piece).copy())
+            score = sure * min(1, len(text) / 4)
             if flip:
                 down += score
             else:
@@ -142,7 +217,7 @@ def upside_down(img, found):
 
 
 def upright(img):
-    """The degrees that bring the picture upright, the upright picture, and the detector's lines in it"""
+    """The degrees that bring the picture upright, the upright picture, and where its lines are"""
     found = detect(img)
     if not found:
         return 0, img, found
@@ -169,7 +244,7 @@ def combine(found, mirage):
     exactly, so its line stands and Mirage's different reading is kept as "alt"; a line only Mirage saw,
     or that the detector was unsure of, is Mirage's."""
     sure = [l for l in found if l["score"] >= 0.6]
-    out = [{"text": l["text"], "box": l["box"], "score": l["score"]} for l in sure]
+    out = [{k: v for k, v in l.items() if k != "quad"} for l in sure]
     for m in mirage:
         x0, y0, x1, y1 = m["box"]
         area = max(1.0, (x1 - x0) * (y1 - y0))
@@ -182,7 +257,7 @@ def combine(found, mirage):
             same["alt"] = m["text"]
     for l in found:
         if l["score"] < 0.6 and all(overlap(l["box"], k["box"]) < 0.4 for k in out):
-            out.append({"text": l["text"], "box": l["box"], "score": l["score"]})
+            out.append({k: v for k, v in l.items() if k != "quad"})
     return sorted(out, key=lambda l: (l["box"][1], l["box"][0]))
 
 
@@ -221,8 +296,10 @@ def load(b64: str) -> Image.Image:
 def ocr(img: Image.Image):
     with lock:
         turn, up, found = upright(img)
+        found = read_lines(up, found)
         lines = combine(found, read_mirage(up) if read_mirage else [])
-    return {"width": up.width, "height": up.height, "turn": turn, "engine": ENGINE, "lines": lines}
+        faces = find_faces(up)
+    return {"width": up.width, "height": up.height, "turn": turn, "engine": ENGINE, "lines": lines, "faces": faces}
 
 
 def edge_pixels(img):
@@ -292,23 +369,50 @@ def ink(a, box, paper):
 BOLD_STROKE = 0.12  # of the box height: regular faces measure under it, bold ones over
 
 
+def runs(text):
+    """The text in pieces of one script each: no font here has both"""
+    return re.findall(r"[\u0900-\u097f\u200c\u200d]+(?:\s+[\u0900-\u097f\u200c\u200d]+)*|[^\u0900-\u097f\u200c\u200d]+", text)
+
+
 def lettering(text, w, h, colour, bold):
     """The stand-in as a picture that fits w x h: as tall as the writing it replaces, narrowed up to a
     third before it is made smaller"""
-    path = BOLD if bold and os.path.exists(BOLD) else FONT
+    latin = BOLD if bold and os.path.exists(BOLD) else FONT
+    pieces = runs(text)
     size = max(7, int(h * 0.68))
     while True:
-        f = ImageFont.truetype(path, size)
-        l, t, r, b = f.getbbox(text)
-        tall = sum(f.getmetrics())
+        fonts = [ImageFont.truetype(FONT_HINDI if DEVANAGARI.search(p) else latin, size) for p in pieces]
+        x, spots, boxes = 0.0, [], []
+        for p, f in zip(pieces, fonts):
+            l, t, r, b = f.getbbox(p, anchor="ls")
+            spots.append(x)
+            boxes.append((x + l, t, x + r, b))
+            x += f.getlength(p)
+        l, t, r, b = min(v[0] for v in boxes), min(v[1] for v in boxes), max(v[2] for v in boxes), max(v[3] for v in boxes)
         if size <= 7 or ((r - l) * 0.67 <= w and b - t <= h):
             break
         size -= 1
-    pic = Image.new("L", (max(1, r - l + 2), tall), 0)
-    ImageDraw.Draw(pic).text((1 - l, 0), text, font=f, fill=255)
+    up, down = max(f.getmetrics()[0] for f in fonts), max(f.getmetrics()[1] for f in fonts)
+    base, tall = max(up, math.ceil(-t)), max(up, math.ceil(-t)) + max(down, math.ceil(b))
+    pic = Image.new("L", (max(1, math.ceil(r - l) + 2), tall), 0)
+    draw = ImageDraw.Draw(pic)
+    for p, f, at in zip(pieces, fonts, spots):
+        heavy = 1 if bold and DEVANAGARI.search(p) and size >= 16 else 0  # the Hindi font has no bold
+        draw.text((at + 1 - l, base), p, font=f, fill=255, anchor="ls", stroke_width=heavy)
     if pic.width > w:
         pic = pic.resize((max(1, w), tall), Image.Resampling.LANCZOS)
-    return pic, (t + b) / 2
+    return pic, base + (t + b) / 2
+
+
+def hide_face(img, box):
+    """A plain grey head and shoulders in place of a face: nothing of it is left to sharpen or undo"""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    patch = Image.new("RGB", (w, h), (205, 208, 212))
+    draw = ImageDraw.Draw(patch)
+    draw.ellipse((w * 0.28, h * 0.14, w * 0.72, h * 0.62), fill=(150, 155, 162))
+    draw.ellipse((w * 0.08, h * 0.68, w * 0.92, h * 1.5), fill=(150, 155, 162))
+    img.paste(patch, (x0, y0))
 
 
 def crop(img: Image.Image, boxes, pad=4):
@@ -331,12 +435,16 @@ def paint(img: Image.Image, edits):
     mask = Image.new("L", img.size, 0)
     w, h = img.size
     before = np.asarray(img).copy()  # colours come from the picture as it was, not from earlier edits
-    for e in edits:
+    for e in sorted(edits, key=lambda e: e.get("face") is True):  # faces last: no other edit draws over them
         x0, y0, x1, y1 = (int(round(v)) for v in e["box"])
         x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
         if x1 <= x0 or y1 <= y0:
             continue
         text = e.get("text")
+        if e.get("face") is True:
+            mask.paste(255, (x0, y0, x1, y1))
+            hide_face(img, (x0, y0, x1, y1))
+            continue
         if not text:
             mask.paste(255, (x0, y0, x1, y1))
             img.paste((0, 0, 0), (x0, y0, x1, y1))
@@ -403,6 +511,15 @@ def render(img: Image.Image, edits, turn=0, blank=False):
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def give_back():
+    """Return freed memory to the system. Every picture is another size, and the holes they leave in the
+    heap added up to the container's whole limit after a few hundred"""
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError, TypeError):  # not glibc
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):  # no request log: paths only, but keep the sidecar silent
         pass
@@ -419,6 +536,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {"ok": True}) if self.path == "/health" else self.reply(404, {"error": "not found"})
 
     def do_POST(self):
+        try:
+            self.work()
+        finally:
+            give_back()
+
+    def work(self):
         try:
             n = int(self.headers.get("content-length", 0))
             if n > MAX_BYTES * 2:
