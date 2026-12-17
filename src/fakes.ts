@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { asciiDigits, hindiDigits, hindiFake } from "./hindi.js";
 import crypto from "node:crypto";
 import { applyLayout, generaliseToYear, identifierFake, internationalPhoneFake, ipv6Fake, postcodeFake } from "./identifiers.js";
 import { resolvePools } from "./pools.js";
@@ -153,7 +154,11 @@ export function generateFakeForConcept(
   ctx: FakeContext,
   attempt = 0
 ): string {
+  // a number written in Devanagari digits gets its stand-in in them too
+  if (/[०-९]/.test(ctx.realValue)) return hindiDigits(generateFakeForConcept(concept, seed, { ...ctx, realValue: asciiDigits(ctx.realValue) }, attempt));
   const b = seededHashBytes(seed, attempt);
+  const inHindi = hindiFake(concept, ctx.realValue, (n, at) => seededInt(b, at, n), attempt);
+  if (inHindi) return inHindi;
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   const digits = (count: number, off = 0): string => {
     let out = "";

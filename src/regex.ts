@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { asciiDigits, englishLabels } from "./hindi.js";
 import { profileEnabled } from "./compliance.js";
 import { IDENTIFIER_PATTERNS } from "./identifiers.js";
 import { RegexHit } from "./types.js";
@@ -292,14 +293,17 @@ function nextMatch(spec: PatternSpec, text: string): RegExpExecArray | null {
   return null;
 }
 
-export function detectRegexHits(text: string): RegexHit[] {
-  if (!text || typeof text !== "string") return [];
+export function detectRegexHits(source: string): RegexHit[] {
+  if (!source || typeof source !== "string") return [];
+  // Hindi: digits are read as 0-9 (same positions), and field labels in English by the rules that need one
+  const text = asciiDigits(source);
+  const labelled = englishLabels(text);
   const rawHits: RegexHit[] = [];
 
   for (const spec of PATTERNS) {
     if (spec.profiles && !profileEnabled(spec.profiles)) continue;
     // keyword-gated detectors: skip the scan entirely when the keyword is nowhere in the text
-    if (spec.context && !contextAnywhere(spec.context).test(text)) continue;
+    if (spec.context && !contextAnywhere(spec.context).test(labelled)) continue;
     spec.regex.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = nextMatch(spec, text)) !== null) {
@@ -313,7 +317,7 @@ export function detectRegexHits(text: string): RegexHit[] {
       if (spec.real && !spec.real(matched)) continue;
       if (spec.context) {
         const at = groupIdx ? groupIdx[0] : m.index;
-        if (!spec.context.test(text.slice(Math.max(0, at - CONTEXT_WINDOW), at))) continue;
+        if (!spec.context.test(englishLabels(text.slice(Math.max(0, at - CONTEXT_WINDOW), at)))) continue;
       }
       // a loopback address (localhost, 127.x) is the same on every machine: nothing to hide
       if ((spec.concept === "Url" || spec.concept === "IpAddress") && LOOPBACK.test(matched)) continue;
@@ -329,7 +333,7 @@ export function detectRegexHits(text: string): RegexHit[] {
       const start = groupIdx ? groupIdx[0] : m.index + (m[0].length - m[0].trimStart().length);
       rawHits.push({
         concept: spec.concept,
-        match: matched,
+        match: source.slice(start, start + matched.length),
         start,
         end: start + matched.length,
         confidence,

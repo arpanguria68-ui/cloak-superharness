@@ -29,7 +29,7 @@ export function stripDigitsPunct(token: string): string {
 }
 
 function extractAlnumTokens(text: string): string[] {
-  return text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
+  return text.toLowerCase().match(/[a-z0-9]{3,}|[\u0900-\u0963\u0970-\u097F]{3,}/g) ?? [];
 }
 
 /** Vault file format 2: scrypt-derived key with per-file salt; header bound as GCM AAD. */

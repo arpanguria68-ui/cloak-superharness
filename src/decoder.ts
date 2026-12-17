@@ -2,6 +2,7 @@
 import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
 import { SwaparangState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
 import { computeSourceDigest, ENCODER_VERSION, verifyPayloadIntegrity } from "./encoder.js";
+import { hasHindi, insideHindiWord, isHindiCommon } from "./hindi.js";
 import { isNameStopword } from "./names.js";
 import { detectRegexHits } from "./regex.js";
 import { DecodePayloadResult, DecodeValueResult, EncodedPayload, Row } from "./types.js";
@@ -97,7 +98,7 @@ function namePartMap(records: Iterable<VaultRecordLike>): Map<string, string> {
   }
   const map = new Map<string, string>();
   for (const [f, reals] of found) {
-    if (reals.size === 1 && !realParts.has(f) && !isNameStopword(f)) map.set(f, [...reals][0]);
+    if (reals.size === 1 && !realParts.has(f) && !isNameStopword(f) && !isHindiCommon(f)) map.set(f, [...reals][0]);
   }
   return map;
 }
@@ -147,7 +148,7 @@ export function decodeText(
     if (!rec.fake || rec.fake.startsWith("[")) continue;
     for (let start = out.indexOf(rec.fake); start >= 0; ) {
       const end = start + rec.fake.length;
-      const whole = !inWord(out[start - 1]) && !inWord(out[end]);
+      const whole = !inWord(out[start - 1]) && !inWord(out[end]) && !insideHindiWord(out, start, end);
       if (whole && !overlapsDec(start, end)) {
         taken.fill(1, start, end);
         decClaimed.push({ start, end, real: rec.real });
@@ -174,7 +175,7 @@ export function decodeText(
   const parts = fakeNameParts(state);
   const scoped = opts?.context ? contextNameParts(state, opts.context) : undefined;
   if (parts.size > 0 || scoped?.size) {
-    out = out.replace(/(?<![A-Za-z0-9_])[A-Z][a-z]{2,}(?![A-Za-z0-9_])/g, (w) => {
+    out = out.replace(/(?<![A-Za-z0-9_])[A-Z][a-z]{2,}(?![A-Za-z0-9_])|[\u0900-\u0963\u0970-\u097F]{3,}/g, (w) => {
       const real = parts.get(w.toLowerCase()) ?? scoped?.get(w.toLowerCase());
       if (!real) return w;
       restoredCount++;
@@ -190,7 +191,7 @@ export function decodeText(
       const unredacted = sections
         .map((s) => {
           const omVault: OpenMasqVault = {};
-          for (const rec of sections.length > 1 ? state.vault.findCandidateFakesForText(s) : records) if (rec.concept !== NAME_PART) omVault[rec.fake] = rec.real;
+          for (const rec of sections.length > 1 ? state.vault.findCandidateFakesForText(s) : records) if (rec.concept !== NAME_PART && !hasHindi(rec.fake)) omVault[rec.fake] = rec.real;
           return unredactReply(s, omVault);
         })
         .join("");
