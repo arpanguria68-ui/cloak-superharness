@@ -16,7 +16,7 @@ import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type G
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
-import { fetchUpstream } from "./upstream-fetch.js";
+import { matchModel, postWithModel, upstreamModels } from "./model-names.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
@@ -403,17 +403,11 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
     try {
       const { conn } = authenticate(req);
       const { base, headers } = upstream(conn);
-      let ids: string[] = [];
-      try {
-        const r = await fetchUpstream(`${base}/models`, { headers, signal: AbortSignal.timeout(5000) });
-        if (r.ok) {
-          const j = (await r.json()) as { data?: Array<{ id?: string }> };
-          ids = (j.data ?? []).map((m) => String(m.id ?? "")).filter(Boolean);
-        }
-      } catch {
-        // upstream unreachable: fall back to the configured model
-      }
-      if (conn.defaultModel && !ids.includes(conn.defaultModel)) ids.unshift(conn.defaultModel);
+      const ids = await upstreamModels(base, headers);
+      // apps often take the first one: the configured model, by the id the service knows it by
+      const first = matchModel(conn.defaultModel, ids) ?? conn.defaultModel;
+      if (first && !ids.includes(first)) ids.unshift(first);
+      else if (first !== conn.defaultModel) ids.unshift(...ids.splice(ids.indexOf(first), 1));
       // Anthropic SDKs / Claude Code ask with an anthropic-version header and expect Anthropic's shape
       if (req.headers["anthropic-version"]) {
         res.json({ data: ids.map((id) => ({ type: "model", id, display_name: id, created_at: "1970-01-01T00:00:00Z" })), has_more: false, first_id: ids[0] ?? null, last_id: ids[ids.length - 1] ?? null });
@@ -559,8 +553,11 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       });
       const timeout = setTimeout(() => abort.abort(), 10 * 60_000);
       let up: globalThis.Response;
+      let hint: string | undefined;
       try {
-        up = await fetchUpstream(`${base}/chat/completions`, { method: "POST", headers, body: JSON.stringify(outBody), signal: abort.signal });
+        const r = await postWithModel(conn.id, `${base}/chat/completions`, base, headers, outBody, abort.signal);
+        ({ up, hint } = r);
+        if (call) call.model = r.model;
       } catch (err) {
         clearTimeout(timeout);
         throw new GatewayError(502, `Couldn't reach ${conn.name}: ${(err as Error).message}`, "upstream_error");
@@ -576,7 +573,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         } catch {
           // not JSON
         }
-        throw new GatewayError(up.status >= 500 ? 502 : up.status, `${conn.name}: ${msg}`, "upstream_error");
+        throw new GatewayError(up.status >= 500 ? 502 : up.status, `${conn.name}: ${hint ? `${hint} (${msg.trim()})` : msg}`, "upstream_error");
       }
 
       // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")

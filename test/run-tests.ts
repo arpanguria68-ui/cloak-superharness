@@ -7115,3 +7115,89 @@ test("133. A damaged workbook is refused and leaves no copy of its sheets in the
   for (let i = 0; i < 100 && left().length > 0; i++) await new Promise((r) => setTimeout(r, 100));
   assert.deepEqual(left(), []);
 });
+
+test("134. A model named the way a website shows it reaches the model, and an unknown one is explained", async () => {
+  const http = await import("node:http");
+  const LIST = ["vendor/tiny-embed", "thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-small"];
+  const asked: string[] = [];
+  const seen: Array<Record<string, unknown>> = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      if (req.url === "/v1/models") return void res.setHeader("content-type", "application/json").end(JSON.stringify({ data: LIST.map((id) => ({ id })) }));
+      const body = JSON.parse(raw);
+      asked.push(body.model);
+      // NVIDIA's answer to a model it doesn't know
+      if (!/inkling-2-(mini|small)$/.test(body.model)) return void res.writeHead(404, { "content-type": "text/plain" }).end("404 page not found\n");
+      seen.push(body);
+      const last = body.messages.filter((m: { role: string }) => m.role === "user").map((m: { content: unknown }) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content))).join(" ");
+      if (!body.stream) return void res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `Got: ${last}` } }] }));
+      res.setHeader("content-type", "text/event-stream");
+      const send = (o: unknown) => res.write(`data: ${JSON.stringify(o)}\n\n`);
+      for (const part of `Got: ${last}`.match(/[\s\S]{1,4}/g) ?? []) send({ choices: [{ index: 0, delta: { content: part } }] });
+      send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"notes.txt\"}" } }] } }] });
+      send({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] });
+      send({ choices: [], usage: { prompt_tokens: 3, completion_tokens: 4, total_tokens: 7 } });
+      res.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "names", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  let key = "";
+  const call = (method: string, url: string, body?: unknown) =>
+    fetch(base + url, { method, headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  try {
+    const shown = "thinkingmachines/Inkling 2 Mini";
+    const con = await (await call("POST", "/api/gateway/connections", { kind: "custom", name: shown, baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: shown })).json();
+    key = (await (await call("POST", "/api/gateway/keys", { name: "harness", connectionId: con.connection.id })).json()).secret;
+
+    // the list offers only names that work, the configured one first
+    const ids = (await (await call("GET", "/v1/models")).json()).data.map((m: { id: string }) => m.id);
+    assert.deepEqual(ids, ["thinkingmachines/inkling-2-mini", "vendor/tiny-embed", "thinkingmachines/inkling-2-small"]);
+
+    // a turn as DeepSeek Harness sends it: streamed, with tools, a model note and a time note
+    const turn = {
+      model: shown, stream: true, stream_options: { include_usage: true }, store: false, max_completion_tokens: 200,
+      messages: [
+        { role: "system", content: "You are a coding agent." },
+        { role: "user", content: `[model changed: the session continues with ${shown}]` },
+        { role: "user", content: "hello, write to meera.nair@example.in" },
+        { role: "user", content: "Time sampled while preparing turn 1, step 1: 2026-12-17T23:10:00+05:30[Asia/Calcutta]" }
+      ],
+      tools: [{ type: "function", function: { name: "read_file", description: "Read a file", strict: false, parameters: { type: "object", properties: { path: { type: "string" } } } } }]
+    };
+    const r = await call("POST", "/v1/chat/completions", turn);
+    const sse = await r.text();
+    assert.equal(r.status, 200, sse);
+    const chunks = sse.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)));
+    assert.match(chunks.map((c) => c.choices?.[0]?.delta?.content ?? "").join(""), /meera\.nair@example\.in/);
+    assert.ok(chunks.some((c) => c.choices?.[0]?.delta?.tool_calls?.[0]?.function?.name === "read_file"));
+    assert.ok(chunks.some((c) => c.usage?.total_tokens === 7) && sse.includes("data: [DONE]"));
+    assert.ok(!JSON.stringify(seen).includes("meera.nair"), "the retried request is the cloaked one");
+    assert.equal((seen[0].tools as unknown[]).length, 1);
+    assert.deepEqual(asked, [shown, "thinkingmachines/inkling-2-mini"]);
+
+    // remembered: no second try; the configured model and the Anthropic route work too
+    asked.length = 0;
+    assert.equal((await call("POST", "/v1/chat/completions", { ...turn, stream: false })).status, 200);
+    assert.equal((await call("POST", "/v1/chat/completions", { model: "default", messages: [{ role: "user", content: "hi" }] })).status, 200);
+    assert.equal((await call("POST", "/v1/messages", { model: "thinkingmachines/Inkling 2 Small", max_tokens: 20, messages: [{ role: "user", content: "hi" }] })).status, 200);
+    assert.deepEqual(asked, ["thinkingmachines/inkling-2-mini", "thinkingmachines/inkling-2-mini", "thinkingmachines/Inkling 2 Small", "thinkingmachines/inkling-2-small"]);
+
+    const why = async (model: string) => {
+      const x = await call("POST", "/v1/chat/completions", { model, messages: [{ role: "user", content: "hi" }] });
+      return `${x.status} ${(await x.json()).error.message}`;
+    };
+    assert.match(await why("tello"), /^404 .*no model called "tello"/);
+    assert.match(await why("thinkingmachines/inkling"), /^404 .*no model called/, "a part of a name is not a match");
+    assert.match(await why("vendor/tiny-embed"), /^404 .*on its model list, but/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
