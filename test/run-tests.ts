@@ -6832,3 +6832,72 @@ test("128. Hindi: long runs of spaces don't slow the address rules down", () => 
   }
   assert.equal(detectHindiAddresses("42  गांधी नगर, जयपुर, राजस्थान 302015")[0]?.match, "42  गांधी नगर, जयपुर, राजस्थान 302015");
 });
+
+test("129. While the document model can't answer, only a picture that could be of a stricter type waits", async () => {
+  const { classifyByRules, decideDocument, documentGate, warmedDocumentModel, cachedDocumentModel, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  const { cloakImage, DocumentBlockedError } = await import("../src/image-cloak.js");
+  const NOTE = "Team lunch on Friday\nBring your own plates";
+  const WEAK = "Passport\nMEERA NAIR"; // one weak sign: the rules alone would send it
+  const weak = classifyByRules(WEAK);
+  assert.ok(weak.confidence < DEFAULT_DOC_POLICY.minConfidence, JSON.stringify(weak));
+  assert.equal(decideDocument(weak, DEFAULT_DOC_POLICY).action, "cloak");
+
+  for (const broken of [async () => { throw new Error("timeout"); }, async () => undefined]) {
+    const gate = documentGate(() => DEFAULT_DOC_POLICY, broken as never);
+    const held = await gate(WEAK);
+    assert.deepEqual([held.action, held.retry], ["block", true]);
+    assert.match(held.message!, /Try again/);
+    const note = await gate(NOTE);
+    assert.deepEqual([note.action, note.retry], ["cloak", undefined]);
+  }
+  // an admin who lets every type through has nothing to wait for; a server without a model neither
+  const open = { ...DEFAULT_DOC_POLICY, actions: Object.fromEntries(Object.keys(DEFAULT_DOC_POLICY.actions).map((k) => [k, "cloak" as const])) };
+  assert.equal((await documentGate(() => open, async () => { throw new Error("down"); })(WEAK)).action, "cloak");
+  assert.equal((await documentGate(() => DEFAULT_DOC_POLICY)(WEAK)).action, "cloak");
+
+  // loading fails once, then works: a question asked meanwhile is not sent early, and is not remembered as failed
+  let finish = () => {};
+  let loads = 0;
+  let asked = 0;
+  const load = () => (++loads === 1 ? Promise.reject(new Error("refused")) : new Promise<void>((r) => (finish = r)));
+  const model = warmedDocumentModel(async () => (asked++, { type: "passport", confidence: 0.9 }), load, { waitMs: 30, retryMs: 1 });
+  const gate = documentGate(() => DEFAULT_DOC_POLICY, cachedDocumentModel(model));
+  const ocr = { read: async () => ({ lines: WEAK.split("\n").map((text, i) => ({ text, score: 1, box: [0, i * 20, 100, i * 20 + 18] as [number, number, number, number] })), engine: "t" }), render: async (b: Buffer) => b };
+  await assert.rejects(cloakImage(Buffer.from("I"), new SwaparangState({ salt: "wait" }), ocr as never, undefined, { documents: gate }), (e: unknown) => e instanceof DocumentBlockedError && e.decision.retry === true);
+  assert.equal(asked, 0);
+  const waiting = warmedDocumentModel(async () => ({ type: "other", confidence: 0.9 }), () => new Promise<void>((r) => setTimeout(r, 20)), { waitMs: 5000 });
+  assert.equal((await waiting(NOTE))?.type, "other"); // ready within the wait
+  finish();
+  await new Promise((r) => setTimeout(r, 5));
+  const sure = await gate(WEAK);
+  assert.deepEqual([sure.action, sure.retry, sure.document.type], ["block", undefined, "passport"]);
+  assert.equal(asked, 1);
+
+  // what an app sees, in both request formats: "try again" (503), and nothing reached the provider
+  let reached = 0;
+  const upstream = http.createServer((_req, res) => { reached++; res.end("{}"); });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "wait", gatewayPath: null, guardrailsPath: null, usersPath: null, rulesPath: null, ocr: ocr as never, documentModel: async () => { throw new Error("down"); } });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const post = async (url: string, body: unknown, headers: Record<string, string> = {}) =>
+    fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}${url}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  try {
+    const keyFor = async (kind: string) => {
+      const con = await (await post("/api/gateway/connections", { kind, name: kind, baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "sk-up-0000", defaultModel: "m" })).json();
+      return (await (await post("/api/gateway/keys", { name: kind, connectionId: con.connection.id, allowImages: true })).json()).secret as string;
+    };
+    const data = Buffer.from("I").toString("base64");
+    const chat = await post("/v1/chat/completions", { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${data}` } }] }] }, { authorization: `Bearer ${await keyFor("custom")}` });
+    const claude = await post("/v1/messages", { model: "m", max_tokens: 10, messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] }, { "x-api-key": await keyFor("anthropic"), "anthropic-version": "2023-06-01" });
+    for (const r of [chat, claude]) {
+      const text = await r.text();
+      assert.equal(r.status, 503, text);
+      assert.match(text, /Try again in a minute/);
+    }
+    assert.equal(reached, 0);
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});

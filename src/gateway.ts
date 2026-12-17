@@ -511,6 +511,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           try {
             r = await runFor(key.owner, () => cloakImage(im.data, state, ocr, textModel, { documents: deps.documents }));
           } catch (e) {
+            if (e instanceof DocumentBlockedError && e.decision.retry) throw new GatewayError(503, e.message, "document_check_unavailable", "document_check_unavailable");
             if (e instanceof DocumentBlockedError) {
               (mix.documents ??= []).push({ type: e.decision.document.type, action: "block", confidence: e.decision.document.confidence });
               throw new GatewayError(422, e.message, "invalid_request_error", "document_blocked");
