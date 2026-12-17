@@ -43,7 +43,8 @@
     "cors": "^2.8.5",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
-    "multer": "^1.4.5-lts.2",
+    "express-rate-limit": "^8.7.5",
+    "multer": "^2.5.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
