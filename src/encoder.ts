@@ -8,7 +8,7 @@ import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdent
 import { breathe } from "./limits.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { detectStreetAddresses } from "./addresses.js";
-import { detectRegexHits, LOOPBACK, looksLikeSecret } from "./regex.js";
+import { detectPaymentAddresses, detectRegexHits, LOOPBACK, looksLikeSecret } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
 
 // v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
@@ -351,6 +351,12 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   for (const a of detectStreetAddresses(working)) {
     if (state.vault.hasFake(a.match) || claimed.some((c) => a.start < c.end && a.end > c.start)) continue;
     claimed.push({ start: a.start, end: a.end, fake: encodeValue(a.match, "StreetAddress", state) });
+    matches++;
+  }
+  // Payment addresses, whole, before a remembered name in one ("meera" in meera.iyer@okhdfc)
+  for (const a of detectPaymentAddresses(working)) {
+    if (state.vault.hasFake(a.match) || claimed.some((c) => a.start < c.end && a.end > c.start)) continue;
+    claimed.push({ start: a.start, end: a.end, fake: encodeValue(a.match, "UPI", state, { identitySeed: opts?.identitySeed }) });
     matches++;
   }
   const emails = [...working.matchAll(EMAIL_SPAN)]

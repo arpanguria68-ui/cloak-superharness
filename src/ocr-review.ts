@@ -38,10 +38,10 @@ export function misreadSuspects(lines: OcrLine[], engine = "mirage", opts: Misre
 /** the OCR client, with doubtful lines sent to the review queue as they are read */
 export function withMisreadCapture(client: OcrClient, queue: ReviewQueue, opts: MisreadOptions = {}): OcrClient {
   if (!client.crop) return client;
-  const capture = async (image: Buffer, lines: OcrLine[], engine: string) => {
+  const capture = async (image: Buffer, lines: OcrLine[], engine: string, turn?: number) => {
     const picks = misreadSuspects(lines, engine, opts);
     if (!picks.length) return;
-    const crops = await client.crop!(image, picks.map((p) => p.line.box));
+    const crops = await client.crop!(image, picks.map((p) => p.line.box), turn);
     picks.forEach((p, k) => {
       if (crops[k]) queue.addOcr({ read: p.line.text, crop: crops[k], engine, score: p.line.score, why: p.why, alt: p.line.alt });
     });
@@ -52,7 +52,7 @@ export function withMisreadCapture(client: OcrClient, queue: ReviewQueue, opts: 
       const r = await client.read(image);
       // a copy of the lines: the caller may change its own
       const lines = r.lines.map((l) => ({ ...l, box: [...l.box] as OcrLine["box"] }));
-      void capture(image, lines, r.engine ?? "mirage").catch(() => undefined);
+      void capture(image, lines, r.engine ?? "mirage", r.turn).catch(() => undefined);
       return r;
     }
   };

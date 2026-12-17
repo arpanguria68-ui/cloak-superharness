@@ -112,6 +112,10 @@ export interface DocClass {
   by: "rules" | "model" | "none";
   /** the signs that were found (names of signs, never the values) */
   signals: string[];
+  /** every type whose own signs are strong, when more than one is (two cards in one picture) */
+  strong?: string[];
+  /** it has the fields of an identity card, whatever kind it is */
+  cardLike?: boolean;
 }
 
 type Sign = { name: string; rx: RegExp; w: number };
@@ -170,6 +174,9 @@ const SIGNS: Record<string, Sign[]> = {
   ],
   social_security: [
     { name: "Social security name", rx: /social\s+security|social\s+insurance\s+number|national\s+insurance\s+(?:number|no)|tax\s+file\s+number|steuer-?identifikationsnummer|\bsteuer-?id\b|codice\s+fiscale|num[ée]ro\s+de\s+s[ée]curit[ée]\s+sociale|n[úu]mero\s+de\s+(?:la\s+)?seguridad\s+social|burgerservicenummer|\bBSN\b|personnummer|henkilötunnus|\bPESEL\b|cadastro\s+de\s+pessoas\s+f[íi]sicas|\bCPF\b|\bTIN\s+card\b|\bNIE\b/i, w: 0.6 },
+    // the card's curved heading is often misread ("SocAL SECURIDY"); its sentence is not
+    { name: "Social security sentence", rx: /this\s+number\s+has\s+been\s+established\s+for/i, w: 0.6 },
+    { name: "Social security name, misread", rx: /\bs[o0]c(?!ial\s*security)\w{0,4}\s*secur/i, w: 0.4 },
     { name: "SSN shape", rx: /(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)/, w: 0.35 },
     { name: "UK NI shape", rx: /\b[A-CEGHJ-PR-TW-Z]{2}\s?\d{2}\s?\d{2}\s?\d{2}\s?[A-D]\b/, w: 0.3 },
     { name: "CPF shape", rx: /\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/, w: 0.35 },
@@ -177,6 +184,7 @@ const SIGNS: Record<string, Sign[]> = {
   ],
   health_insurance: [
     { name: "Health insurance name", rx: /health\s+(?:insurance|plan|card)|\bmedicare\b|\bmedicaid\b|european\s+health\s+insurance|\bEHIC\b|\bGHIC\b|krankenversicherung|versichertenkarte|gesundheitskarte|carte\s+vitale|tarjeta\s+sanitaria|tessera\s+sanitaria|cart[ãa]o\s+(?:do\s+)?SUS|zorgverzekering|ayushman|\bCGHS\b|\bECHS\b|mediclaim/i, w: 0.6 },
+    { name: "Medicare number", rx: /medicare\s+number|\b[1-9][AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d-?[AC-HJKMNP-RT-Y][AC-HJKMNP-RT-Y0-9]\d-?[AC-HJKMNP-RT-Y]{2}\d{2}\b/i, w: 0.3 },
     { name: "Member/group number", rx: /member\s+(?:id|no|number)|personal\s+identification\s+number|card\s+identification\s+number|subscriber\s+(?:id|no)|group\s+(?:no|number|#)|policy\s+(?:holder|no|number)|versichertennummer/i, w: 0.3 },
     { name: "Pharmacy codes", rx: /\bRx\s?(?:BIN|PCN|GRP)\b/i, w: 0.4 },
     { name: "NHS number", rx: /\bNHS\s+(?:no|number)\b|\b\d{3}\s\d{3}\s\d{4}\b.*\bNHS\b/i, w: 0.5 },
@@ -281,16 +289,43 @@ function scoreAll(text: string): { id: string; score: number; signals: string[] 
     .sort((a, b) => b.score - a.score);
 }
 
+/** What an identity card says about its holder, and who gave it out */
+const CARD_FIELDS: RegExp[] = [
+  /\bname\b|\bnom\b|\bnombre\b|नाम/i,
+  /father'?s?\s*name|\bs\/d\/w\s*of|\b[sdw]\/o\b|पिता/i,
+  /date\s*of\s*birth|\bdob\b|year\s*of\s*birth|जन्म/i,
+  /\bsignature\b|हस्ताक्षर/i,
+  /valid\s*(?:till|until|thru|upto)|date\s*of\s*(?:issue|expiry)|expir(?:y|es)/i,
+  /\baddress\b|पता/i,
+  /\b(?:sex|gender|nationality|blood\s*group|height)\b/i
+];
+const CARD_ISSUER = /go[vy](?:ernmen)?t\.?\s*of\s*[a-z]|issuing\s*authority|holder'?s?\s*signature|\brepublic\s*of\b|भारत\s*सरकार/i;
+/** A number that is the only thing on its line, with letters and digits: how a card prints its own */
+const CARD_NUMBER = /^\s*(?=[A-Z0-9 -]*\d[A-Z0-9 -]*\d[A-Z0-9 -]*\d)(?=[A-Z0-9 -]*[A-Z])[A-Z0-9][A-Z0-9 -]{6,18}[A-Z0-9]\s*$/m;
+
+/**
+ * Fields only an identity card puts together: the holder's details with whoever gave it out. Says "a
+ * card" when the part that names it is cut off or unreadable. Short text only: a filled-in form asks
+ * for the same things at more length.
+ */
+export function looksLikeCard(text: string): boolean {
+  if (text.length > 900 || proseShare(text) >= 0.3) return false;
+  const fields = CARD_FIELDS.filter((rx) => rx.test(text)).length;
+  return CARD_ISSUER.test(text) ? fields >= 3 || (fields >= 2 && CARD_NUMBER.test(text)) : false;
+}
+
 /** The type the clear signs point to. confidence is low when the signs are weak or split. */
 export function classifyByRules(text: string): DocClass {
   const t = (text ?? "").trim();
   if (!t) return { type: "photo", label: TYPE_BY_ID.get("photo")!.label, confidence: 1, by: "rules", signals: ["no text"] };
-  const [top, second] = scoreAll(t);
-  if (!top || top.score === 0) return { type: "other", label: TYPE_BY_ID.get("other")!.label, confidence: 0.5, by: "rules", signals: [] };
+  const scores = scoreAll(t);
+  const [top, second] = scores;
+  const cardLike = looksLikeCard(t) || undefined;
+  if (!top || top.score === 0) return { type: "other", label: TYPE_BY_ID.get("other")!.label, confidence: 0.5, by: "rules", signals: [], cardLike };
   // two types with similar evidence: say so, the model decides
   const margin = top.score - (second?.score ?? 0);
   const confidence = Math.round(Math.min(top.score, 0.5 + margin) * 100) / 100;
-  return { type: top.id, label: TYPE_BY_ID.get(top.id)!.label, confidence, by: "rules", signals: top.signals };
+  return { type: top.id, label: TYPE_BY_ID.get(top.id)!.label, confidence, by: "rules", signals: top.signals, strong: scores.filter((x) => x.score >= DEFAULT_DOC_POLICY.minConfidence).map((x) => x.id), cardLike };
 }
 
 /** A local model asked which type a document is: { type, confidence } or undefined */
@@ -419,7 +454,7 @@ export async function classifyDocument(text: string, opts: { model?: DocModel; m
     // so it counts half and usually lands under the policy's "unsure" action
     const signs = scoreAll(text).find((x) => x.id === m.type);
     const conf = m.type === "other" || (signs && signs.score > 0) ? m.confidence : m.confidence / 2;
-    if (conf > ruled.confidence) return { type: m.type, label: TYPE_BY_ID.get(m.type)?.label ?? m.type, confidence: Math.round(conf * 100) / 100, by: "model", signals: signs?.signals ?? [] };
+    if (conf > ruled.confidence) return { type: m.type, label: TYPE_BY_ID.get(m.type)?.label ?? m.type, confidence: Math.round(conf * 100) / 100, by: "model", signals: signs?.signals ?? [], strong: ruled.strong, cardLike: ruled.cardLike };
     return ruled;
   } catch (e) {
     opts.onError?.(e as Error);
@@ -436,8 +471,83 @@ export interface DocDecision {
   message?: string;
 }
 
+/** Cards whose picture itself identifies someone: face, signature, QR code, machine-readable lines */
+const CARDS = new Set(["passport", "national_id", "aadhaar", "pan", "voter_id", "driving_licence", "residence_permit", "social_security", "health_insurance", "cheque"]);
+
+/** An identity card or cheque, also when it isn't clear which one */
+export function isCard(d: DocDecision): boolean {
+  return d.document.cardLike === true || (!d.unsure && CARDS.has(d.document.type)) || (d.unsure && (d.document.strong ?? []).some((t) => CARDS.has(t)));
+}
+
+/** Words printed on every such card: what may stay when one is sent */
+const CARD_WORDS = new Set(
+  (
+    "of and the no nr num number name names surname surnames given first last full middle maiden father fathers mother mothers spouse husband guardian holder holders bearer " +
+    "date birth born dob place sex gender male female nationality citizen citizenship height blood group organ donor address signature sign authority issuing issued issue expiry expires expiration " +
+    "valid till until thru from to validity class classes type category code card cards identity identification id permanent account tax income department government govt gov ministry republic union state states " +
+    "national election commission elector electors photo unique authority driving driver drivers licence license dl transport motor vehicle vehicles passport visa residence resident permit work country " +
+    "social security administration this has been established for health insurance medicare medicaid member plan policy subscriber coverage starts ends entitled hospital part medical benefits effective " +
+    "pan aadhaar uidai vid ssn india indian usa america kingdom " +
+    "pay rupees rs inr dollars amount bank branch ifsc cheque check payee only order sum " +
+    "nom nombre nombres apellido apellidos prenom prénom prenoms prénoms numero número fecha nacimiento naissance sexe sexo nationalité nacionalidad name vorname geburtsdatum geburtsort ausweis personalausweis " +
+    "carte identité documento identidad república república république française permis conduire führerschein con derecho cobertura empieza de"
+  ).split(/\s+/)
+);
+const CARD_MARKS = new Set(["s/o", "d/o", "w/o", "c/o", "s/d/w", "a/c"]);
+const LONGEST_CARD_WORD = Math.max(...[...CARD_WORDS].map((w) => w.length));
+
+/** Only printed words, also when the OCR ran them together ("DATEOF BIRTH") */
+function cardWordsOnly(t: string): boolean {
+  const s = t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (s.length < 2 || s.length > 80) return false;
+  const ends = new Set([0]);
+  for (let i = 2; i <= s.length; i++) {
+    for (let k = 2; k <= Math.min(i, LONGEST_CARD_WORD); k++) if (ends.has(i - k) && CARD_WORDS.has(s.slice(i - k, i))) { ends.add(i); break; }
+  }
+  return ends.has(s.length);
+}
+
+/**
+ * What of a card's line may be shown: its printed words and the stand-ins. Everything else goes, whether
+ * or not anything recognised it as personal: a name in a script the OCR can't read comes out as noise
+ * no detector knows.
+ */
+export function cardLineText(real: string, cloaked: string, score = 1): string {
+  // a printed label, whole or after the same one in a script that came out as noise ("xTRc / Date of Birth"):
+  // kept as it is, even where a model took it for a name
+  for (let at = 0; at >= 0; at = real.indexOf("/", at) + 1 || -1) if (cardWordsOnly(real.slice(at))) return real.slice(at).replace(/^[/|:;,.\s-]+|\s+$/g, "");
+  // real card text reads at 0.97 and up, other scripts read as Latin noise under 0.8 (and that noise looks like names)
+  if (score < 0.8) return "";
+  const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const source = plain(real);
+  const printed = (t: string) => {
+    if (CARD_MARKS.has(t.toLowerCase())) return true;
+    const words = t.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    // words the OCR ran together ("INCOMETAXDEPARTMENT"); a short one could be a name made of two labels
+    return words.length > 0 && words.every((w) => CARD_WORDS.has(w) || (w.length >= 10 && cardWordsOnly(w)));
+  };
+  const standIn = (t: string) => {
+    const p = plain(t);
+    if (!p || real === cloaked) return false;
+    if (p.length < 4) return !source.includes(p);
+    for (let i = 0; i + 4 <= p.length; i++) if (source.includes(p.slice(i, i + 4))) return false;
+    return true;
+  };
+  return cloaked.split(/\s+/).map((t) => t.replace(/^[/|:;,.-]+/, "")).filter((t) => printed(t.replace(/[:;,.]+$/, "")) || standIn(t)).join(" ");
+}
+
 export function decideDocument(doc: DocClass, policy: DocPolicy): DocDecision {
   const unsure = doc.type === "unknown" || doc.confidence < policy.minConfidence;
+  if (unsure) {
+    // Not knowing which card it is does not make it safe to send: two cards in one picture, or one whose
+    // name is cut off. Only where the policy blocks such cards: an admin who allows them still can.
+    const blocked = doc.strong?.find((id) => policy.actions[id] === "block");
+    const card = doc.cardLike && policy.actions.national_id === "block" && (doc.type === "other" || policy.actions[doc.type] === "block" || doc.confidence < 0.3);
+    if (blocked || card) {
+      const what = blocked ? `${TYPE_BY_ID.get(blocked)!.label} images` : "Images that look like an identity card";
+      return { action: "block", document: doc, unsure, message: `${what} can't be sent to AI models.${policy.message ? ` ${policy.message}` : ""}` };
+    }
+  }
   const action = unsure ? policy.unsure : (policy.actions[doc.type] ?? "cloak");
   const base = unsure ? "This image can't be sent to AI models: its document type couldn't be confirmed." : `${doc.label} images can't be sent to AI models.`;
   const message = action === "block" ? `${base}${policy.message ? ` ${policy.message}` : ""}` : undefined;
@@ -450,6 +560,9 @@ export type DocumentGate = (text: string) => Promise<DocDecision>;
 export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onError?: (e: Error) => void): DocumentGate {
   return async (text) => {
     const policy = getPolicy();
+    // what the signs already refuse needs no model: quicker, and it holds when the model is down
+    const ruled = decideDocument(classifyByRules(text), policy);
+    if (ruled.action === "block" && (!ruled.unsure || policy.unsure !== "block")) return ruled;
     return decideDocument(await classifyDocument(text, { model, minConfidence: policy.minConfidence, onError }), policy);
   };
 }

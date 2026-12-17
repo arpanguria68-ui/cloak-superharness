@@ -34,8 +34,8 @@ import { ModelUnavailableError, textModelSeeder, type TextDetector, type TextMod
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, knownPersonal, trainingRows, ocrRows, statusOf, type ReviewStatus } from "./review-queue.js";
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
-import { cachedOcr, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
-import { DOC_TYPES, cachedDocumentModel, classifyDocument, decideDocument, documentGate, documentModelFromEnv, validateDocPolicy, type DocModel } from "./documents.js";
+import { cachedOcr, documentText, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { DOC_TYPES, cachedDocumentModel, documentGate, documentModelFromEnv, validateDocPolicy, type DocModel } from "./documents.js";
 import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -1842,7 +1842,7 @@ export function createApp(opts?: {
       }
       try {
         guestCharge(res, guests?.prices.ocrUsd ?? 0);
-        text = mergeRows((await ocrClient.read(img.data)).lines).map((l) => l.text).join("\n");
+        text = documentText(mergeRows((await ocrClient.read(img.data)).lines));
         read = true;
       } catch (e) {
         res.status(503).json({ error: `Couldn't read the image: ${(e as Error).message}` });
@@ -1853,7 +1853,7 @@ export function createApp(opts?: {
       return;
     }
     const policy = docPolicyOf(res);
-    const decision = decideDocument(await classifyDocument(text, { model: documentModel, minConfidence: policy.minConfidence }), policy);
+    const decision = await documentGate(() => policy, documentModel)(text); // as a real request decides
     if (!read) guestCharge(res, guests?.prices.testUsd ?? 0);
     res.json({ ...decision, readFromImage: read, lines: text ? text.split("\n").length : 0, ...guestUsageOf(res) });
   });

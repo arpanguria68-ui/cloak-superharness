@@ -73,6 +73,9 @@ How requests are handled:
 
 With the OCR sidecar running, Swaparang reads the text in every inline image before it is sent:
 
+- **Turned pictures are read upright.** A text detector finds which way the writing runs, so a card
+  photographed sideways, upside down or at an angle is turned before it is read. Stand-ins are
+  painted along the original angle, and the rest of the picture is left as it was.
 - **Text in images is cloaked.** Personal values found in the OCR text get the same stand-ins as
   in typed text, and the stand-ins are painted over the original values in the picture.
 - **Each image is classified first.** Weighted signs in the OCR text (titles, field labels,
@@ -85,14 +88,19 @@ With the OCR sidecar running, Swaparang reads the text in every inline image bef
 - **Unclear images go to a local model.** Below the confidence threshold, a local model
   (`SWAPARANG_DOCUMENT_MODEL`, else `SWAPARANG_PLAYGROUND_MODEL`) is asked to pick a type; a type the text
   shows no sign of counts half.
+- **Being unsure which card it is doesn't let it through.** Two cards in one picture, or a card whose
+  name is cut off, is blocked by its fields and issuer, without asking the model.
 - **The admin chooses what happens per type:** cloak and send, text only (the picture is
   replaced by its cloaked text), or block with a message. By default identity, health and cheque
   images are blocked, tax forms go as text only, and statements, payslips, invoices, forms and
   screenshots are cloaked. Settings live in **Guardrails → Documents in images**, with a try box
   that classifies pasted text or an uploaded image without saving or sending anything.
+- **An identity card an admin allows is redrawn, not retouched.** Nothing of the original picture is
+  sent: known printed words and the stand-ins are written on a plain card, where they stood. So the
+  face, signature, QR code and names in a script the OCR can't read never leave.
 - A blocked image returns HTTP 422 `document_blocked` on the OpenAI and Anthropic routes.
 
-Not covered yet: images sent as remote URLs, and images or PDFs through MCP tools.
+Not covered yet: faces and signatures in pictures that are not identity cards or cheques (photos, forms, medical reports), images sent as remote URLs, and images or PDFs through MCP tools.
 
 ### The gateway in your terminal: swaparang-gateway
 
