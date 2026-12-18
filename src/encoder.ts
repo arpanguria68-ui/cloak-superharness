@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
+import { detectLoneNames, isPlainWordUse, namesNobody } from "./plain-words.js";
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
 import crypto from "node:crypto";
 import { SwaparangState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
@@ -181,6 +182,8 @@ export function encodeValue(
 
   if (handling === "passthrough") return real;
   if (handling === "suppress") return "[SUPPRESSED]";
+  // "The seller" under "Client": a role, nobody's name
+  if (namesNobody(real, concept)) return real;
 
   const existing = state.vault.getByReal(concept, real);
   if (concept === "QuasiIdentifier") noteGuess(state.vault, real, !!opts?.guess, !existing);
@@ -389,14 +392,15 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   //     to other people, so they're seeded by value (an existing PersonName entry is reused).
   const hindiNames = detectHindiNames(working);
   // full names first: a lone first name is then known to be theirs (1c), not somebody else's
-  const alone = hindiNames.filter((d) => !/\s/.test(d.match));
-  const detectedNames = [...hindiNames.filter((d) => /\s/.test(d.match)), ...alone, ...detectPersonNames(working)];
+  const placed = detectLoneNames(working);
+  const alone = [...hindiNames, ...placed].filter((d) => !/\s/.test(d.match));
+  const detectedNames = [...hindiNames.filter((d) => /\s/.test(d.match)), ...detectPersonNames(working), ...placed.filter((d) => /\s/.test(d.match)), ...alone];
   const textNameWords = detectedNames.flatMap((d) => nameWords(d.match));
   for (const detected of detectedNames) {
     // Prefer a known PersonName inside the run ("Escalate Aarav Sharma" -> "Aarav Sharma") so the
     // fake matches the one the structured column already produced
     let hit = detected;
-    if (alone.includes(detected) && personNameParts(state).map.has(detected.match)) continue;
+    if (alone.includes(detected) && personNameParts(state).map.has(detected.match.toLowerCase())) continue;
     if (!state.vault.getByReal("PersonName", hit.match)) {
       const words = [...hit.match.matchAll(/\S+/g)];
       // Only narrow to a multi-word known name; a lone surname entry ("Rao") must not split the run
@@ -450,7 +454,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     while ((m = rx.exec(working)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
-      if (!overlapsClaimed(start, end) && !insideHindiWord(working, start, end) && !isDecimalPart(working, start, end, true)) {
+      if (!overlapsClaimed(start, end) && !isPlainWordUse(rec.real, m[0]) && !insideHindiWord(working, start, end) && !isDecimalPart(working, start, end, true)) {
         claimed.push({ start, end, fake: rec.fake });
         matches++;
       }
@@ -812,7 +816,7 @@ async function encodeLongText(text: string, state: SwaparangState, opts?: { iden
   const sections = await sectionsOf(text, state);
   const namedInText = new Set<string>();
   for (const s of sections) {
-    const names = [...detectHindiNames(s).filter((d) => /\s/.test(d.match)), ...detectPersonNames(s)];
+    const names = [...detectHindiNames(s).filter((d) => /\s/.test(d.match)), ...detectPersonNames(s), ...detectLoneNames(s).filter((d) => !personNameParts(state).map.has(d.match.toLowerCase()))];
     const words = names.flatMap((d) => nameWords(d.match));
     for (const d of names) {
       if (!state.vault.getByReal("PersonName", d.match) && !knownAsOther(d.match, state)) encodeValue(d.match, "PersonName", state, { avoidNameWords: words });

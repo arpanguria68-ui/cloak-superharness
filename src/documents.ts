@@ -278,13 +278,13 @@ function withoutAccents(text: string): string {
   return text.replace(/[\p{Script=Latin}]\p{M}*/gu, (c) => c.normalize("NFD").replace(/\p{M}/gu, ""));
 }
 
-function scoreAll(text: string): { id: string; score: number; signals: string[] }[] {
+function scoreAll(text: string): { id: string; score: number; signals: string[]; best: number }[] {
   const damp = proseShare(text) >= 0.5 ? 0.6 : 1;
   const plain = withoutAccents(text);
   return Object.entries(OCR_SIGNS)
     .map(([id, signs]) => {
       const hit = signs.filter((s) => s.rx.test(text) || (plain !== text && s.rx.test(plain)));
-      return { id, score: Math.round(Math.min(1, hit.reduce((a, s) => a + s.w, 0)) * damp * 100) / 100, signals: hit.map((s) => s.name) };
+      return { id, score: Math.round(Math.min(1, hit.reduce((a, s) => a + s.w, 0)) * damp * 100) / 100, signals: hit.map((s) => s.name), best: Math.max(0, ...hit.map((s) => s.w)) };
     })
     .sort((a, b) => b.score - a.score);
 }
@@ -647,6 +647,20 @@ function withoutMentions(doc: DocClass, text: string, cards: GateOptions["cards"
   return CARDS.has(doc.type) ? { ...rest, type: "other", label: TYPE_BY_ID.get("other")!.label, confidence: 0.5 } : rest;
 }
 
+/** Signs enough for the model's word on a type to count in a typed file: one "consultant" in 18 pages isn't */
+const SOME_SIGN = 0.2;
+/** ... and in a long one, side signs ("cap", "consultant") turn up by themselves: a main one ("Patient") is needed too */
+const MAIN_SIGN = 0.25;
+const LONG_FILE = 2500; // as much as the model reads
+
+/** Typed text goes as masked text whatever its type, unless the type is blocked: could any answer lead there? */
+function answerCouldBlock(text: string, ruled: DocClass, policy: DocPolicy, cards: GateOptions["cards"]): boolean {
+  const signed = scoreAll(text).filter((x) => x.score >= SOME_SIGN && (text.length <= LONG_FILE || x.best >= MAIN_SIGN)).map((x) => x.id);
+  return ["other", ...signed].some((type) =>
+    [policy.minConfidence, 0].some((confidence) => decideDocument(withoutMentions({ ...ruled, type, confidence }, text, cards), policy).action === "block")
+  );
+}
+
 export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onError?: (e: Error) => void): DocumentGate {
   return async (text, opts) => {
     const policy = getPolicy();
@@ -654,6 +668,7 @@ export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onErr
     const ruled = decideDocument(withoutMentions(classifyByRules(text), text, opts?.cards), policy);
     if (ruled.action === "block" && (!ruled.unsure || policy.unsure !== "block")) return ruled;
     if (opts?.quick) return ruled.action === "block" ? { ...ruled, action: "cloak", message: undefined } : ruled;
+    if (opts?.cards && !answerCouldBlock(text, ruled.document, policy, opts.cards)) return ruled;
     let failed = false;
     const doc = await classifyDocument(text, { model, minConfidence: policy.minConfidence, onError: (e) => { failed = true; onError?.(e); } });
     const decision = decideDocument(withoutMentions(doc, text, opts?.cards), policy);

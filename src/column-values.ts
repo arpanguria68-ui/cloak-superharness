@@ -6,6 +6,7 @@
  */
 import { detectHindiNames } from "./hindi.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
+import { detectLoneNames } from "./plain-words.js";
 import type { ColumnProfile, ColumnRule } from "./types.js";
 
 const EMPTY = /^(?:|nan|NaN|NaT|None|null|<NA>|\.\.\.|…|-)$/;
@@ -51,6 +52,10 @@ const PARTY =
   /^(?:(?:the|our|key|primary|joint|co)[\s_-]*)?(?:customers?|clients?|borrowers?|co-?borrowers?|patients?|payees?|payers?|beneficiar(?:y|ies)|paid (?:to|by)|received from|members?|employees?|staff|students?|tenants?|guests?|nominees?|guarantors?|applicants?|policy ?holders?|account ?holders?|card ?holders?|depositors?|contact(?: person)?|owners?|debtors?|creditors?|passengers?|insured|relationship managers?|assigned to|approved by|handled by)$/i;
 const NAME_SHAPE = /^\p{Lu}[\p{L}\p{M}'’.-]*(?:\s+\p{Lu}[\p{L}\p{M}'’.-]*){1,3}$/u;
 
+/** Of those, the ones that hold a person rather than a company, a plan or a count: one word is enough */
+const PERSON_HEADER = /^(?:(?:key|primary|main)[\s_-]*)?(?:contact(?: person)?|assigned to|approved by|handled by|relationship manager|patient|nominee|guarantor|student|employee|guest|passenger)$/i;
+const loneName = (v: string) => /^\p{Lu}[\p{L}\p{M}'’-]{2,}$/u.test(v) && detectLoneNames(`Dear ${v},`).length > 0;
+
 export const isPartyHeader = (header: string) => PARTY.test(header.trim().replace(/[\s_]+/g, " "));
 
 /**
@@ -59,7 +64,8 @@ export const isPartyHeader = (header: string) => PARTY.test(header.trim().replac
  */
 export function peopleColumn(header: string, vals: string[]): boolean {
   if (!isPartyHeader(header)) return false;
-  const like = vals.filter((v) => NAME_SHAPE.test(v) && !v.split(/\s+/).some((w) => isNameStopword(w)));
+  const one = PERSON_HEADER.test(header.trim().replace(/[\s_]+/g, " "));
+  const like = vals.filter((v) => (NAME_SHAPE.test(v) && !v.split(/\s+/).some((w) => isNameStopword(w))) || (one && loneName(v)));
   return like.length > 0 && like.length >= vals.length * 0.6;
 }
 
