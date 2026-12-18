@@ -172,6 +172,15 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   reply has an `x-swaparang-reply-check` header (`ok`, or what was fixed and flagged).
   `SWAPARANG_REPLY_NOTE=off` keeps the check but leaves the note out (`REPLY_NOTE` in the Oracle
   bundle's `.env`).
+- **Stuck agents:** when a tool call fails in a known way (a quoted program path in PowerShell without
+  `&`, a console that can't print a character, a workbook open in Excel), the gateway adds a short note
+  to the result that says how to fix it. From the third identical failure it tells the AI to change the
+  command, and after 8 it ends the turn with a message instead of calling the AI service again
+  (`SWAPARANG_LOOP_STOP`, `off` for never, `LOOP_STOP` in the Oracle bundle's `.env`).
+- **Long chats stay quick:** the masked form of each message is kept in memory and used again, and a
+  message is checked again only when something learned since could be in it.
+- **Readable paths:** in a file path, user names, project names and document names get stand-ins;
+  ordinary program folders and scripts (`python\python.exe`) stay as they are.
 - **First token:** streamed calls in the traffic view show how long the AI service took to send its
   first token (text, reasoning or a tool call), next to the Swaparang time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.

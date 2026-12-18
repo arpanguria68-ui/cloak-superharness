@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { encodeWithTables, tableRowLimit } from "./text-tables.js";
+import { tableRowLimit } from "./text-tables.js";
+import { encodeRepeated } from "./masked-texts.js";
+import { loopStopText, watchLoops } from "./loop-guard.js";
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SwaparangState } from "./cache.js";
@@ -329,6 +331,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     const body = req.body as Record<string, unknown>;
     if (!Array.isArray(body.messages) || body.messages.length === 0) throw makeError(400, "messages: must be a non-empty list.");
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
+    const loops = watchLoops(body.messages);
     const rules = ctx.rulesFor(key.owner);
     const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
     const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0) + toolInputs.reduce((n, b) => n + (JSON.stringify(b.input) ?? "").length, 0));
@@ -371,20 +374,28 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     }
     // what the person sent, before cloaking: a number in the reply that isn't here or in the vault was made up
     const known = knownValues([...slots.map((s) => s.get()), ...toolInputs.map((b) => JSON.stringify(b.input))].join("\n"));
-    for (const s of slots) {
-      const text = s.get();
-      if (!text.trim()) continue;
-      const enc = await encodeWithTables(text, state, { maxRows: s.tool ? tableRowLimit() : undefined });
-      replaced += enc.matchCount;
-      s.set(enc.cloaked);
-    }
-    for (const b of toolInputs) {
-      b.input = await mapStrings(b.input, async (s) => {
-        const enc = await encodeWithTables(s, state);
+    // twice: a value recognised only in a later message is then hidden in the earlier ones too
+    const seeded = replaced;
+    const texts = slots.map((s) => s.get());
+    const inputs = toolInputs.map((b) => b.input);
+    for (const again of [false, true]) {
+      replaced = seeded;
+      for (const [i, s] of slots.entries()) {
+        if (!texts[i].trim()) continue;
+        const enc = await encodeRepeated(texts[i], state, { maxRows: s.tool ? tableRowLimit() : undefined });
         replaced += enc.matchCount;
-        return enc.cloaked;
-      });
+        s.set(enc.cloaked);
+      }
+      for (const [i, b] of toolInputs.entries()) {
+        b.input = await mapStrings(inputs[i], async (s) => {
+          const enc = await encodeRepeated(s, state);
+          replaced += enc.matchCount;
+          return enc.cloaked;
+        });
+      }
+      if (!again && slots.length + toolInputs.length < 2) break;
     }
+    loops.addNotes();
     if (ctx.ocr && images.length) {
       const t0 = Date.now();
       for (const b of images) {
@@ -443,8 +454,35 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       key = auth.key;
       const conn = auth.conn;
       const state = ctx.vaultFor(key.owner);
-      const prep = await prepare(req, key, state);
       const stream = req.body.stream === true;
+      // an agent stuck on one failing command: end the turn here, without calling the AI service
+      const stop = Array.isArray(req.body.messages) ? watchLoops(req.body.messages).stop : undefined;
+      if (stop) {
+        const text = loopStopText(stop);
+        const model = typeof req.body.model === "string" ? req.body.model : "swaparang";
+        const seen = callContext(req);
+        if (seen) {
+          seen.model = model;
+          seen.stream = stream;
+          seen.reply = text;
+        }
+        const message = { id: msgId(), type: "message", role: "assistant", model, content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } };
+        if (stream) {
+          res.setHeader("content-type", "text/event-stream; charset=utf-8");
+          res.setHeader("cache-control", "no-cache");
+          const send = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+          send("message_start", { message: { ...message, content: [], stop_reason: null } });
+          send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+          send("content_block_delta", { index: 0, delta: { type: "text_delta", text } });
+          send("content_block_stop", { index: 0 });
+          send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 0 } });
+          send("message_stop", {});
+          res.end();
+        } else res.json(message);
+        ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: 0, ms: Date.now() - started, stream });
+        return;
+      }
+      const prep = await prepare(req, key, state);
       if (prep.blocked) {
         ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: 0, blocked: prep.blocked, ms: Date.now() - started, stream });
         throw makeError(422, prep.blocked, "invalid_request_error", "guardrail_blocked");

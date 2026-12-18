@@ -5,7 +5,7 @@
  * names is names, and a column of nothing but ordinary numbers is numbers.
  */
 import { detectHindiNames } from "./hindi.js";
-import { detectPersonNames } from "./names.js";
+import { detectPersonNames, isNameStopword } from "./names.js";
 import type { ColumnProfile, ColumnRule } from "./types.js";
 
 const EMPTY = /^(?:|nan|NaN|NaT|None|null|<NA>|\.\.\.|…|-)$/;
@@ -19,6 +19,15 @@ export function valueRules(headers: string[], columns: unknown[][], profiles: Co
   const rules = new Map<string, ColumnRule>();
   profiles.forEach((p, k) => {
     const vals = (columns[k] ?? []).map((v) => (v === null || v === undefined ? "" : String(v).trim())).filter((v) => v && !EMPTY.test(v));
+    // a single balance (one row looked up) says too little to be told from a PIN code: the header does
+    if (vals.length && (p.action === "ignore" || p.concept === "Amount" || (p.concept === "Postcode" && p.action === "review")) && MEASURE_WORDS.test(headers[k].replace(/[_-]+/g, " ")) && vals.every((v) => PLAIN_NUMBER.test(v))) {
+      rules.set(headers[k], { action: "keep", source: "model" });
+      return;
+    }
+    if (p.action === "ignore" && !notNames.has(k) && peopleColumn(headers[k], vals)) {
+      rules.set(headers[k], { action: "cloak", concept: "PersonName", source: "model" });
+      return;
+    }
     if (vals.length < 2) return;
     const share = (f: (v: string) => boolean) => vals.filter(f).length / vals.length;
     // six-digit numbers taken for PIN codes on their values alone (the header doesn't say so): money is
@@ -35,6 +44,74 @@ export function valueRules(headers: string[], columns: unknown[][], profiles: Co
     else if (p.action === "ignore" && vals.every((v) => PLAIN_NUMBER.test(v))) rules.set(headers[k], { action: "keep", source: "model" });
   });
   return Object.fromEntries(rules);
+}
+
+// Headers that say who the row is about, without the word "name"
+const PARTY =
+  /^(?:(?:the|our|key|primary|joint|co)[\s_-]*)?(?:customers?|clients?|borrowers?|co-?borrowers?|patients?|payees?|payers?|beneficiar(?:y|ies)|paid (?:to|by)|received from|members?|employees?|staff|students?|tenants?|guests?|nominees?|guarantors?|applicants?|policy ?holders?|account ?holders?|card ?holders?|depositors?|contact(?: person)?|owners?|debtors?|creditors?|passengers?|insured|relationship managers?|assigned to|approved by|handled by)$/i;
+const NAME_SHAPE = /^\p{Lu}[\p{L}\p{M}'’.-]*(?:\s+\p{Lu}[\p{L}\p{M}'’.-]*){1,3}$/u;
+
+export const isPartyHeader = (header: string) => PARTY.test(header.trim().replace(/[\s_]+/g, " "));
+
+/**
+ * "Customer: Zorvane Mukta" in a lookup of one or two rows: too few for the name lists to settle an
+ * uncommon name, but the header says who it is and the value is written like a name.
+ */
+export function peopleColumn(header: string, vals: string[]): boolean {
+  if (!isPartyHeader(header)) return false;
+  const like = vals.filter((v) => NAME_SHAPE.test(v) && !v.split(/\s+/).some((w) => isNameStopword(w)));
+  return like.length > 0 && like.length >= vals.length * 0.6;
+}
+
+/** Words that name an amount or a count, not a place or a person */
+export const MEASURE_WORDS = /\b(amount|amt|balance|total|sum|price|cost|fee|charges?|revenue|income|salary|spend|spent|limit|value|profit|loss|qty|quantity|count|score|units)\b/i;
+
+/**
+ * Names in a record printed field by field ("Customer: Zorvane Mukta", {'Customer': 'Zorvane Mukta'}):
+ * the label says it is a person, as a column header does in a table.
+ */
+export function labelledPeople(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(/["']?[ \t]{0,4}[:=][ \t]{0,4}["']?(?=\p{Lu})/gu)) {
+    const before = /[A-Za-z][A-Za-z -]{0,24}$/.exec(text.slice(Math.max(0, m.index - 26), m.index))?.[0] ?? "";
+    const words = before.trim().split(/[\s_]+/);
+    const label = [1, 2].map((n) => words.slice(-n).join(" ")).find(isPartyHeader);
+    if (!label) continue;
+    const at = m.index + m[0].length;
+    const value = /^[^\n"',;|{}[\]():=<>\d]{3,60}/.exec(text.slice(at, at + 60))?.[0].trim() ?? "";
+    if (peopleColumn(label, [value])) found.add(value);
+  }
+  return [...found];
+}
+
+/**
+ * Names in a list or a set of totals (['Asha Nair' 'Zorvane Mukta'], {'Asha Nair': 4200}, "Asha Nair: 4200" on
+ * lines): when some are known names and nearly all are written like one, the rest are people too.
+ */
+export function listedPeople(text: string): string[] {
+  const found = new Set<string>();
+  const take = (items: string[], label: string) => {
+    const unique = [...new Set(items)];
+    if (unique.length < 2) return;
+    const like = unique.filter((v) => NAME_SHAPE.test(v) && !v.split(/\s+/).some((w) => isNameStopword(w)));
+    if (like.length < unique.length * 0.8) return;
+    if (isPartyHeader(label) || like.filter(wholeName).length >= Math.max(1, like.length * 0.3)) for (const v of like) found.add(v);
+  };
+  for (const m of text.matchAll(/[[{(]([^[\]{}()]{8,50000})[\]})]/g)) {
+    const items = [...m[1].matchAll(/"([^"\n]{3,60})"|'([^'\n]{3,60})'/g)].map((q) => q[1] ?? q[2]);
+    const label = /([A-Za-z ]{3,24}?) ?[:=] ?$/.exec(text.slice(Math.max(0, m.index - 28), m.index))?.[1] ?? "";
+    take(items, label.trim());
+  }
+  let run: string[] = [];
+  for (const line of [...text.split("\n"), ""]) {
+    const at = line.length < 120 ? line.search(/: *-?[\d,.]+\s*$/) : -1;
+    if (at > 0) run.push(line.slice(0, at).trim());
+    else {
+      take(run, "");
+      run = [];
+    }
+  }
+  return [...found];
 }
 
 /** An ordinary number: not an identifier (no leading zero, under 9 digits before any decimals) */

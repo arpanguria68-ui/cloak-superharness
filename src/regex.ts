@@ -84,6 +84,10 @@ interface PatternSpec {
   profiles?: string[];
 }
 
+/** "Balance (INR): " or "Rs " just before a 6-digit number: an amount, not a PIN code */
+const AMOUNT_BEFORE =
+  /(?:\b(?:amount|amt|balance|total|sum|price|cost|fee|charges?|revenue|income|salary|spend|spent|limit|value|profit|loss|qty|quantity|count|score|units)(?:[ _]?\([^()\n]{1,12}\))?["']?[ \t]{0,3}(?:[:=]|is|of|was)?[ \t]{0,3}(?:₹|rs\.?|inr)?|₹|\brs\.?|\binr)[ \t]{0,3}$/i;
+
 /** What stands after "password:" in code, forms and prose without being one */
 const NOT_A_SECRET = [
   // a type, an empty value, a placeholder
@@ -324,6 +328,7 @@ export function detectRegexHits(source: string): RegexHit[] {
       // replaced as a whole, so it must not keep the phone number inside it from being found
       if (matched.includes("__CLK_TOK_")) continue;
       if (spec.real && !spec.real(matched)) continue;
+      if (spec.concept === "Postcode" && !spec.context && /^\d{6}$/.test(matched) && AMOUNT_BEFORE.test(text.slice(Math.max(0, m.index - CONTEXT_WINDOW), m.index))) continue;
       if (spec.context) {
         const at = groupIdx ? groupIdx[0] : m.index;
         if (!spec.context.test(englishLabels(text.slice(Math.max(0, at - CONTEXT_WINDOW), at)))) continue;

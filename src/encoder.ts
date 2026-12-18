@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { hideKnownFileNames } from "./path-names.js";
+import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
 import crypto from "node:crypto";
 import { SwaparangState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
@@ -693,10 +693,17 @@ async function runOpenMasqRaw(
         out = out.split(m.placeholder).join(looksLikeSecret(m.value) ? "[SUPPRESSED]" : m.value);
         continue;
       }
-      placeholders.push(m.placeholder);
-      if (!state.vault.getByFake(m.placeholder)) {
+      let shown = m.placeholder;
+      if (m.category === "PATH" && shown && !state.vault.getByFake(shown)) {
+        // "python\\python.exe" says nothing about anyone, and an agent needs to read its own commands
+        shown = keepOrdinaryParts(m.value, shown);
+        if (shown !== m.placeholder) out = out.split(m.placeholder).join(shown);
+        if (shown === m.value) continue;
+      }
+      placeholders.push(shown);
+      if (!state.vault.getByFake(shown)) {
         try {
-          state.vault.put(m.value, m.placeholder, m.category || "FreeText", "replace");
+          state.vault.put(m.value, shown, m.category || "FreeText", "replace");
         } catch {
           // ignore collision in openmasq mirror
         }
