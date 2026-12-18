@@ -729,21 +729,38 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
     return text(lines.join("\n\n"));
   }
 
+  /** Opened once: the file that was checked is the file that is read, also if another takes its place meanwhile */
+  function readOnce(real: string): Buffer {
+    let fd: number;
+    try {
+      fd = fs.openSync(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)); // a pipe must not keep us waiting
+    } catch (e) {
+      if (/^(?:EISDIR|ENXIO)$/.test((e as NodeJS.ErrnoException).code ?? "")) throw new ToolError("That path is not a file.");
+      throw e;
+    }
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new ToolError("That path is not a file.");
+      if (st.size > MAX_FILE_BYTES) throw new ToolError(`File is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+      return fs.readFileSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
   async function cloakFile(args: Record<string, unknown>): Promise<CallToolResult> {
     if (typeof args.path !== "string" || !args.path.trim()) throw new ToolError("path is required.");
     const real = resolveExisting(args.path);
-    const st = fs.statSync(real);
-    if (!st.isFile()) throw new ToolError("That path is not a file.");
-    if (st.size > MAX_FILE_BYTES) throw new ToolError(`File is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+    const file = readOnce(real);
     const name = path.basename(real);
-    call.file = { ext: path.extname(name).toLowerCase(), bytes: st.size, pathHash: crypto.createHash("sha256").update(real).digest("hex").slice(0, 16) };
+    call.file = { ext: path.extname(name).toLowerCase(), bytes: file.length, pathHash: crypto.createHash("sha256").update(real).digest("hex").slice(0, 16) };
     const maxRows = Math.min(MAX_ROWS, Math.max(1, Number.isInteger(args.max_rows) ? (args.max_rows as number) : DEFAULT_ROWS));
     stats.files++;
 
     if (TEXT_EXT.test(name) || isWord(name)) {
       let plain: string;
       try {
-        plain = isWord(name) ? readWord(fs.readFileSync(real)).text : fs.readFileSync(real, "utf8");
+        plain = isWord(name) ? readWord(file).text : file.toString("utf8");
       } catch (e) {
         throw e instanceof PdfError ? new ToolError(e.message) : e;
       }
@@ -753,7 +770,7 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
     }
     if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Swaparang reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, docx, txt and md.");
 
-    const tables = await ingestAnyInput(fs.readFileSync(real), name);
+    const tables = await ingestAnyInput(file, name);
     const wanted = pickSheets(tables, args.sheet);
     if (wanted.length === 0) throw new ToolError(`No sheet named "${String(args.sheet)}". Sheets: ${tables.map((t) => t.sheetName).join(", ")}`);
     const limited = wanted.map((t) => ({ ...t, rows: t.rows.slice(0, maxRows) }));

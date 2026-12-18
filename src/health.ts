@@ -127,7 +127,7 @@ export function detectHealth(text: string, namesIn: () => ReadonlyArray<{ start:
     const s = start + lead;
     const e = end - /[\s"'”)*_.,;:!?-]*$/.exec(raw.slice(lead))![0].length;
     const match = text.slice(s, e);
-    if (match.length < 2 || NO_VALUE.test(match) || NOT_HEALTH.test(match) || words.has(match.toLowerCase()) || isTypeWord(match) || !/[\p{L}]/u.test(match) || /^TOK-|__CLK_|[\uE000-\uF8FF]/.test(match)) return;
+    if (match.length < 2 || NO_VALUE.test(match) || NOT_HEALTH.test(match) || words.has(match.toLowerCase()) || isTypeWord(match) || !/[\p{L}]/u.test(match) || match.startsWith("TOK-") || /__CLK_|[\uE000-\uF8FF]/.test(match)) return;
     if (spans.some((x) => s < x.end && e > x.start)) return;
     spans.push({ start: s, end: e, match });
   };
