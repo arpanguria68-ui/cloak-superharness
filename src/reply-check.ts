@@ -20,7 +20,11 @@ export type ReplyCheck = {
 /** Values the model can't know unless they were in the data: worth flagging when they weren't */
 const CHECKED = new Set(["Phone", "CardNumber", "PAN", "Aadhaar", "IBAN", "RecordId", "BankAccount", "UPI", "Passport", "Email", "GSTIN", "SSN", "NationalId"]);
 /** Addresses on these domains are examples (in code a model writes), not someone's address */
-const EXAMPLE_DOMAIN = /@(?:[\w-]+\.)*(?:example\.(?:com|org|net|in)|test|invalid|localhost)$/i;
+const EXAMPLE_DOMAINS = ["example.com", "example.org", "example.net", "example.in", "test", "invalid", "localhost"];
+const exampleAddress = (v: string) => {
+  const domain = v.slice(v.lastIndexOf("@") + 1).toLowerCase();
+  return EXAMPLE_DOMAINS.some((d) => domain === d || domain.endsWith("." + d));
+};
 
 const digits = (s: string) => s.replace(/\D/g, "");
 
@@ -33,7 +37,9 @@ export function knownValues(realText: string): Set<string> {
   let run = "";
   for (const raw of realText.split(/[\s,;|"'<>()[\]{}]+/)) {
     if (!raw) continue;
-    const tok = raw.replace(/[.:]+$/, "");
+    let end = raw.length;
+    while (end > 0 && (raw[end - 1] === "." || raw[end - 1] === ":")) end--; // a full stop after a number
+    const tok = raw.slice(0, end);
     if (tok.length >= 4) out.add(tok.toLowerCase());
     const d = digits(tok);
     if (d.length >= 6) out.add(d);
@@ -74,7 +80,7 @@ export function checkReply(text: string, state: SwaparangState, known: Set<strin
     if (state.vault.isKnownReal(v) || known.has(v.toLowerCase()) || (d.length >= 6 && known.has(d))) continue;
     // a phone written with or without its country code
     if (h.concept === "Phone" && d.length > 10 && known.has(d.slice(-10))) continue;
-    if (h.concept === "Email" && EXAMPLE_DOMAIN.test(v)) continue;
+    if (h.concept === "Email" && exampleAddress(v)) continue;
     const stand = state.vault.getByFake(v);
     if (stand && stand.real !== v) {
       out = out.split(v).join(stand.real);
