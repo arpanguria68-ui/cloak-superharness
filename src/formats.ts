@@ -352,6 +352,9 @@ function normalizeExcelCell(val: ExcelJS.CellValue): CellValue {
   if (val instanceof Date) return val.toISOString().slice(0, 10);
   if (typeof val === "object") {
     if ("formula" in val && val.formula) {
+      // the value Excel worked out, when the file has one; the formula itself only when it doesn't
+      const result = (val as { result?: ExcelJS.CellValue }).result;
+      if (result !== undefined && result !== null && !(typeof result === "object" && "error" in (result as object))) return normalizeExcelCell(result);
       return `=${val.formula}`;
     }
     if ("richText" in val && Array.isArray(val.richText)) {
@@ -483,18 +486,36 @@ export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
     const colCount = Math.max(ws.columnCount, ws.getRow(1).cellCount);
     if (colCount === 0) continue;
 
-    // Detect header row in first 10 rows (skip leading blank or single-cell title banner rows)
+    // Detect header row in first 10 rows (skip leading blank or single-cell title banner rows).
+    // A merged cell repeats its value in every cell it covers: a title merged across the row counts once.
+    const filledCells = (r: number): { count: number; merged: boolean; texts: boolean } => {
+      const row = ws.getRow(r);
+      let count = 0;
+      let merged = false;
+      let texts = true;
+      for (let c = 1; c <= Math.max(colCount, row.cellCount); c++) {
+        const cell = row.getCell(c);
+        if (cell.isMerged && cell.master.address !== cell.address) {
+          merged = true;
+          continue;
+        }
+        const v = normalizeExcelCell(cell.value);
+        if (v !== null && v !== undefined && String(v).trim() !== "") {
+          count++;
+          if (typeof v !== "string") texts = false;
+        }
+      }
+      return { count, merged, texts };
+    };
     let headerRowIdx = 1;
     const scanLimit = Math.min(10, ws.rowCount);
     for (let r = 1; r <= scanLimit; r++) {
-      const candidateRow = ws.getRow(r);
-      let nonEmpty = 0;
-      for (let c = 1; c <= Math.max(colCount, candidateRow.cellCount); c++) {
-        const v = normalizeExcelCell(candidateRow.getCell(c).value);
-        if (v !== null && v !== undefined && String(v).trim() !== "") nonEmpty++;
-      }
+      const { count: nonEmpty, merged } = filledCells(r);
       if (nonEmpty >= 2) {
         headerRowIdx = r;
+        // group labels merged over the real headers ("Customer" over First Name, Last Name): the next row names the columns
+        const next = r + 1 <= ws.rowCount ? filledCells(r + 1) : undefined;
+        if (merged && next && next.texts && next.count > nonEmpty) headerRowIdx = r + 1;
         break;
       }
       if (nonEmpty === 1 && r === 1) {

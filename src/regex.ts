@@ -204,7 +204,8 @@ const PATTERNS: PatternSpec[] = [
   },
   {
     concept: "Phone",
-    regex: /(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g,
+    // not the last ten digits of a longer number (an account number)
+    regex: /(?<!\d)(?:\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g,
     baseConfidence: 0.91
   },
   {
@@ -228,6 +229,14 @@ const PATTERNS: PatternSpec[] = [
     concept: "Passport",
     regex: /\b[A-Z][1-9]\d{6,7}\b/g,
     baseConfidence: 0.72
+  },
+  {
+    // a long number of its own with no label (an account, a reference): nobody writes amounts like this.
+    // Not a timestamp in milliseconds (2020-2035), which logs and tool output are full of.
+    concept: "RecordId",
+    regex: /(?<![\w.,])\d{11,18}(?![\w.,])/g, // not part of a code or hex id (chatcmpl-9f3e...)
+    baseConfidence: 0.8,
+    real: (m: string) => !(m.length === 13 && Number(m) >= 1577836800000 && Number(m) < 2051222400000)
   },
   {
     concept: "Postcode",
@@ -363,7 +372,9 @@ export function detectRegexHits(source: string): RegexHit[] {
 export function detectPrimaryConceptForValue(val: string): RegexHit | null {
   const trimmed = val.trim();
   if (!trimmed) return null;
-  const hits = detectRegexHits(trimmed);
+  // a bare long number is "some identifier" only in running text: a column of them is typed by its header
+  // and by the column checks (phone, account, customer ID), which know more
+  const hits = detectRegexHits(trimmed).filter((h) => h.concept !== "RecordId");
   if (hits.length === 0) return null;
   const full = hits.find((h) => h.match === trimmed);
   if (full) return full;

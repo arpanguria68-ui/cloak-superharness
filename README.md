@@ -162,6 +162,16 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   machine. For the best results, have the agent profile the file first:
   `python scripts/profile-table.py data.xlsx --rows 30` prints each sheet's columns, types, counts and
   safe ranges plus a sample, which is all an agent needs to write the code that does the real work.
+  Untidy workbooks are read as people make them: a title merged across the top, group labels over
+  the column names, formulas (the value Excel worked out), blank rows and columns, Hindi headers.
+- **Reply check:** after the stand-ins in a reply are put back, the reply is checked before you see it.
+  A stand-in still in it (the AI reworded or split it) is put back too. A phone, account, card or ID
+  number that is in neither the data you sent nor the vault was made up by the AI: the reply says so
+  at the end ("[Swaparang check: ... is not in the data you sent. The AI may have made it up.]") so
+  nobody acts on it. Amounts, dates, times and example addresses are not flagged. Every non-streamed
+  reply has an `x-swaparang-reply-check` header (`ok`, or what was fixed and flagged).
+  `SWAPARANG_REPLY_NOTE=off` keeps the check but leaves the note out (`REPLY_NOTE` in the Oracle
+  bundle's `.env`).
 - **First token:** streamed calls in the traffic view show how long the AI service took to send its
   first token (text, reasoning or a tool call), next to the Swaparang time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.

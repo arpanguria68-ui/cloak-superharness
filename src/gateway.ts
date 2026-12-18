@@ -5,6 +5,7 @@ import { LoginThrottle } from "./auth.js";
 import { SwaparangState, hmacKey } from "./cache.js";
 import { SwaparangEngine } from "./engine.js";
 import { decodeText } from "./decoder.js";
+import { checkReply, checkSummary, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { tooMuchText } from "./limits.js";
@@ -481,6 +482,9 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         if (r.content !== dataSlots[i].get()) dataSlots[i].set(String(r.content ?? ""));
       });
 
+      // what the person sent, before cloaking: a number in the reply that isn't here or in the vault was made up
+      const known = knownValues([...slots.map((s) => s.get()), ...files.map((f) => JSON.stringify(f.table.rows))].join("\n"));
+
       // 3. Cloak: every text slot (system prompts and earlier replies too), then attached sheets.
       //    A custom text model, if set up, first adds what the rules can't see (seeded in the vault)
       let replaced = 0;
@@ -594,6 +598,18 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
       const sentText = slots.map((s) => s.get()).join("\n");
       const decodeOut = (s: string) => decodeText(s, state, { context: sentText }).restored;
+      // decode, then check: stand-ins left over are put back, made-up personal numbers are noted
+      const checks: ReplyCheck[] = [];
+      const decodeChecked = (s: string) => {
+        const r = checkReply(decodeOut(s), state, known);
+        checks.push(r.check);
+        return r.text;
+      };
+      const invented = () => {
+        const all = new Map<string, { value: string; concept: string }>();
+        for (const c of checks) for (const x of c.invented) all.set(x.value, x);
+        return { fixed: checks.reduce((n, c) => n + c.fixed, 0), invented: [...all.values()] };
+      };
       res.setHeader("x-swaparang-values-replaced", String(replaced));
       res.setHeader("x-cloak-values-replaced", String(replaced)); // the old name, for apps that read it
 
@@ -610,11 +626,16 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         for (const ch of json.choices ?? []) {
           const msg = ch.message;
           if (!msg) continue;
-          if (typeof msg.content === "string") msg.content = guardResponse(decodeOut(msg.content), rules).text;
+          if (typeof msg.content === "string") {
+            const before = checks.length;
+            const text = guardResponse(decodeChecked(msg.content), rules).text;
+            msg.content = text + inventedNote({ fixed: 0, invented: checks.slice(before).flatMap((c) => c.invented) });
+          }
           // Thinking models return their reasoning separately; it carries fake values too
           for (const f of REASONING_FIELDS) if (typeof msg[f] === "string") msg[f] = decodeOut(msg[f] as string);
           for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = mapJsonStrings(tc.function.arguments, decodeOut);
         }
+        res.setHeader("x-swaparang-reply-check", checkSummary([invented()]));
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
         if (deps.showSent && (req.get("x-swaparang-show-sent") ?? req.get("x-cloak-show-sent")) === "1") {
           // messages now hold what was forwarded (cloaked); the newest user message, as sent
@@ -634,14 +655,16 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const decoders = new Map<number, StreamDecoder>();
       const toolBuf = new Map<number, Map<number, ToolCall>>();
       let withheld = false;
-      const segment = (s: string) => {
-        const g = guardResponse(decodeOut(s), rules);
+      const segmentWith = (decode: (s: string) => string) => (s: string) => {
+        const g = guardResponse(decode(s), rules);
         if (g.report.blocked) withheld = true;
         return g.text;
       };
+      const segment = segmentWith(decodeChecked);
+      const reasoning = segmentWith(decodeOut); // thinking isn't the answer: no note for it
       const decoderFor = (i: number) => {
         let d = decoders.get(i);
-        if (!d) decoders.set(i, (d = new StreamDecoder(state, holdback, segment)));
+        if (!d) decoders.set(i, (d = new StreamDecoder(state, holdback, i < 1_000_000 ? segment : reasoning)));
         return d;
       };
       let template: Record<string, unknown> | undefined;
@@ -694,6 +717,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           }
           if (ch.finish_reason) {
             content += d.flush();
+            if (idx === 0) content += inventedNote(invented());
             const calls = toolBuf.get(idx);
             if (calls?.size) {
               delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: mapJsonStrings(tc.function?.arguments ?? "", decodeOut) } }));
