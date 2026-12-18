@@ -8668,3 +8668,32 @@ test("166. Rows printed as lists keep their labels, brackets and quotes; a list 
   const about = "columns: ['Order', 'Client Name', 'Phone', 'Email', 'Town']\ndtypes: {'Order': 'object', 'Client Name': 'object', 'Phone': 'object', 'Email': 'object', 'Town': 'object'}\nempty: {'Order': 0, 'Client Name': 0, 'Phone': 0, 'Email': 0, 'Town': 0}";
   assert.equal((await encodeWithTables(about, new SwaparangState({ salt: "rows" }))).cloaked, about);
 });
+
+test("167. Code and type names after a label are never learned as values, and ones learned before are left alone", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const code = [
+    'print("   Mobile:", r[2])\nprint("   Email:", row[idx["Email"]])\nprint("Phone:", df.iloc[:, 2])',
+    "const u = { name: row.name, email: row.email, phone: rec.phone, accountNumber: rec.accountNumber };",
+    "interface Client { name: string; email: string; phone?: string; accountNumber: number }",
+    "class Client(BaseModel):\n    email: EmailStr\n    phone: Optional[str] = None\n    account_number: int",
+    "{'Client Name': 'object', 'Mobile': 'int64', 'Email': 'object'}",
+    "Client Name        str\nMobile           int64\nEmail              str\nCity               str\nBalance        float64",
+    "Client Name    False\nMobile         False\nEmail           True\nCity           False\ndtype: bool"
+  ];
+  for (const text of code) {
+    const state = new SwaparangState({ salt: "code" });
+    assert.equal((await encodeWithTables(text, state)).cloaked, text);
+    assert.equal(state.vault.size(), 0);
+  }
+  // a vault that learned them earlier: neither the tables, the text nor openmasq puts those stand-ins in
+  const old = new SwaparangState({ salt: "code" });
+  [["str", "Shaurya Sharma", "PersonName"], ["int64", "mlr85", "Phone"], ["r[3])", "q[D])@postelio.com", "EMAIL"], ["row[idx[", "rIV[IDA[@courlys.fr", "EMAIL"], ["string; phone?: string }", "exMVCn }@melvio.com", "EMAIL"]].forEach(([real, fake, concept]) => old.vault.put(real, fake, concept, "replace"));
+  const script = 'total = sum(Decimal(str(r[6])) for r in data)\nprint(r[3])\nx = row[idx["Status"]]\nz = df.astype("int64")  # Shaurya Sharma mlr85';
+  const kept = (await encodeWithTables(script, old)).cloaked;
+  assert.equal(kept.split("\n").slice(0, 3).join("\n"), script.split("\n").slice(0, 3).join("\n"));
+  // what stands beside the code is still hidden
+  const mixed = 'u = { email: row.email, phone: 9845012377, password: "hunter2xK9" }\nEmail: priya.sharma\nd["9845012377"] = row["Email"]\nprint("Email:", row["Email"], "meera.das@corp-mail.in")\npassword: Tr0ub4dor[3]x';
+  const out = (await encodeWithTables(mixed, new SwaparangState({ salt: "code" }))).cloaked;
+  for (const v of ["9845012377", "hunter2xK9", "priya.sharma", "meera.das", "Tr0ub4dor"]) assert.ok(!out.includes(v), v);
+  assert.ok(out.includes("email: row.email,") && out.includes('= row["Email"]'), out);
+});
