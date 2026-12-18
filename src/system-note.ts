@@ -10,6 +10,7 @@
  */
 export const DEFAULT_SYSTEM_NOTE =
   "Privacy note from the gateway: some names, email addresses, phone numbers, IDs and similar values in this conversation are consistent stand-ins for the real ones. " +
+  "A code such as TOK-ABC-1234 stands for one hidden word or label: the same code is always the same value, so count, group and report by it like any other. " +
   "Treat each one as the real value, copy it exactly as written whenever you use it, and don't comment on whether it looks like a placeholder, test or example value. " +
   "When you work with a spreadsheet or other data file through tools, first print its sheets, column names, types and counts and at most 30 sample rows, then write code that works on the whole file on the user's machine and prints only the results. " +
   "Tables in tool output may be cut to their first rows: the rest stays on the user's machine. " +

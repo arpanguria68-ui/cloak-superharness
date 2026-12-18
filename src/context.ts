@@ -143,6 +143,8 @@ function computeShapeConsistency(values: string[]): number {
   return maxFreq / values.length >= 0.6 ? 0.1 : (maxFreq / values.length) * 0.1;
 }
 
+const TIME_HEADER = /\b(?:time|timestamp|datetime|date|epoch|ts)\b|\b(?:created|updated|modified|started|ended|logged|seen) (?:at|on)\b/i;
+
 export function classifyColumns(
   headers: string[],
   sample: Row[],
@@ -252,8 +254,15 @@ export function classifyColumns(
     const measureHeader = !!headerMatch.concept && ["Amount", "Salary", "Date", "DateOfBirth", "StockLevel", "VendorCost", "ClinicalDate", "CardExpiry", "AgeOver89"].includes(headerMatch.concept);
     // dates written as 2026-01-20 or 20/01/2026 are not identifiers, whatever the header
     const dateShare = strValues.filter((v) => /^\d{4}-\d{2}-\d{2}/.test(v) || /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(v)).length / Math.max(1, strValues.length);
+    // seconds or milliseconds since 1970 (2001 to 2035) under a header that names a time: moments, not identifiers
+    const moments = TIME_HEADER.test(header.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")) && strValues.length > 0 && strValues.every((v) => /^\d{10}(?:\d{3})?$/.test(v) && Number(v.slice(0, 10)) >= 1e9 && Number(v.slice(0, 10)) < 2051222400);
+    if (moments) {
+      chosenConcept = "Date";
+      confidence = 0.85;
+      method = "header-only";
+    }
     const weakOrPatternOnly = confidence < 0.8 || (method === "regex" && headerMatch.concept !== chosenConcept);
-    if (strValues.length >= 5 && longDigitShare >= 0.9 && distinctShare >= 0.9 && !measureHeader && dateShare < 0.9 && weakOrPatternOnly) {
+    if (strValues.length >= 5 && longDigitShare >= 0.9 && distinctShare >= 0.9 && !measureHeader && !moments && dateShare < 0.9 && weakOrPatternOnly) {
       const ID_CONCEPTS = ["Phone", "BankAccount", "CardNumber", "Aadhaar", "IBAN", "CustomerId", "EmployeeId", "HealthId", "Passport"];
       // Keep a specific ID type only when the header backs it up; a bare value pattern isn't enough
       // (catalogue identifiers named by their header, e.g. "NHS Number", keep their own type too)

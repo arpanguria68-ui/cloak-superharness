@@ -152,6 +152,9 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   comment on. It is merged into the first system message (one system message: some models refuse
   two) and never changes, so provider prompt caching keeps working. `SWAPARANG_SYSTEM_PROMPT` replaces
   the text, `off` removes it (`SYSTEM_PROMPT` in the Oracle bundle's `.env`).
+- **Exact counts for attached sheets.** An AI model can't count hundreds of rows, so each attached sheet of
+  20 rows or more comes with counts, sums and averages per column, made by the gateway over all its rows,
+  in stand-ins.
 - **Sheets and tables in tool output:** when an agent prints a spreadsheet or table (a pandas print,
   CSV, TSV, markdown, JSON records or lines, Python rows, a PowerShell or SQL table), Swaparang finds
   it by its shape, decides each column from its header and its values (a column of names or of long

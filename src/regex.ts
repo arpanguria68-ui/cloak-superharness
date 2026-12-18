@@ -412,7 +412,8 @@ export function detectRegexHits(source: string): RegexHit[] {
 
 export function detectPrimaryConceptForValue(val: string): RegexHit | null {
   const trimmed = val.trim();
-  if (!trimmed) return null;
+  // a reading or a computed amount: its 12 decimals are not an Aadhaar number
+  if (!trimmed || /^-?\d{1,15}\.\d+$/.test(trimmed)) return null;
   // a bare long number is "some identifier" only in running text: a column of them is typed by its header
   // and by the column checks (phone, account, customer ID), which know more
   const hits = detectRegexHits(trimmed).filter((h) => h.concept !== "RecordId");

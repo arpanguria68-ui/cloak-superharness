@@ -4,6 +4,7 @@ import { classifyColumns, ontology } from "./context.js";
 import { encodePayload, encodeTexts, encodeValue, replayable } from "./encoder.js";
 import { isPartyHeader, valueRules } from "./column-values.js";
 import { effectiveHandling } from "./compliance.js";
+import { isOpenLabel, labelType, noteOpenLabels } from "./open-labels.js";
 import { inferIndianStatePrefix } from "./fakes.js";
 import { generaliseValue } from "./identifiers.js";
 import { columnKey } from "./text-util.js";
@@ -64,6 +65,7 @@ export class SwaparangEngine {
       const headers = table.headers.map(columnKey);
       table = { ...table, headers, rows: table.rows.map((r) => Object.fromEntries(table.headers.map((h, i) => [headers[i], Object.hasOwn(r, h) ? r[h] : null]))) };
     }
+    noteOpenLabels(this.state.vault, [table]);
     const sample = sampleRows(table.rows, 60);
     const columns = classifyColumns(table.headers, sample, {
       enableHybridSemantic: opts?.enableHybridSemantic ?? false
@@ -200,13 +202,17 @@ export class SwaparangEngine {
           // Fail closed: a column the classifier can't place with confidence is NOT sent raw.
           // Every cell gets the free-text scan (vault replay + regex + names + openmasq);
           // cells with nothing sensitive keep their original value and type.
-          if (profile.action === "ignore") {
+          // A label hidden only on a guess, which the request shows anyway, is scanned the same way.
+          const guess = profile.method === "high-cardinality" && profile.concept === "QuasiIdentifier";
+          if (profile.action === "ignore" || (guess && isOpenLabel(this.state.vault, strVal))) {
             outRow[h] = rawVal;
             freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
             continue;
           }
 
-          const encoded = encodeValue(rawVal, profile.concept, this.state, {
+          const type = guess ? labelType(this.state.vault, strVal) : undefined;
+          const encoded = encodeValue(rawVal, type ?? profile.concept, this.state, {
+            guess,
             identitySeed,
             fakePan,
             fakeCompany,
