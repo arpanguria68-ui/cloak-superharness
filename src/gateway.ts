@@ -9,13 +9,13 @@ import { SwaparangEngine } from "./engine.js";
 import { decodeText } from "./decoder.js";
 import { visualsNotice, checkReply, checkSummary, holdsVisuals, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
 import { encodeText } from "./encoder.js";
-import { ingestAnyInput, serializeToCsv } from "./formats.js";
+import { ingestAnyInput, serializeToCsv, WorkbookError } from "./formats.js";
 import { tooMuchText } from "./limits.js";
 import { GatewayStore, type Connection, type InternalKey } from "./gateway-store.js";
 import { callContext, finishCall, markFirstToken, startCall, type GatewayCall } from "./gateway-traffic.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
 import { systemNoteFromEnv, withSystemNote } from "./system-note.js";
-import { applyModelGuards, guardRequest, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
+import { applyModelGuards, guardRequestPaced, guardResponse, type GuardReport, type GuardRule } from "./guardrails.js";
 import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
@@ -202,7 +202,9 @@ async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: 
           if (i === lastUser && /\.xls[xm]$/i.test(filename) && holdsVisuals(buf)) visuals = true;
           const parts = m.content;
           if (TABLE_EXT.test(filename)) {
-            const tables = await ingestAnyInput(/\.xls[xm]$/i.test(filename) ? buf : buf.toString("utf8"), filename);
+            const tables = await ingestAnyInput(/\.xls[xm]$/i.test(filename) ? buf : buf.toString("utf8"), filename).catch((e) => {
+              throw e instanceof WorkbookError ? new GatewayError(400, e.message, "invalid_request_error", "file_unreadable") : e;
+            });
             // Every sheet becomes its own text part in place of the file part
             const holders: ContentPart[] = tables.map(() => ({ type: "text", text: "" }));
             parts.splice(p, 1, ...holders);
@@ -255,8 +257,7 @@ async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: 
 }
 
 /** Render a cloaked sheet as CSV text the model can read */
-function renderTable(filename: string, sheetName: string, headers: string[], rows: Array<Record<string, unknown>>, total: number): string {
-  const shown = rows.slice(0, FILE_ROW_CAP);
+function renderTable(filename: string, sheetName: string, headers: string[], shown: Array<Record<string, unknown>>, total: number): string {
   let csv = serializeToCsv(headers, shown as never);
   let note = shown.length < total ? ` (first ${shown.length} of ${total} rows)` : ` (${total} rows)`;
   if (csv.length > FILE_CHAR_CAP) {
@@ -522,7 +523,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const dataSlots = slots.filter((s) => s.scope === "data");
       const queryText = querySlots.map((s) => s.get()).join("\n");
       const convo: SheetTable = { sheetName: "conversation", headers: ["content"], rows: dataSlots.map((s) => ({ content: s.get() })) };
-      const pre = await applyModelGuards(guardRequest(queryText, [convo, ...files.map((f) => f.table)], rules), rules, { classify: deps.classify });
+      const pre = await applyModelGuards(await guardRequestPaced(queryText, [convo, ...files.map((f) => f.table)], rules), rules, { classify: deps.classify });
       if (pre.report.blocked) {
         const rule = rules.find((r) => r.name === pre.report.blockedBy);
         report(key, req, { keyId: key.id, owner: key.owner, replaced: 0, blocked: pre.report.blockedBy, ms: Date.now() - started, stream: !!body.stream });
@@ -606,14 +607,14 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       noteOpenLabels(state.vault, files.map((_, i) => pre.tables[i + 1]));
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
-        const out = await engine.cloakTable(pre.tables[i + 1]);
+        const out = await engine.cloakTable(pre.tables[i + 1], { show: { rows: FILE_ROW_CAP, chars: FILE_CHAR_CAP } });
         const name = (await encodeText(f.filename, state)).cloaked;
         const cloakedCols = out.columns.filter((c) => c.action !== "ignore" && c.handling !== "passthrough").length;
         replaced += cloakedCols * out.cloakedRows.length;
         const totals = columnTotals(f.table.sheetName, out.columns, out.cloakedRows);
         // a sum is in no cell: without this the reply check could take a long one for a made-up phone number
         for (const m of totals.matchAll(/\b(?:sum|average) (-?[\d.]+)/g)) for (const v of knownValues(m[1])) known.add(v);
-        f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows, f.table.rows.length) + totals);
+        f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows.slice(0, out.shownRows), f.table.rows.length) + totals);
       }
 
       leave();

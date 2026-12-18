@@ -2,6 +2,7 @@
 import { SwaparangState, NAME_PART } from "./cache.js";
 import { classifyColumns, ontology } from "./context.js";
 import { encodePayload, encodeTexts, nameFirst, encodeValue, replayable } from "./encoder.js";
+import { PLAIN_NUMBER, UNREAD } from "./column-totals.js";
 import { isPartyHeader, valueRules } from "./column-values.js";
 import { effectiveHandling } from "./compliance.js";
 import { isOpenLabel, labelType, noteOpenLabels } from "./open-labels.js";
@@ -37,6 +38,30 @@ export interface SwaparangSheetResult {
   payload: EncodedPayload;
   reviewItems: ReviewItem[];
   chunkCount: number;
+  /** Rows from the top that are encoded in full and may be sent (all of them, unless `show` was given) */
+  shownRows: number;
+}
+
+/** What of a big sheet can be sent at all: that many rows, or letters */
+export interface SheetLimit {
+  rows: number;
+  chars: number;
+}
+
+const READ_ROWS = 5000; // running text is read this far at least, so that what one row shows to be private is hidden in the others
+const TAIL_VALUES = 200; // of the rows after that, only the totals are sent: they list a column's most frequent values
+
+/** shown: rows that may be sent. read: rows whose running text is encoded */
+function rowLimits(table: SheetTable, show?: SheetLimit): { shown: number; read: number } {
+  const all = table.rows.length;
+  if (!show) return { shown: all, read: all };
+  let chars = 0;
+  let fits = 0;
+  while (fits < all && fits < Math.max(show.rows, READ_ROWS) && chars <= show.chars * 1.5) {
+    const row = table.rows[fits++];
+    for (const h of table.headers) chars += String(row[h] ?? "").length + 1;
+  }
+  return { shown: Math.min(fits, show.rows), read: fits };
 }
 
 export interface BatchProgressInfo {
@@ -45,6 +70,12 @@ export interface BatchProgressInfo {
   processedRows: number;
   totalRows: number;
   batchMs: number;
+}
+
+interface TailCell {
+  outRow: Row;
+  text: string;
+  rawVal?: Row[string];
 }
 
 export class SwaparangEngine {
@@ -58,6 +89,8 @@ export class SwaparangEngine {
       onBatchProgress?: (info: BatchProgressInfo) => void;
       /** per-column overrides by header (user > policy > local model > classifier) */
       columnRules?: Record<string, ColumnRule>;
+      /** only the first rows will be sent, the others only as column totals: their running text isn't encoded */
+      show?: SheetLimit;
     }
   ): Promise<SwaparangSheetResult> {
     // a table handed over as JSON hasn't been through the file parsers (formats.ts)
@@ -86,6 +119,8 @@ export class SwaparangEngine {
     const cloakedRows: Row[] = [];
     const reviewItems: ReviewItem[] = [];
     let chunkCount = 0;
+    const { shown: shownRows, read: readRows } = rowLimits(table, opts?.show);
+    const tail = new Map<string, TailCell[]>();
     const effectiveChunkSize = Math.max(1, opts?.chunkSize ?? 5000);
     const totalChunks = Math.max(1, Math.ceil(table.rows.length / effectiveChunkSize));
 
@@ -132,6 +167,14 @@ export class SwaparangEngine {
         /** Set for fail-closed scans of low-confidence columns: restored when the scan changes nothing */
         rawVal?: Row[string];
       }> = [];
+
+      const addText = (job: (typeof freeTextJobs)[number]) => {
+        if (job.rowIndex < readRows) return void freeTextJobs.push(job);
+        job.outRow[job.column] = UNREAD; // never the cell itself: scanTail puts in what the totals need
+        const cells = tail.get(job.column) ?? [];
+        tail.set(job.column, cells);
+        cells.push({ outRow: job.outRow, text: job.text, rawVal: job.rawVal });
+      };
 
       for (let localIdx = 0; localIdx < chunk.rows.length; localIdx++) {
         const rowIndex = chunk.startRow + localIdx;
@@ -192,7 +235,7 @@ export class SwaparangEngine {
             else if (rule.action === "generalise") outRow[h] = generaliseValue(rawVal) ?? encodeValue(rawVal, "QuasiIdentifier", this.state, { identitySeed });
             else if (profile.concept === "FreeText") {
               outRow[h] = strVal;
-              freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed });
+              addText({ outRow, column: h, rowIndex, text: strVal, identitySeed });
               continue;
             } else outRow[h] = encodeValue(rawVal, profile.concept, this.state, { identitySeed, fakePan, fakeCompany, stateCode, handlingOverride: profile.handling });
             if (rule.action !== "keep") colAffects.set(h, (colAffects.get(h) ?? 0) + 1);
@@ -218,7 +261,7 @@ export class SwaparangEngine {
           const guess = profile.method === "high-cardinality" && profile.concept === "QuasiIdentifier";
           if (profile.action === "ignore" || (guess && isOpenLabel(this.state.vault, strVal))) {
             outRow[h] = rawVal;
-            freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
+            addText({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
             continue;
           }
 
@@ -250,7 +293,7 @@ export class SwaparangEngine {
           }
           // Cloaked once per chunk below, in one batched openmasq call
           outRow[h] = strVal;
-          freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed });
+          addText({ outRow, column: h, rowIndex, text: strVal, identitySeed });
         }
 
         cloakedRows.push(outRow);
@@ -307,6 +350,7 @@ export class SwaparangEngine {
         });
       }
     }
+    for (const [column, cells] of tail) await this.scanTail(table, column, cells, cloakedRows.slice(0, readRows));
     } finally {
       this.state.vault.endBatch();
     }
@@ -337,7 +381,45 @@ export class SwaparangEngine {
       cloakedRows,
       payload,
       reviewItems: reviewItems.slice(0, 100),
-      chunkCount
+      chunkCount,
+      shownRows
     };
+  }
+
+  /**
+   * The running text of rows that are not sent. Only the totals use it, and they list a column's most
+   * frequent values, or add up its numbers: those are encoded, each once. Any other cell becomes a mark that
+   * says how many different values there are and how long they are, and nothing else.
+   */
+  private async scanTail(table: SheetTable, column: string, cells: TailCell[], read: Row[]): Promise<void> {
+    const key = (v: string) => v.trim().toLowerCase(); // two spellings of a name may get one stand-in: counted together
+    const counts = new Map<string, number>();
+    let filled = 0;
+    let numbers = 0;
+    for (const row of table.rows) {
+      const v = row[column];
+      const s = v === null || v === undefined ? "" : String(v).trim();
+      if (!s) continue;
+      filled++;
+      if (PLAIN_NUMBER.test(s)) numbers++;
+      counts.set(key(s), (counts.get(key(s)) ?? 0) + 1);
+    }
+    const wanted = numbers >= filled * 0.9 ? counts : new Set([...counts].sort((a, b) => b[1] - a[1]).slice(0, TAIL_VALUES).map(([v]) => v));
+    // a value that the first rows hold too is encoded already
+    const done = new Map(read.map((out, i) => [String(table.rows[i][column] ?? ""), String(out[column] ?? "")]));
+    const texts = [...new Set(cells.filter((c) => !done.has(c.text) && wanted.has(key(c.text))).map((c) => c.text))];
+    const encoded = await encodeTexts(texts.map((text) => ({ text })), this.state);
+    texts.forEach((t, i) => done.set(t, encoded[i].cloaked));
+    const marks = new Map<string, string>();
+    for (const c of cells) {
+      const cloaked = done.get(c.text);
+      if (cloaked !== undefined) {
+        c.outRow[column] = cloaked === c.text && c.rawVal !== undefined ? c.rawVal : cloaked;
+        continue;
+      }
+      const own = c.text.trim();
+      if (!marks.has(own)) marks.set(own, `${UNREAD}${marks.size}`.padEnd(Math.min(own.length, 100), UNREAD));
+      c.outRow[column] = marks.get(own)!;
+    }
   }
 }
