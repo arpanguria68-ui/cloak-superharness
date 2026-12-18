@@ -484,6 +484,14 @@ async function readSheets(input: Readable): Promise<SheetTable[]> {
   return tables;
 }
 
+/** The file itself can't be opened. The message is for the person who sent it */
+export class WorkbookError extends Error {
+  constructor(cause: unknown) {
+    super("This workbook can't be opened: it is damaged, incomplete or protected with a password. Open it in Excel, save it again without a password and attach the new copy.", { cause });
+    this.name = "WorkbookError";
+  }
+}
+
 export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
   // Use streaming WorkbookReader for large Excel workbooks (> 4 MB) to keep memory low
   if (buffer.length > 4 * 1024 * 1024) {
@@ -500,7 +508,9 @@ export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
   // (openpyxl, LibreOffice): leave them out
   const skip = async () => undefined;
   Object.assign(wb.xlsx, { _processDrawingEntry: skip, _processDrawingRelsEntry: skip });
-  await wb.xlsx.load(buffer as unknown as ArrayBuffer, { ignoreNodes: ["drawing", "legacyDrawing", "picture"] } as never);
+  await wb.xlsx.load(buffer as unknown as ArrayBuffer, { ignoreNodes: ["drawing", "legacyDrawing", "picture"] } as never).catch((e: unknown) => {
+    throw new WorkbookError(e);
+  });
   const tables: SheetTable[] = [];
 
   for (const ws of wb.worksheets) {

@@ -8517,3 +8517,38 @@ test("161. A damaged workbook ends with an error: the streaming reader never wai
   assert.equal(waiting, 0);
   assert.ok(failed > 60, `${failed}`);
 });
+
+test("162. A big sheet: rows that are not sent cost little, count exactly, and are never shown unencoded", async () => {
+  const { columnTotals } = await import("../src/column-totals.js");
+  const n = 9000;
+  const rows = Array.from({ length: n }, (_, i) => ({
+    Ref: `R${i}`,
+    Remark: i % 3 === 0 ? "Paid in full" : i % 3 === 1 ? `mail asha${i % 5}@corp-mail.in` : `own note ${i * 7919}`,
+    Detail: `Parcel ${i * 7919} went to ravi.k${i}@corp-mail.in`
+  }));
+  const table = { sheetName: "Big", headers: ["Ref", "Remark", "Detail"], rows };
+  const whole = await new SwaparangEngine(new SwaparangState({ salt: "big" })).cloakTable(table);
+  const part = await new SwaparangEngine(new SwaparangState({ salt: "big" })).cloakTable(table, { show: { rows: 2000, chars: 400_000 } });
+  assert.equal(part.shownRows, 2000);
+  assert.deepEqual(part.cloakedRows.slice(0, 2000), whole.cloakedRows.slice(0, 2000));
+  const totals = columnTotals("Big", part.columns, part.cloakedRows);
+  assert.equal(totals, columnTotals("Big", whole.columns, whole.cloakedRows));
+  assert.match(totals, /"Paid in full" = 3000/);
+  assert.ok(!totals.includes("\u0000"));
+  assert.ok(!JSON.stringify(part.cloakedRows).includes("@corp-mail.in"));
+  // few letters fit: fewer rows are read, and no more than those may be sent
+  const narrow = await new SwaparangEngine(new SwaparangState({ salt: "big" })).cloakTable(table, { show: { rows: 2000, chars: 20_000 } });
+  assert.ok(narrow.shownRows > 200 && narrow.shownRows < 1000, `${narrow.shownRows}`);
+  assert.ok(!JSON.stringify(narrow.cloakedRows).includes("@corp-mail.in"));
+  // "[SUPPRESSED]" stands for many different cells: not listed with a count that some of them are missing from
+  const profile = [{ name: "X", concept: "FreeText", handling: "replace", action: "ignore" }] as never;
+  const cells = [...Array(30).fill("[SUPPRESSED]"), ...Array(20).fill("ok"), ...Array(5).fill("\u00001")].map((X) => ({ X }));
+  const line = columnTotals("S", profile, cells);
+  assert.ok(line.includes('"ok" = 20; and 2 other values with 30 or fewer each') && !line.includes("SUPPRESSED"), line);
+});
+
+test("163. A workbook that can't be opened: the sender is told so in plain words, and nothing is sent", async () => {
+  const good = await writeXlsxBuffer([{ sheetName: "P", headers: ["Name"], rows: [{ Name: "Asha" }] }]);
+  for (const bad of [good.subarray(0, good.length >> 1), Buffer.from("not a workbook"), Buffer.from("d0cf11e0a1b11ae1", "hex")])
+    await assert.rejects(parseXlsxBuffer(bad), (e: Error) => e.name === "WorkbookError" && /damaged, incomplete or protected with a password/.test(e.message));
+});

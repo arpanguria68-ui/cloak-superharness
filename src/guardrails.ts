@@ -219,10 +219,11 @@ function shannon(s: string): number {
 
 function detectHighEntropy(text: string): Span[] {
   const spans: Span[] = [];
-  const secretSpans = detectRegexHits(text).filter((h) => h.concept === "Secret");
+  let secretSpans: ReturnType<typeof detectRegexHits> | undefined; // looked for only when there is a long token: most cells have none
   for (const m of text.matchAll(/[A-Za-z0-9+/=_-]{24,}/g)) {
     const tok = m[0];
     const start = m.index!;
+    secretSpans ??= detectRegexHits(text).filter((h) => h.concept === "Secret");
     if (secretSpans.some((s) => start < s.end && start + tok.length > s.start)) continue; // already a known secret
     if (/^[a-z_-]+$/i.test(tok) || /^\d+$/.test(tok) || /^__CLK_/.test(tok)) continue; // words / numbers / sentinels
     const classes = [/[a-z]/, /[A-Z]/, /\d/].filter((r) => r.test(tok)).length;
@@ -420,12 +421,28 @@ function addFindings(report: GuardReport, findings: GuardFinding[]) {
   }
 }
 
+type Guarded = { query: string; tables: SheetTable[]; report: GuardReport };
+
 /** Pre-flight: query + every data cell. Never mutates the input tables (copy-on-write rows). */
-export function guardRequest(
-  query: string,
-  tables: SheetTable[],
-  rules: GuardRule[]
-): { query: string; tables: SheetTable[]; report: GuardReport } {
+export function guardRequest(query: string, tables: SheetTable[], rules: GuardRule[]): Guarded {
+  const steps = guardSteps(query, tables, rules);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+  }
+}
+
+/** The same check with pauses: a sheet of 60,000 rows takes seconds, and other requests are answered meanwhile */
+export async function guardRequestPaced(query: string, tables: SheetTable[], rules: GuardRule[]): Promise<Guarded> {
+  const steps = guardSteps(query, tables, rules);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+function* guardSteps(query: string, tables: SheetTable[], rules: GuardRule[]): Generator<undefined, Guarded> {
   const report = emptyReport();
   const q = evaluateText(query, "query", rules);
   addFindings(report, q.findings);
@@ -435,31 +452,33 @@ export function guardRequest(
   }
 
   const dataRules = rules.filter((r) => r.enabled && r.scopes.includes("data"));
-  const outTables = dataRules.length === 0
-    ? tables
-    : tables.map((t) => {
-        let changed = false;
-        const rows = t.rows.map((row, rIdx) => {
-          let out: Row | null = null;
-          for (const h of t.headers) {
-            const v = row[h];
-            if (typeof v !== "string" || v.length < 3) continue;
-            const ev = evaluateText(v, "data", dataRules, { sheet: t.sheetName, row: rIdx, column: h });
-            if (ev.findings.length) addFindings(report, ev.findings);
-            if (ev.blocked && !report.blocked) {
-              report.blocked = true;
-              report.blockedBy = ev.blockedBy?.name;
-            }
-            if (ev.text !== v) {
-              out ??= { ...row };
-              out[h] = ev.text;
-            }
+  const clean = new Set<string>(); // a value that repeats down a column is checked once, unless something was found in it
+  const outTables: SheetTable[] = dataRules.length === 0 ? tables : [];
+  if (dataRules.length > 0) {
+    for (const t of tables) {
+      let changed = false;
+      const rows: Row[] = [];
+      for (const [rIdx, row] of t.rows.entries()) {
+        if (rIdx % 250 === 249) yield;
+        const edited = new Map<string, string>();
+        for (const h of t.headers) {
+          const v = row[h];
+          if (typeof v !== "string" || v.length < 3 || clean.has(v)) continue;
+          const ev = evaluateText(v, "data", dataRules, { sheet: t.sheetName, row: rIdx, column: h });
+          if (ev.findings.length) addFindings(report, ev.findings);
+          else if (v.length <= 80) clean.add(v);
+          if (ev.blocked && !report.blocked) {
+            report.blocked = true;
+            report.blockedBy = ev.blockedBy?.name;
           }
-          if (out) changed = true;
-          return out ?? row;
-        });
-        return changed ? { ...t, rows } : t;
-      });
+          if (ev.text !== v) edited.set(h, ev.text);
+        }
+        if (edited.size) changed = true;
+        rows.push(edited.size ? Object.fromEntries(Object.entries(row).map(([k, v]) => [k, edited.get(k) ?? v])) : row);
+      }
+      outTables.push(changed ? { ...t, rows } : t);
+    }
+  }
 
   return { query: q.text, tables: outTables, report };
 }

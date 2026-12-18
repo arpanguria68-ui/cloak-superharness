@@ -2,9 +2,11 @@
 import type { ColumnProfile, Row } from "./types.js";
 
 const MIN_ROWS = 20; // a shorter table is read correctly as it is
+/** A cell of a row that isn't sent, which was not encoded: counted, never shown */
+export const UNREAD = "\u0000";
 const TOP = 15;
 const MAX_COLUMNS = 60;
-const PLAIN_NUMBER = /^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,20})?$/;
+export const PLAIN_NUMBER = /^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,20})?$/;
 
 /** Sum of plain decimals, exact: 0.1 + 0.2 is 0.3 */
 function exactSum(values: string[]): string {
@@ -61,9 +63,15 @@ export function columnTotals(sheetName: string, columns: ColumnProfile[], rows: 
     }
     // values that repeat; not each row's own value, and not long text
     if (longest <= 80 && counts.size <= (numeric ? 20 : filled * 0.9)) {
-      const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, TOP);
+      const sorted = [...counts].sort((a, b) => b[1] - a[1]);
+      const unread = sorted.some(([v]) => v.startsWith(UNREAD));
+      // different cells become the same "[SUPPRESSED]": with some of them unread, its count would be too low
+      const shownValue = ([v]: [string, number]) => !unread || !(v.startsWith(UNREAD) || v.includes("[SUPPRESSED]"));
+      const top = sorted.filter(shownValue).slice(0, TOP);
+      const listed = new Set(top.map(([v]) => v));
       const more = counts.size - top.length;
-      parts.push(top.map(([v, n]) => `"${v}" = ${n}`).join("; ") + (more ? `; and ${more} other values with ${top[top.length - 1][1]} or fewer each` : ""));
+      const most = Math.max(top.at(-1)?.[1] ?? 0, sorted.find(([v]) => !listed.has(v))?.[1] ?? 0);
+      if (top.length) parts.push(top.map(([v, n]) => `"${v}" = ${n}`).join("; ") + (more ? `; and ${more} other values with ${most} or fewer each` : ""));
     }
     if (!parts.length) continue;
     if (blank) parts.push(`blank = ${blank}`);

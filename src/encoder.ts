@@ -541,7 +541,7 @@ function restoreSentinels(txt: string, sentinelToFake: Map<string, string>): str
 // bare numbers ("4 7 1 9 ..."), and a single line of many thousands of characters. Its time grows with the square of the length, so a pasted blob could
 // hold up the whole server. Such a stretch is given to it in pieces; all other text is left as it is.
 const SLOW_STRETCH = /[^\s]{1200,}|(?:\d[^\s\p{L}]{0,11}[^\S\r\n]+){40,}/gu;
-const LONG_LINE = /[^\r\n]{6000,}/g;
+const LONG_LINE = 6000;
 const LINE_PIECE = 2500;
 const NUMBER_PIECE = 120;
 const RUN_PIECE = 800;
@@ -549,16 +549,26 @@ const MAX_PIECE = 3200;
 const KEY_LIKE = /^(?=[^]*[G-Zg-z])(?=[^]*\d)/;
 const PROBE = 60; // characters looked at on each side of a cut
 
+/** Start and end of each long line. A pattern would try every letter of every shorter line as a start */
+function longLines(text: string): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let from = 0;
+  for (const line of text.split(/[\r\n]/)) {
+    if (line.length >= LONG_LINE) out.push([from, from + line.length]);
+    from += line.length + 1;
+  }
+  return out;
+}
+
 /** Where to cut the slow stretches of a text: never inside, or just in front of, something openmasq would hide */
 async function slowStretchCuts(text: string, state: SwaparangState): Promise<number[]> {
   const cuts: number[] = [];
   const stretches = [
-    ...[...text.matchAll(SLOW_STRETCH)].map((m) => ({ m, spaced: /\s/.test(m[0]), size: /\s/.test(m[0]) ? NUMBER_PIECE : RUN_PIECE })),
-    ...[...text.matchAll(LONG_LINE)].map((m) => ({ m, spaced: true, size: LINE_PIECE }))
+    ...[...text.matchAll(SLOW_STRETCH)].map((m) => ({ from: m.index!, end: m.index! + m[0].length, spaced: /\s/.test(m[0]), size: /\s/.test(m[0]) ? NUMBER_PIECE : RUN_PIECE })),
+    ...longLines(text).map(([from, end]) => ({ from, end, spaced: true, size: LINE_PIECE }))
   ];
-  for (const { m, spaced, size } of stretches) {
-    const end = m.index! + m[0].length;
-    for (let at = m.index! + size; at < end - PROBE; at += size) {
+  for (const { from, end, spaced, size } of stretches) {
+    for (let at = from + size; at < end - PROBE; at += size) {
       // after a space, or after the last character that separates things in JSON, code and addresses
       const near = text.slice(at - PROBE, at);
       const sep = spaced ? near.search(/\s\S*$/) : near.search(/[,;{}\[\]|<>"&?、。，][^,;{}\[\]|<>"&?、。，]*$/);
