@@ -10,7 +10,7 @@ import { breathe } from "./limits.js";
 import { asciiDigits, detectHindiAddresses, detectHindiNames, hasHindi, insideHindiWord, isHindiCommon, sharesHindiWord } from "./hindi.js";
 import { detectPersonNames, isNameStopword } from "./names.js";
 import { detectStreetAddresses } from "./addresses.js";
-import { detectPaymentAddresses, detectRegexHits, LOOPBACK, looksLikeSecret } from "./regex.js";
+import { detectPaymentAddresses, detectRegexHits, isDecimalPart, LOOPBACK, onlyDecimals, looksLikeSecret } from "./regex.js";
 import { ColumnProfile, EncodedPayload, HandlingMode, Row } from "./types.js";
 
 // v2: payload integrity is an HMAC keyed from the secret vault salt (v1 used a public key: forgeable)
@@ -446,7 +446,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     while ((m = rx.exec(working)) !== null) {
       const start = m.index;
       const end = start + m[0].length;
-      if (!overlapsClaimed(start, end) && !insideHindiWord(working, start, end)) {
+      if (!overlapsClaimed(start, end) && !insideHindiWord(working, start, end) && !isDecimalPart(working, start, end, true)) {
         claimed.push({ start, end, fake: rec.fake });
         matches++;
       }
@@ -668,8 +668,9 @@ async function runOpenMasqRaw(
   // Only the candidate fakes present in the text (O(1) vs O(vaultSize))
   const omVault: OpenMasqVault = {};
   for (const rec of state.vault.findCandidateFakesForText(text)) {
-    // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these
-    if (!hasHindi(rec.real)) omVault[rec.fake] = rec.real;
+    // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these.
+    // It replaces what it knows inside a decimal too ("0.411001")
+    if (!hasHindi(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
   }
   try {
     const res = await pseudonymize(text, {
@@ -684,7 +685,7 @@ async function runOpenMasqRaw(
       // openmasq may "detect" a span holding OUR sentinel ("password=__CLK_RX_0__", a connection
       // string around one). That span is already handled: undo openmasq's rewrite, never vault it.
       // a loopback address is not personal data either (see LOOPBACK)
-      if (SENTINEL_RX.test(m.value) || LOOPBACK.test(m.value.trim()) || (m.category && skipCategories?.has(m.category))) {
+      if (SENTINEL_RX.test(m.value) || LOOPBACK.test(m.value.trim()) || (m.category && skipCategories?.has(m.category)) || onlyDecimals(text, m.value)) {
         if (m.placeholder) out = out.split(m.placeholder).join(m.value);
         continue;
       }
@@ -846,7 +847,7 @@ function splitStandalone(text: string, value: string): string[] {
   const parts: string[] = [];
   let from = 0;
   for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + value.length)) {
-    if (/[\p{L}\p{M}\p{N}]/u.test(text[at - 1] ?? "") || /[\p{L}\p{M}\p{N}]/u.test(text[at + value.length] ?? "")) continue;
+    if (/[\p{L}\p{M}\p{N}]/u.test(text[at - 1] ?? "") || /[\p{L}\p{M}\p{N}]/u.test(text[at + value.length] ?? "") || isDecimalPart(text, at, at + value.length, true)) continue;
     parts.push(text.slice(from, at));
     from = at + value.length;
   }

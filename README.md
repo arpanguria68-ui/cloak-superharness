@@ -177,6 +177,12 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   to the result that says how to fix it. From the third identical failure it tells the AI to change the
   command, and after 8 it ends the turn with a message instead of calling the AI service again
   (`SWAPARANG_LOOP_STOP`, `off` for never, `LOOP_STOP` in the Oracle bundle's `.env`).
+- **Commands that cannot run:** PowerShell needs `&` before a quoted program path. When the AI leaves it
+  out of a `pwsh` or `powershell` tool call, the gateway puts it in, so the agent does not repeat a
+  command that can only fail. Nothing else in a command is changed. `SWAPARANG_FIX_COMMANDS=off`
+  leaves commands as written (`FIX_COMMANDS` in the Oracle bundle's `.env`).
+- **Decimals stay exact:** the digits after a decimal point (`0.9073569482288828`) are not taken for a
+  card, phone or PIN code, so shares and averages reach the AI as they are.
 - **Long chats stay quick:** the masked form of each message is kept in memory and used again, and a
   message is checked again only when something learned since could be in it.
 - **Readable paths:** in a file path, user names, project names and document names get stand-ins;

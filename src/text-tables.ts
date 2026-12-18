@@ -7,6 +7,7 @@
  * assumed), its columns are classified and cloaked like an attached sheet, and it is written back in
  * the same layout. The rest of the text is cloaked as before.
  */
+import { isDecimalPart } from "./regex.js";
 import type { SwaparangState } from "./cache.js";
 import { NAME_PART } from "./cache.js";
 import { classifyColumns } from "./context.js";
@@ -797,7 +798,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
     const r = rec.real.toLowerCase();
     for (let at = lower.indexOf(r); at >= 0; at = lower.indexOf(r, at + r.length)) {
       const end = at + r.length;
-      if (word(text[at - 1]) || word(text[end]) || !free(at, end)) continue;
+      if (word(text[at - 1]) || word(text[end]) || !free(at, end) || isDecimalPart(text, at, end, true)) continue;
       hits.push({ start: at, end, fake: rec.fake });
     }
   }

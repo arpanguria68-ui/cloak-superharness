@@ -306,6 +306,41 @@ function nextMatch(spec: PatternSpec, text: string): RegExpExecArray | null {
   return null;
 }
 
+/**
+ * Digits of a decimal number: those after the point are a share or an average (0.9073569482288828), not a card, phone or PIN code:
+ * a stand-in there would hand the AI a different number. "1.9876543210" may be a numbered list without a space,
+ * so a short number with a whole part is not trusted to be a decimal, nor a `strong` find at the start of a line.
+ */
+export function isDecimalPart(text: string, start: number, end: number, strong: boolean): boolean {
+  if (!/^\d+$/.test(text.slice(start, end))) return false;
+  // 219500.50 is an amount, not the PIN code 219500 (pandas prints a PIN code as 411001.0)
+  if (end - start === 6 && /^\.\d{2,20}(?![\w.])/.test(text.slice(end, end + 24))) return true;
+  if (text[start - 1] !== ".") return false;
+  let i = start - 1;
+  while (i > 0 && start - i < 20 && /\d/.test(text[i - 1])) i--;
+  const whole = text.slice(i, start - 1);
+  const before = text[i - 1] ?? "";
+  if (!whole ? /[^\s=:(,[<>"'\-+|/]/.test(before) : /[\p{L}\d._]/u.test(before)) return false; // "no.98450", "1.2.3"
+  if (/^0*$/.test(whole)) return true;
+  const listed = whole.length <= 3 && /(?:^|\n)[ \t]*$/.test(text.slice(Math.max(0, i - 40), i));
+  if (listed && strong) return false;
+  let to = end;
+  while (to - start < 20 && /\d/.test(text[to] ?? "")) to++;
+  // a computed number is written with 15 to 17 digits; six decimals are a rounded one
+  return whole.length + to - start >= 15 || to - start < 10;
+}
+
+/** The value is in the text, and only as the decimals of a number */
+export function onlyDecimals(text: string, value: string): boolean {
+  if (!/^\d{4,}$/.test(value)) return false;
+  let found = false;
+  for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + value.length)) {
+    if (!isDecimalPart(text, at, at + value.length, true)) return false;
+    found = true;
+  }
+  return found;
+}
+
 export function detectRegexHits(source: string): RegexHit[] {
   if (!source || typeof source !== "string") return [];
   // Hindi: digits are read as 0-9 (same positions), and field labels in English by the rules that need one
@@ -345,6 +380,7 @@ export function detectRegexHits(source: string): RegexHit[] {
       // Span must cover the trimmed match only: patterns like CardNumber can swallow a trailing
       // space, and replacing it would glue the fake to the next word (breaking decode).
       const start = groupIdx ? groupIdx[0] : m.index + (m[0].length - m[0].trimStart().length);
+      if (spec.concept !== "Secret" && isDecimalPart(text, start, start + matched.length, valid && confidence >= 0.85)) continue;
       rawHits.push({
         concept: spec.concept,
         match: source.slice(start, start + matched.length),

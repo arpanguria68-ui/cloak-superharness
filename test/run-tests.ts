@@ -7852,3 +7852,116 @@ test("148. Totals by customer: row labels are hidden and amounts stay exact in e
   for (const long of ["Customer\n" + "ab  12\n".repeat(20_000), "a  b\n".repeat(30_000), "1  b\n".repeat(30_000), "    ab\nc\n".repeat(20_000), "ab  cd\n\n".repeat(20_000), "[".repeat(100_000), "['a', ".repeat(30_000), "x: 1\n".repeat(30_000)]) findTables(long);
   assert.ok(performance.now() - began < 4000, `took ${performance.now() - began} ms`);
 });
+
+test("149. Decimals reach the AI exactly; phone, card and PIN numbers next to a full stop are still hidden", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const { checkReply, knownValues } = await import("../src/reply-check.js");
+  const { StreamDecoder } = await import("../src/gateway.js");
+  const exact = [
+    "C11=0.9073569482288828 instead of 0.9069",
+    "('C11', '<v>0.9073569482288828</v>')",
+    "['Active', 666, 0.9073569482288828, 0.0926430517711172]",
+    "1.4142135623730951 and -0.4509803921568627",
+    "paid 219500.50 of 887700.00 (avg 120543.333333)",
+    "mean 219500.9876543210, pct .9073569482288828, share 0.9876543210",
+    '{"share":0.9073569482288828,"avg":45219.35483870968}',
+    "Branch  Share\nPune  0.4509803921568627\nDelhi  0.5490196078431373"
+  ];
+  for (const text of exact) {
+    const state = new SwaparangState({ salt: "decimals" });
+    assert.equal((await encodeWithTables(text, state)).cloaked, text);
+    assert.deepEqual(checkReply(text, state, knownValues("")).check.invented, []);
+  }
+  const hidden: Array<[string, string]> = [
+    ["Call no.9876543210 today", "9876543210"],
+    ["1.9876543210 Asha", "9876543210"],
+    ["1. 9876543210", "9876543210"],
+    ["1.4539148803436467", "4539148803436467"],
+    ["Mobile 9876543210.", "9876543210"],
+    ["phone\n9876543210.0", "9876543210"],
+    ["PIN.411001 Pune 411001", "411001"],
+    ["pin 411001.0", "411001"]
+  ];
+  for (const [text, value] of hidden) {
+    const state = new SwaparangState({ salt: "decimals" });
+    const sent = (await encodeWithTables(text, state)).cloaked;
+    assert.ok(!sent.includes(value), `${text}: ${sent}`);
+    assert.equal(decodeText(sent, state).restored, text);
+  }
+  // a remembered number is hidden where it stands alone, not inside a decimal
+  const state = new SwaparangState({ salt: "decimals" });
+  await encodeWithTables("Phone 9073569482, PIN code 411001", state);
+  const later = (await encodeWithTables("share 0.9073569482 of 3.411001 for 9073569482", state)).cloaked;
+  assert.ok(later.startsWith("share 0.9073569482 of 3.411001 for ") && !later.endsWith("9073569482"), later);
+  // a streamed reply is never cut inside a number, wherever its pieces end
+  state.vault.put("Asha", "73569", "PersonName", "replace");
+  for (let size = 1; size < 24; size++) {
+    const pieces: string[] = [];
+    const d = new StreamDecoder(state, 12, (s) => (pieces.push(s), s));
+    const text = "cells like C11=0.9073569482288828 instead of 0.9069 and 9845012345 too, then more text to push it out";
+    let out = "";
+    for (let i = 0; i < text.length; i += size) out += d.push(text.slice(i, i + size));
+    assert.equal(out + d.flush(), text);
+    assert.ok(pieces.some((p) => p.includes("0.9073569482288828")), `${size}: ${JSON.stringify(pieces)}`);
+  }
+});
+
+test("150. A PowerShell command that cannot run without & gets it; every other command is left alone", async () => {
+  const { callQuotedProgram, fixCommand } = await import("../src/command-fix.js");
+  const bad = '"C:\\py\\python.exe" "C:\\my code\\diag.py"';
+  assert.equal(callQuotedProgram(bad), `& ${bad}`);
+  assert.equal(callQuotedProgram(`  '${"C:\\a b\\x.cmd"}' --flag`), `& '${"C:\\a b\\x.cmd"}' --flag`);
+  assert.equal(callQuotedProgram('"C:\\py\\python.exe" -c "\nprint(1)\n"'), '& "C:\\py\\python.exe" -c "\nprint(1)\n"');
+  for (const fine of [`& ${bad}`, `$py = ${bad}`, '"a.exe" | Out-File x', '"a.exe" -replace "a", "b"', '"a.exe" -f 1', '"a.exe" + "b"', '"a.exe", "b.exe"', '"a.exe"; ls', '"a.exe"', '"hello" "world"', "python a.py", ""])
+    assert.equal(callQuotedProgram(fine), fine);
+  const args = { description: "run", command: bad, timeout: 5 };
+  assert.deepEqual(fixCommand("pwsh", args), { ...args, command: `& ${bad}` });
+  assert.deepEqual(JSON.parse(fixCommand("PowerShell", JSON.stringify(args))), { ...args, command: `& ${bad}` });
+  assert.equal(fixCommand("bash", args), args); // the same line is right in a Unix shell
+  assert.equal(fixCommand("pwsh", args, { SWAPARANG_FIX_COMMANDS: "off" }), args);
+  assert.equal(fixCommand("pwsh", "{not json"), "{not json");
+
+  // both formats, streamed and not
+  const http = await import("node:http");
+  const call = { id: "c1", type: "function", function: { name: "pwsh", arguments: JSON.stringify(args) } };
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      const sse = (evs: object[]) => res.setHeader("content-type", "text/event-stream").end(evs.map((e) => `event: ${(e as { type?: string }).type ?? "message"}\ndata: ${JSON.stringify(e)}\n\n`).join("") + (req.url!.includes("messages") ? "" : "data: [DONE]\n\n"));
+      const stream = JSON.parse(raw || "{}").stream;
+      const half = Math.floor(call.function.arguments.length / 2);
+      if (!stream) return res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [call] } }] }));
+      sse([
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, ...call, function: { name: "pwsh", arguments: call.function.arguments.slice(0, half) } }] } }] },
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: call.function.arguments.slice(half) } }] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }
+      ]);
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "fix", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}`, "x-api-key": key } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "h", connectionId: con.connection.id })).json()).secret;
+    const messages = [{ role: "user", content: "run it" }];
+    const commandIn = (s: string) => JSON.parse(s).command;
+    const one = await (await post("/v1/chat/completions", { messages }, key)).json();
+    assert.equal(commandIn(one.choices[0].message.tool_calls[0].function.arguments), `& ${bad}`);
+    const events = (s: string) => s.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)));
+    const sse = events(await (await post("/v1/chat/completions", { stream: true, messages }, key)).text());
+    assert.equal(commandIn(sse.flatMap((e) => e.choices?.[0]?.delta?.tool_calls ?? [])[0].function.arguments), `& ${bad}`);
+    const msg = await (await post("/v1/messages", { model: "m", max_tokens: 50, messages }, key)).json();
+    assert.equal(msg.content.find((b: { type: string }) => b.type === "tool_use").input.command, `& ${bad}`);
+    const ev = events(await (await post("/v1/messages", { model: "m", max_tokens: 50, stream: true, messages }, key)).text());
+    assert.equal(commandIn(ev.find((e) => e.delta?.type === "input_json_delta").delta.partial_json), `& ${bad}`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
