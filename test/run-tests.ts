@@ -8194,7 +8194,7 @@ test("156. A file that holds charts or pictures: the client is told once to upda
         : JSON.parse(body).choices[0].message.content;
       return { text: text as string, header: r.headers.get("x-swaparang-notice") };
     };
-    const notice = "\n\n[Swaparang: only prompt text and spreadsheet data were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
+    const notice = "\n\n[Swaparang: only prompt text, spreadsheet data and PDF text were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
     for (const stream of [false, true]) {
       reply = "Pune sold the most.";
       assert.deepEqual(await ask([file(charted)], stream), { text: reply + notice, header: "charts-images-not-handled" });
@@ -8270,6 +8270,143 @@ test("157. What can't be checked is not sent: image links, file IDs, audio and v
     const ok = await post("/v1/chat/completions", { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }, { role: "assistant", content: [{ type: "output_text", text: "Mail asha.nair@corp-mail.in" }, { type: "refusal", refusal: "Not for +91 9845012345" }] }, { role: "user", content: "Go on" }] }, keys.customtrue);
     assert.equal(ok.status, 200);
     assert.ok(got[0].includes("base64,AAAA") && !/asha\.nair|9845012345/.test(got[0]));
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
+
+test("158. PDFs: only the masked text is sent, in both APIs; a blocked document on any page stops the request; scans need a key that allows images", async () => {
+  const letter = "Sunrise Finance Private Limited\n\nDear Asha Kulkarni,\n\nYour loan of INR 450000 is confirmed. Your mobile is 9845012345 and your email is asha.kulkarni@example.com.";
+  const table = "Customer balances\n| Customer      | Mobile     | City  | Balance |\n| ------------- | ---------- | ----- | ------- |\n| Asha Kulkarni | 9845012345 | Pune  | 120500  |\n| Rohan Mehta   | 9822011223 | Delhi | 98000   |";
+  const passport = "REPUBLIC OF INDIA\nPASSPORT\nPassport No. Z1234567\nSurname KULKARNI\nGiven Name(s) ASHA\nP<INDKULKARNI<<ASHA<<<<<<<<<<<<<<<<<<<<<<<<<\nZ1234567<4IND9003121F3001317<<<<<<<<<<<<<<04";
+  const note = "Field visit note\nCustomer: Asha Kulkarni\nMobile: 9845012345\n50100234567891";
+  let reads = 0;
+  const pdfs: Record<string, any> = {
+    letter: { pages: [{ text: letter }] },
+    mixed: { pages: [{ text: letter }, { text: table }], pictures: true },
+    scan: { pages: [{ text: letter }, { image: Buffer.from(note) }] },
+    passport: { pages: [{ text: letter }, { text: passport }, { text: table }] },
+    passportscan: { pages: [{ text: letter }, { image: Buffer.from(passport) }] },
+    epan: { pages: [{ text: "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nPermanent Account Number Card\nABCPK1234F\nName\nASHA KULKARNI\nDate of Birth\n12/03/1990\nSignature" }] },
+    // ordinary papers that mention a card
+    kyc: { pages: [{ text: "Customers checked\n| Name | Aadhaar | City |\n| Asha Kulkarni | 2345 6789 0124 | Pune |\n| Rohan Mehta | 3456 7890 1238 | Delhi |" }] },
+    papers: { pages: [{ text: `${letter} Aadhaar on file: 2345 6789 0124.` }, { text: table }, { text: "Documents needed\nPassport\nDriving licence\nAddress proof" }] },
+    locked: { pages: [], refused: "it is locked with a password" }
+  };
+  const ocr = {
+    async read(img: Buffer) {
+      const lines = img.toString().split("\n").map((text, i) => ({ text, box: [0, i * 30, text.length * 10, i * 30 + 20] as [number, number, number, number], score: 0.99 }));
+      return { width: 800, height: 600, lines };
+    },
+    async render(img: Buffer) { return img; },
+    async pdf(file: Buffer) {
+      reads++;
+      const name = file.toString().split(" ")[1];
+      if (name === "down") throw new Error("not reachable");
+      return { pictures: false, forms: false, ...pdfs[name] };
+    }
+  };
+  const got: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (d) => (b += d));
+    req.on("end", () => {
+      got.push(b);
+      const who = /Dear ([^,]+),/.exec(b)?.[1] ?? "nobody";
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ id: "x", type: "message", role: "assistant", model: "m", content: [{ type: "text", text: `For ${who}` }], usage: {}, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: `For ${who}` } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "pdf", gatewayPath: null, guardrailsPath: null, usersPath: null, rulesPath: null, ocr });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string, method = "POST") => fetch(base + url, { method, headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const keys: Record<string, string> = {};
+    for (const kind of ["custom", "anthropic"]) {
+      const con = await (await post("/api/gateway/connections", { kind, name: kind, baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "up-test", defaultModel: "m" })).json();
+      for (const allowImages of [true, false]) keys[`${kind}${allowImages}`] = (await (await post("/api/gateway/keys", { name: `${kind}${allowImages}`, connectionId: con.connection.id, allowImages })).json()).secret;
+    }
+    const b64 = (n: string) => Buffer.from(`%PDF-1.7 ${n} `).toString("base64");
+    const chat = async (n: string, allow: boolean, filename: string | undefined = "Asha Kulkarni loan.pdf") => {
+      const r = await post("/v1/chat/completions", { messages: [{ role: "user", content: [{ type: "text", text: "Who is this for?" }, { type: "file", file: { filename, file_data: `data:application/pdf;base64,${b64(n)}` } }] }] }, keys[`custom${allow}`]);
+      return { status: r.status, notice: r.headers.get("x-swaparang-notice"), body: await r.json() };
+    };
+    const claude = async (n: string, allow: boolean, kind = "anthropic", inTool = false) => {
+      const doc = { type: "document", title: "Asha Kulkarni loan.pdf", citations: { enabled: true }, source: { type: "base64", media_type: "application/pdf", data: b64(n) } };
+      const r = await post("/v1/messages", { max_tokens: 10, messages: [{ role: "user", content: inTool ? [{ type: "tool_result", tool_use_id: "t1", content: [doc] }] : [doc, { type: "text", text: "Who is this for?" }] }] }, keys[`${kind}${allow}`]);
+      return { status: r.status, body: await r.json() };
+    };
+    const real = /Asha|Kulkarni|2345 6789 0124|3456 7890 1238|9845012345|9822011223|Rohan|Mehta|50100234567891/;
+    const clean = (what: string) => {
+      const s = got.at(-1)!;
+      assert.ok(!real.test(s), `${what}: ${s.match(real)?.[0]}`);
+      assert.ok(!s.includes("file_data") && !s.includes("base64") && !s.includes(b64("letter").slice(0, 12)), `${what}: the file itself`);
+      return s;
+    };
+
+    // text goes masked on any key, and the reply comes back with the real name
+    for (const allow of [true, false]) {
+      const c = await chat("letter", allow);
+      assert.equal(c.status, 200, JSON.stringify(c.body));
+      assert.match(clean("chat"), /450000/);
+      assert.match(c.body.choices[0].message.content, /For Asha Kulkarni/);
+      assert.equal(c.notice, null);
+      for (const kind of ["anthropic", "custom"]) for (const inTool of [false, true]) {
+        const a = await claude("letter", allow, kind, inTool);
+        assert.equal(a.status, 200, JSON.stringify(a.body));
+        assert.match(clean(`${kind} ${inTool}`), /450000/);
+        assert.match(a.body.content[0].text, /For Asha Kulkarni/);
+      }
+    }
+    assert.equal(reads, 1, "the same PDF is read once");
+
+    // a table keeps its shape and figures; pictures left out are said
+    const m = await chat("mixed", false);
+    assert.equal(m.status, 200);
+    assert.match(clean("mixed"), /\[Page 2\].*Balance.*120500.*98000/s);
+    assert.match(got.at(-1)!, /not pictures/);
+    assert.equal(m.notice, "charts-images-not-handled");
+
+    // a letter, table or checklist that mentions a card is not one: it goes, masked
+    for (const name of ["kyc", "papers"]) {
+      const r = await chat(name, false);
+      assert.equal(r.status, 200, `${name}: ${JSON.stringify(r.body)}`);
+      clean(name);
+    }
+
+    // a PDF with another name or none is still known by its content
+    for (const name of ["notes.txt", ""]) {
+      assert.equal((await chat("letter", false, name)).status, 200);
+      clean(`named "${name}"`);
+    }
+
+    // scanned pages: read by the OCR on a key that allows images
+    assert.equal((await chat("scan", true)).status, 200);
+    assert.match(clean("scan"), /Field visit note/);
+    const n = got.length;
+    assert.equal((await chat("scan", false)).body.error.code, "media_not_allowed");
+    assert.equal((await claude("scan", false)).status, 400);
+
+    // refused: an identity document on any page, typed or scanned; locked; OCR down
+    for (const name of ["passport", "passportscan"]) {
+      const r = await chat(name, true);
+      assert.equal(r.status, 422, JSON.stringify(r.body));
+      assert.equal(r.body.error.code, "document_blocked");
+      assert.match(r.body.error.message, /^Page 2 of the PDF: Passport documents can't be sent/);
+      assert.equal((await claude(name, true)).status, 422);
+    }
+    assert.equal((await chat("epan", true)).body.error.code, "document_blocked");
+    assert.match((await chat("locked", true)).body.error.message, /locked with a password/);
+    assert.equal((await chat("down", true)).status, 503);
+    assert.equal((await claude("down", true)).status, 503);
+
+    // a passport an admin allows as a picture is redrawn there; in a PDF it still doesn't go
+    assert.equal((await post("/api/guardrails/documents", { policy: { actions: { passport: "cloak" } } }, undefined, "PUT")).status, 200);
+    assert.match((await chat("passport", true)).body.error.message, /Attach the card as an image/);
+    assert.equal(got.length, n, "nothing refused reached the AI");
   } finally {
     server.close();
     upstream.close();

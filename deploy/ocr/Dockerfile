@@ -18,8 +18,13 @@ ENV HF_HUB_DISABLE_TELEMETRY=1
 RUN python -c "import cactus; cactus.Mirage()" && python -c "from rapidocr import RapidOCR; RapidOCR()"
 # fewer heaps: each request runs on its own thread
 ENV HF_HUB_OFFLINE=1 MALLOC_ARENA_MAX=2
+# MarkItDown (Microsoft, MIT) reads the text of PDFs, with packages of its own so the readers' stay as they are
+USER root
+RUN python -m venv /opt/pdf && /opt/pdf/bin/pip install --no-cache-dir "markitdown[pdf]==0.1.10" pillow \
+    && /opt/pdf/bin/python -c "import pypdfium2; from markitdown.converters import PdfConverter"
+USER ocr
 WORKDIR /app
-COPY server.py .
+COPY server.py pdf_pages.py ./
 EXPOSE 8090
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"
 CMD ["python", "server.py"]

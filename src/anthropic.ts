@@ -13,7 +13,7 @@ import { encodeText } from "./encoder.js";
 import { tooMuchText } from "./limits.js";
 import type { Connection, InternalKey } from "./gateway-store.js";
 import { callContext, markFirstToken } from "./gateway-traffic.js";
-import { addText, emptyMix } from "./content-profile.js";
+import { addFile, addText, emptyMix } from "./content-profile.js";
 import { isHarnessNote, newestTypedUserIndex } from "./harness-notes.js";
 import { withAnthropicSystemNote } from "./system-note.js";
 import { applyModelGuards, guardRequest, guardResponse, type GuardRule } from "./guardrails.js";
@@ -22,8 +22,9 @@ import type { TextModelSeeder } from "./text-model.js";
 import { postWithModel } from "./model-names.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
-import { cloakImage, DocumentBlockedError, UNCHECKABLE_IMAGE, type OcrClient } from "./image-cloak.js";
+import { cloakImage, DocumentBlockedError, UNCHECKABLE_DOCUMENT, UNCHECKABLE_IMAGE, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
+import { isPdf, PdfError, pdfText } from "./pdf.js";
 
 /**
  * Anthropic Messages API (/v1/messages) through Swaparang, so Claude Code (ANTHROPIC_BASE_URL), the
@@ -31,7 +32,7 @@ import { textOnlyNote, type DocumentGate } from "./documents.js";
  *
  * Request: system prompt, text blocks, tool results and tool inputs are guarded and cloaked; signed
  * thinking blocks pass through untouched (changing them would break their signatures); images and
- * PDFs are refused unless the key allows media.
+ * A PDF is replaced by its masked text (pdf.ts).
  * Response: text is decoded as it streams (holding back half-received fakes); tool inputs are
  * buffered and decoded whole, so the harness runs its tools with real values.
  * Upstream: native passthrough for Anthropic connections; translated to and from Chat Completions
@@ -115,13 +116,12 @@ function sendAnthropicError(res: Response, err: unknown) {
   res.status(status).json({ type: "error", error: { type: ANTHROPIC_ERROR[status] ?? (status === 529 ? "overloaded_error" : "api_error"), message: e.message ?? "Internal error" } });
 }
 
-const isMedia = (b: Block) => b.type === "image" || (b.type === "document" && b.source?.type === "base64") || (b.type === "document" && (b.source?.type === "url" || b.source?.type === "file"));
-
 /** Every text the model will read, with where it sits; tool inputs collected separately (deep objects) */
 function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: AnthropicCtx["makeError"]) {
   const slots: Slot[] = [];
   const toolInputs: Block[] = [];
   const images: Block[] = [];
+  const pdfs: Array<{ block: Block; file: Buffer; name: string }> = [];
   const sys = body.system;
   if (typeof sys === "string") slots.push({ scope: "trusted", get: () => body.system as string, set: (v) => (body.system = v) });
   else if (Array.isArray(sys)) for (const b of sys as Block[]) if (b?.type === "text") slots.push({ scope: "trusted", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
@@ -129,9 +129,9 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   const msgs = body.messages as AMessage[];
   const lastUser = newestUserIndex(msgs);
   const media = (b: Block) => {
-    if (!key.allowImages) throw err(400, "Images and PDF documents can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
+    if (!key.allowImages) throw err(400, "This key doesn't accept images. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
     // a link or a file ID is never opened here
-    if (b.type === "image" && (b.source?.type !== "base64" || typeof b.source.data !== "string")) throw err(400, UNCHECKABLE_IMAGE, "invalid_request_error", "media_not_checkable");
+    if ((b.source?.type !== "base64" || typeof b.source.data !== "string")) throw err(400, UNCHECKABLE_IMAGE, "invalid_request_error", "media_not_checkable");
   };
   const walkContent = (content: Block[], scope: Slot["scope"], typed = false, tool = false) => {
     for (const b of content) {
@@ -146,10 +146,18 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
         const src = b.source;
         slots.push({ scope: "data", get: () => src.data ?? "", set: (v) => (src.data = v) });
       } else if (b.type === "document" && b.source?.type === "content" && Array.isArray(b.source.content)) walkContent(b.source.content, "data");
-      else if (isMedia(b)) {
+      else if (b.type === "document") {
+        const file = b.source?.type === "base64" && typeof b.source.data === "string" ? Buffer.from(b.source.data, "base64") : undefined;
+        // a link or a file ID is never opened here
+        if (!file || !isPdf(file, "", b.source?.media_type)) throw err(400, UNCHECKABLE_DOCUMENT, "invalid_request_error", "media_not_checkable");
+        pdfs.push({ block: b, file, name: typeof b.title === "string" ? b.title : "" });
+        slots.push({ scope: "data", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
+      } else if (b.type === "image") {
         media(b);
-        if (b.type === "image" && b.source?.type === "base64" && typeof b.source.data === "string") images.push(b);
+        images.push(b);
       }
+      // what a document is called and is about can name someone too
+      if (b.type === "document" && b.source?.type !== "base64") for (const f of ["title", "context"]) if (typeof b[f] === "string") slots.push({ scope: "data", get: () => String(b[f]), set: (v) => (b[f] = v) });
       // thinking / redacted_thinking / server tool blocks: passed through untouched
     }
   };
@@ -160,7 +168,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (typeof m.content === "string") slots.push({ scope, typed: typed && !isHarnessNote(m.content), get: () => m.content as string, set: (v) => (m.content = v) });
     else if (Array.isArray(m.content)) walkContent(m.content, scope, typed);
   });
-  return { slots, toolInputs, images };
+  return { slots, toolInputs, images, pdfs };
 }
 
 async function mapStrings(v: unknown, fn: (s: string) => Promise<string> | string): Promise<unknown> {
@@ -335,12 +343,21 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     if (body.metadata && typeof body.metadata === "object") delete (body.metadata as Record<string, unknown>).user_id; // often an email or account id
     const loops = watchLoops(body.messages);
     const rules = ctx.rulesFor(key.owner);
-    const { slots, toolInputs, images } = collectAnthropic(body, key, makeError);
+    const { slots, toolInputs, images, pdfs } = collectAnthropic(body, key, makeError);
+    for (const { block, file, name } of pdfs) {
+      const pdf = await pdfText(file, name, { ...ctx, allowScans: key.allowImages }).catch((e) => {
+        throw e instanceof PdfError ? makeError(e.status, e.message, e.status === 503 ? "api_error" : "invalid_request_error", e.code) : e;
+      });
+      for (const f of ["source", "title", "context", "citations"]) delete block[f];
+      block.type = "text";
+      block.text = pdf.text;
+    }
     const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0) + toolInputs.reduce((n, b) => n + (JSON.stringify(b.input) ?? "").length, 0));
     if (tooMuch) throw makeError(413, tooMuch, "invalid_request_error", "text_too_long");
     const mix = emptyMix();
     for (const sl of slots) addText(mix, sl.get());
     mix.images = images.length;
+    for (const p of pdfs) addFile(mix, p.name || "document.pdf");
     const stages: { modelsMs?: number; imagesMs?: number } = {};
     const rec0 = callContext(req);
     if (rec0) {

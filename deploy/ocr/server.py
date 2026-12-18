@@ -16,6 +16,8 @@ main ones leave out, and a face finder (YuNet) looks for people.
                                                                                             | {"box": [...], "face": true}]}
                                        -> {"image": "<base64 png>"}
   POST /crop    {"image": "<base64>", "turn": 0, "boxes": [[x0, y0, x1, y1], ...]}  -> {"crops": ["<base64 png>", ...]}
+  POST /pdf     {"pdf": "<base64>"}  -> {"pages": [{"text"} | {"image"}, ...], "pictures", "forms"} (pdf_pages.py),
+                                        or 422 {"reason", "error"} for a file that can't be read
   GET  /health
 
 "turn" is how many degrees counter-clockwise bring the picture upright; width, height and every box are
@@ -36,7 +38,7 @@ An edit with text paints the box in the surrounding background colours and write
 original ink colour, so the model reads a consistent stand-in Swaparang can restore in the reply; an edit
 without text blacks the box out, and one with "face" becomes a plain grey figure. Images and text are never logged or stored.
 """
-import base64, ctypes, io, json, math, os, re, sys, tempfile, threading
+import base64, ctypes, io, json, math, os, re, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -57,6 +59,9 @@ FACE_MODEL = os.environ.get("OCR_FACE_MODEL", "/models/face.onnx")
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 
 ENGINE = os.environ.get("OCR_ENGINE", "mirage").strip().lower()
+PDF_PYTHON = os.environ.get("OCR_PDF_PYTHON", "/opt/pdf/bin/python")  # its own packages: the OCR's stay as they are
+PDF_SECONDS = int(os.environ.get("OCR_PDF_SECONDS", 40))
+pdf_lock = threading.Lock()  # one PDF at a time: each may use its whole memory limit
 lock = threading.Lock()  # one OCR at a time: the engine uses every core it is given
 
 # as many threads as the container has processors: more of them only wait for each other
@@ -511,6 +516,22 @@ def render(img: Image.Image, edits, turn=0, blank=False):
     return base64.b64encode(buf.getvalue()).decode()
 
 
+def pdf_pages(raw):
+    """The PDF's pages, read by pdf_pages.py in a process that is stopped when it takes too long"""
+    if len(raw) > MAX_BYTES:
+        return {"reason": "large", "error": f"it is larger than {MAX_BYTES // (1024 * 1024)} MB"}
+    with pdf_lock:
+        try:
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdf_pages.py")
+            r = subprocess.run([PDF_PYTHON, "-I", script], input=raw, capture_output=True, timeout=PDF_SECONDS)
+        except subprocess.TimeoutExpired:
+            return {"reason": "slow", "error": "reading it took too long"}
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else {"reason": "damaged", "error": "its pages can't be read"}
+    except ValueError:
+        return {"reason": "damaged", "error": "its pages can't be read"}
+
+
 def give_back():
     """Return freed memory to the system. Every picture is another size, and the holes they leave in the
     heap added up to the container's whole limit after a few hundred"""
@@ -547,6 +568,9 @@ class Handler(BaseHTTPRequestHandler):
             if n > MAX_BYTES * 2:
                 return self.reply(413, {"error": "request too large"})
             body = json.loads(self.rfile.read(n))
+            if self.path == "/pdf":
+                got = pdf_pages(base64.b64decode(body["pdf"], validate=False))
+                return self.reply(422 if "reason" in got else 200, got)
             img = load(body["image"])
             turn = float(body.get("turn") or 0) % 360
             if self.path == "/ocr":

@@ -62,8 +62,14 @@ How requests are handled:
 - **Vaults:** each key owner has their own vault. On the website each account also has its own workbench
   vault, uploads and batch jobs: no other account, an admin's included, can decode or open them.
 - **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
-  Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. PDF and Word files and uploaded
+  Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. Word files and uploaded
   file ids are refused.
+- **PDFs:** the file itself is never sent, only its text, masked like typed text. The OCR sidecar reads the
+  pages with [MarkItDown](https://github.com/microsoft/markitdown), tables included; a scanned page is read by
+  the same OCR as images, on keys that allow images. Every page goes through the document rules below, so a
+  passport or ID card on any page stops the request. Pictures, signatures and filled-in form fields are left
+  out, and the text says so. Locked or damaged PDFs, more than 100 pages or more than 6 scanned ones
+  (`OCR_PDF_PAGES`, `OCR_PDF_SCANS`) are refused.
 - **Images:** refused unless an admin creates a key that allows them. On a key that allows images
   and a server with the OCR sidecar (`OCR_URL`), inline images are read, classified as a document type and then cloaked, sent as text only, or blocked (see
   [Images and scanned documents](#images-and-scanned-documents)). An image sent as a link or file ID
@@ -107,7 +113,7 @@ With the OCR sidecar running, Swaparang reads the text in every inline image bef
   face, signature, QR code and names in a script the OCR can't read never leave.
 - A blocked image returns HTTP 422 `document_blocked` on the OpenAI and Anthropic routes.
 
-Not covered yet: signatures in pictures that are not identity cards or cheques (forms, medical reports), handwriting, faces turned far away or very small, names in scripts other than Latin and Devanagari, images sent as remote URLs, and images or PDFs through MCP tools.
+Not covered yet: signatures in pictures that are not identity cards or cheques (forms, medical reports), handwriting, faces turned far away or very small, names in scripts other than Latin and Devanagari, and images or PDFs through MCP tools. Images sent as links are refused.
 
 ### The gateway in your terminal: swaparang-gateway
 
