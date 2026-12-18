@@ -907,6 +907,26 @@ export async function encodeTexts(
   return out.map((r, i) => ({ cloaked: unshieldMarkers(r.cloaked, shields[i].markers), matchCount: r.matchCount }));
 }
 
+/** A name that one cell marks as one ("Thanks,\nIshani") is known before the first cell is cloaked: it is hidden in the cells above too */
+export async function nameFirst(texts: Iterable<string>, state: SwaparangState): Promise<void> {
+  let since = 0;
+  for (const text of texts) {
+    if (!text) continue;
+    const found = [...detectPersonNames(text), ...detectLoneNames(text)];
+    const avoidNameWords = found.flatMap((d) => nameWords(d.match));
+    for (const d of found) {
+      if (state.vault.getByReal("PersonName", d.match) || knownAsOther(d.match, state)) continue;
+      if (!/\s/.test(d.match) && personNameParts(state).map.has(d.match.toLowerCase())) continue;
+      encodeValue(d.match, "PersonName", state, { avoidNameWords });
+    }
+    since += text.length;
+    if (since > SECTION) {
+      since = 0;
+      await breathe();
+    }
+  }
+}
+
 async function encodeTextsUnshielded(
   items: Array<{ text: string; identitySeed?: string }>,
   state: SwaparangState

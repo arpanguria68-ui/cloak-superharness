@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { SwaparangState, NAME_PART } from "./cache.js";
 import { classifyColumns, ontology } from "./context.js";
-import { encodePayload, encodeTexts, encodeValue, replayable } from "./encoder.js";
+import { encodePayload, encodeTexts, nameFirst, encodeValue, replayable } from "./encoder.js";
 import { isPartyHeader, valueRules } from "./column-values.js";
 import { effectiveHandling } from "./compliance.js";
 import { isOpenLabel, labelType, noteOpenLabels } from "./open-labels.js";
@@ -108,6 +108,17 @@ export class SwaparangEngine {
 
     this.state.vault.beginBatch();
     try {
+      const scanned = table.headers.filter((h) => {
+        const p = colByName.get(h)!;
+        const rule = rules.get(h);
+        return rule ? rule.action === "cloak" && p.concept === "FreeText" : p.concept === "FreeText" || p.action === "ignore";
+      });
+      await nameFirst(
+        (function* () {
+          for (const row of table.rows) for (const h of scanned) if (typeof row[h] === "string" && !(row[h] as string).startsWith("=")) yield row[h] as string;
+        })(),
+        this.state
+      );
       for await (const chunk of streamArrowChunks(table.headers, table.rows, effectiveChunkSize)) {
       const chunkT0 = performance.now();
       chunkCount++;

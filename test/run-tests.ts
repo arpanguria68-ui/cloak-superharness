@@ -8451,6 +8451,10 @@ test("159. A name alone is hidden where its place says it is one; roles, documen
   assert.equal((await encodeText("Dear Asha,\nthank you.", state)).cloaked, `Dear ${whole},\nthank you.`);
   const tanmay = (await encodeText("Prepared by Tanmay", state)).cloaked.replace("Prepared by ", "");
   assert.ok((await encodeText("What did Tanmay say?", state)).cloaked.includes(tanmay));
+  // a name one cell marks is hidden in the cells above it too
+  const notes = { sheetName: "Notes", headers: ["Item", "Note"], rows: ["Ishani", "Asha", "Thanks,\nIshani", "Asha Kulkarni signed"].map((Note, i) => ({ Item: i + 1, Note })) };
+  const shown = JSON.stringify((await new SwaparangEngine(fresh()).cloakTable(notes)).cloakedRows);
+  for (const h of ["Ishani", "Asha", "Kulkarni"]) assert.ok(!has(shown, h), `${h} in: ${shown}`);
   // a page of tabs is not read over and over
   const { detectLoneNames } = await import("../src/plain-words.js");
   const t0 = performance.now();
