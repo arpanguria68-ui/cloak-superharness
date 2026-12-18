@@ -2,6 +2,7 @@
 import { tableRowLimit } from "./text-tables.js";
 import { encodeRepeated } from "./masked-texts.js";
 import { loopStopText, watchLoops } from "./loop-guard.js";
+import { fixCommand } from "./command-fix.js";
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SwaparangState } from "./cache.js";
@@ -583,7 +584,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         }
         for (const b of (msg.content as Block[] | undefined) ?? []) {
           if (b.type === "text" && typeof b.text === "string") b.text = guardResponse(decodeChecked(b.text), prep.rules).text + noteNow();
-          else if (b.type === "tool_use") b.input = decodeDeep(b.input, state);
+          else if (b.type === "tool_use") b.input = fixCommand(String(b.name ?? ""), decodeDeep(b.input, state));
         }
         res.setHeader("x-swaparang-reply-check", checkSummary(checks));
         ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: prep.replaced, ms: Date.now() - started, stream });
@@ -608,6 +609,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         if (native) {
           const toolJson = new Map<number, string>();
           const kinds = new Map<number, string>();
+          const toolNames = new Map<number, string>();
           for await (const ev of sseEvents(up.body!)) {
             let data: Record<string, unknown>;
             try {
@@ -619,7 +621,10 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
             if (ev.event === "content_block_start") {
               const cb = data.content_block as Block;
               kinds.set(index, String(cb?.type ?? ""));
-              if (cb?.type === "tool_use") toolJson.set(index, "");
+              if (cb?.type === "tool_use") {
+                toolJson.set(index, "");
+                toolNames.set(index, String(cb.name ?? ""));
+              }
               send(ev.event, data);
             } else if (ev.event === "content_block_delta") {
               markFirstToken(rec);
@@ -635,7 +640,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
                 const rest = decoderFor(index).flush() + noteNow();
                 if (rest) send("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: rest } });
               } else if (toolJson.has(index)) {
-                send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: decodeJsonText(toolJson.get(index)!, state) } });
+                send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: fixCommand(toolNames.get(index), decodeJsonText(toolJson.get(index)!, state)) } });
                 toolJson.delete(index);
               }
               send(ev.event, data);
@@ -695,7 +700,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
           closeText();
           for (const t of tools.values()) {
             send("content_block_start", { type: "content_block_start", index: t.index, content_block: { type: "tool_use", id: t.id, name: t.name, input: {} } });
-            send("content_block_delta", { type: "content_block_delta", index: t.index, delta: { type: "input_json_delta", partial_json: decodeJsonText(t.args || "{}", state) } });
+            send("content_block_delta", { type: "content_block_delta", index: t.index, delta: { type: "input_json_delta", partial_json: fixCommand(t.name, decodeJsonText(t.args || "{}", state)) } });
             send("content_block_stop", { type: "content_block_stop", index: t.index });
           }
           if (tools.size && stopReason === "end_turn") stopReason = "tool_use";

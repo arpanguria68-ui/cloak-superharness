@@ -22,6 +22,7 @@ import { mapJsonStrings, mapJsonStringsAsync } from "./path-names.js";
 import { tableRowLimit } from "./text-tables.js";
 import { encodeRepeated } from "./masked-texts.js";
 import { loopStopText, watchLoops } from "./loop-guard.js";
+import { fixCommand } from "./command-fix.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
@@ -248,7 +249,7 @@ function renderTable(filename: string, sheetName: string, headers: string[], row
 
 /**
  * Streaming decode: a fake value can arrive split across chunks ("Ravi Ku" + "mar"). Hold back a
- * tail as long as the longest fake, never cut inside a word or inside a fake, decode the rest.
+ * tail as long as the longest fake, never cut inside a word, a number or a fake, decode the rest.
  */
 export class StreamDecoder {
   private pending = "";
@@ -273,6 +274,13 @@ export class StreamDecoder {
             moved = true;
           }
         }
+      }
+      // half a number would be read as another number
+      let back = cut;
+      while (back > 0 && cut - back < 64 && /[\d.]/.test(this.pending[back] ?? "") && /[\d.]/.test(this.pending[back - 1])) back--;
+      if (back < cut && cut - back < 64) {
+        cut = back;
+        moved = true;
       }
     }
     if (cut <= 0) return "";
@@ -668,7 +676,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           }
           // Thinking models return their reasoning separately; it carries fake values too
           for (const f of REASONING_FIELDS) if (typeof msg[f] === "string") msg[f] = decodeOut(msg[f] as string);
-          for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = mapJsonStrings(tc.function.arguments, decodeOut);
+          for (const tc of msg.tool_calls ?? []) if (tc.function?.arguments) tc.function.arguments = fixCommand(tc.function.name, mapJsonStrings(tc.function.arguments, decodeOut));
         }
         res.setHeader("x-swaparang-reply-check", checkSummary([invented()]));
         report(key, req, { keyId: key.id, owner: key.owner, replaced, ms: Date.now() - started, stream });
@@ -755,7 +763,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
             if (idx === 0) content += inventedNote(invented());
             const calls = toolBuf.get(idx);
             if (calls?.size) {
-              delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: mapJsonStrings(tc.function?.arguments ?? "", decodeOut) } }));
+              delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: fixCommand(tc.function?.name, mapJsonStrings(tc.function?.arguments ?? "", decodeOut)) } }));
               toolBuf.delete(idx);
             }
           }

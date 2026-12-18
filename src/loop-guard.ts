@@ -116,8 +116,8 @@ export function checkLoops(steps: ToolStep[], stopAt: number = loopStopFromEnv()
 export function loopStopText(stop: NonNullable<LoopReport["stop"]>): string {
   return (
     `I stopped here: the same "${stop.name}" command failed ${stop.times} times in the same way, so repeating it would only use up time and tokens. ` +
-    "Files made before that are still there. Open them to see if they are what you need, or tell me to go on and I will try another way. " +
-    "If it happens again, a stronger model usually gets past it."
+    "Files made before that are still there. Open them to see if they are what you need, or go on in a new chat: " +
+    "this one is full of failed attempts, which the AI tends to copy. If it happens again, a stronger model usually gets past it."
   );
 }
 
