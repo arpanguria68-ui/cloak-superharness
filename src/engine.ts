@@ -147,6 +147,7 @@ export class SwaparangEngine {
         let fakeCompany: string | undefined;
         if (companyCol && row[companyCol]) {
           fakeCompany = encodeValue(row[companyCol], "CompanyName", this.state, { identitySeed });
+          if (fakeCompany === String(row[companyCol]).trim()) fakeCompany = undefined; // "The buyer" names no company
         }
 
         // First pass: structured columns (so vault is pre-seeded before FreeText!)

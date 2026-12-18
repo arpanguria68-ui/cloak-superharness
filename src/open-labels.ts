@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { classifyColumns } from "./context.js";
+import { namesNobody } from "./plain-words.js";
 import { sampleRows } from "./stream.js";
 import type { SheetTable } from "./types.js";
 
@@ -30,7 +31,7 @@ export const isOpenLabel = (vault: object, v: string): boolean => labels.get(vau
 export const labelType = (vault: object, v: string): string | undefined => labels.get(vault)?.typed.get(labelKey(v));
 /** Remembered as hidden, but only on a guess the request itself contradicts: not replaced elsewhere */
 export const guessGivesWay = (vault: object, rec: { concept: string; real: string }): boolean =>
-  rec.concept === "QuasiIdentifier" && isOpenLabel(vault, rec.real) && labelsOf(vault).guessed.has(labelKey(rec.real));
+  namesNobody(rec.real, rec.concept) || (rec.concept === "QuasiIdentifier" && isOpenLabel(vault, rec.real) && labelsOf(vault).guessed.has(labelKey(rec.real)));
 
 const LABEL_TYPES = new Set(["PersonName", "City", "StreetAddress", "CompanyName", "SupplierName"]);
 

@@ -10,6 +10,8 @@
 import { isDecimalPart } from "./regex.js";
 import type { SwaparangState } from "./cache.js";
 import { NAME_PART } from "./cache.js";
+import { headerWords } from "./header-words.js";
+import { isPlainWordUse } from "./plain-words.js";
 import { classifyColumns } from "./context.js";
 import { guessGivesWay } from "./open-labels.js";
 import { encodeText, encodeValue, replayable } from "./encoder.js";
@@ -110,11 +112,17 @@ function markdownAt(lines: Line[], i: number): { found: FoundTable | null; next:
   const indent = /^\s*/.exec(lines[i].text)![0];
   const padded = rows.length > 0 && lines[i].text.length === lines[i + 2].text.length;
   const sep = lines[i + 1].text;
+  const spaced = /^\s*\|\s/.test(sep); // "| --- |" or "|---|", as it came
+  const marks = mdCells(sep);
+  const dashes = (w: number, k: number) => {
+    const c = marks[k] ?? "";
+    return (c.startsWith(":") ? ":" : "-") + "-".repeat(Math.max(1, w - 2)) + (c.endsWith(":") && c.length > 1 ? ":" : "-");
+  };
   const render = (r: Cell[][]) => {
     const all = [headers, ...r];
     const w = headers.map((_, k) => Math.max(3, ...all.map((row) => (row[k] ?? "").length)));
     const line = (row: Cell[]) => `${indent}| ${row.map((c, k) => (padded ? c.padEnd(w[k]) : c)).join(" | ")} |`;
-    return [line(headers), padded ? `${indent}|${w.map((x) => "-".repeat(x + 2)).join("|")}|` : sep, ...r.map(line)].join("\n");
+    return [line(headers), padded ? `${indent}|${w.map((x, k) => (spaced ? ` ${dashes(x, k)} ` : dashes(x + 2, k))).join("|")}|` : sep, ...r.map(line)].join("\n");
   };
   return { found: finish("markdown", lines[i].start, lines[j - 1].end, headers, rows, render), next: j };
 }
@@ -153,6 +161,20 @@ function splitDelimited(line: string, d: string): { cells: string[]; quoted: boo
   return { cells, quoted };
 }
 
+/**
+ * Wrapped lines of a sentence or a list that happen to hold as many commas each ("key people, org chart, IT
+ * budget" over "outsourcing, contracts, SLA reports"): a space after every comma, cells that start in lower
+ * case or run on like a sentence, no column that names a kind of value, and nothing a sheet would hold (numbers,
+ * addresses, codes).
+ */
+function runningWords(rows: string[][], lines: string[], d: string): boolean {
+  if (d === "\t" || !lines.every((l) => !new RegExp(`${d}\\S`).test(l))) return false;
+  const data = rows.slice(1).flat().map((c) => c.trim()).filter(Boolean);
+  if (data.some((c) => /^[-+]?[\d.,%]+$|@|\d{4}/.test(c))) return false;
+  if (data.filter((c) => /^\p{Ll}/u.test(c) || c.split(/\s+/).length >= 5).length < data.length * 0.5) return false;
+  return !classifyColumns(uniqueHeaders(rows[0]), []).some((p) => p.action !== "ignore" && p.concept !== "FreeText" && (headerWords(p.name).length === 1 || /\bname\b/i.test(p.name)));
+}
+
 function delimitedAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
   for (const d of ["\t", ",", ";"]) {
     if (!lines[i].text.includes(d) || lines[i].text.length > MAX_LINE) continue;
@@ -169,8 +191,9 @@ function delimitedAt(lines: Line[], i: number): { found: FoundTable | null; next
     }
     const dataRows = parsed.length - 1;
     if (!(dataRows >= 2 || (dataRows >= 1 && n >= 3))) continue;
+    if (runningWords(parsed.map((p) => p.cells), lines.slice(i, j).map((l) => l.text), d)) continue;
     const quotedCol = head.cells.map((_, k) => parsed.slice(1).some((p) => p.quoted[k]));
-    const out = (c: string, k: number) => (quotedCol[k] || c.includes(d) || c.includes('"') || /^\s|\s$/.test(c) ? `"${c.replace(/"/g, '""')}"` : c);
+    const out = (c: string, k: number) => (quotedCol[k] || c.includes(d) || c.includes('"') ? `"${c.replace(/"/g, '""')}"` : c);
     const headerLine = lines[i].text;
     const render = (r: Cell[][]) => [headerLine, ...r.map((row) => row.map(out).join(d))].join("\n");
     return { found: finish("delimited", lines[i].start, lines[j - 1].end, head.cells.map((c) => c.trim()), parsed.slice(1).map((p) => p.cells), render), next: j };
@@ -666,6 +689,8 @@ const notNameLike = (v: string) =>
 const LETTERS_ONLY = new Set(["PersonName", "City", "State", "Country"]);
 const WORDY = new Set(["PersonName", "Email", "StreetAddress", "City", "State", "Country", "CompanyName", "SupplierName", "Username", "Url", "Diagnosis"]);
 
+const SOMEBODYS_NAME = /\b(?:full|first|last|middle|sur|given|family|customer|cust|client|patient|employee|emp|staff|student|applicant|borrower|member|contact|holder|nominee|guest|user|person|beneficiary|candidate|father|mother|spouse) ?name\b/;
+
 function uniqueHeaders(headers: string[]): string[] {
   const seen = new Map<string, number>();
   return headers.map((h, k) => {
@@ -700,7 +725,10 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
   profiles.forEach((p, k) => {
     if (p.concept !== "PersonName") return;
     const vals = t.rows.map((r) => (r[k] ?? "").trim()).filter((v) => v && !EMPTY.test(v) && !NUMBER.test(v)); // counts in describe() say nothing
-    if (vals.filter(notNameLike).length >= vals.length / 2) notNames.add(k);
+    // "customer name", "first_name" is somebody's, also in lower case; "name" alone may list programs
+    const somebody = SOMEBODYS_NAME.test(headerWords(headers[k]).join(" "));
+    const odd = vals.filter((v) => notNameLike(v) && !(somebody && /^\p{Ll}[\p{L}\p{M}\s.'’-]*$/u.test(v) && !FILE_LIKE.test(v)));
+    if (odd.length >= vals.length / 2) notNames.add(k);
   });
   // a value whose shape doesn't fit what the column holds: a count under "Name" (describe()), a file under "Name" (a folder listing)
   const skip = (v: string, k: number) => {
@@ -799,7 +827,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
     const r = rec.real.toLowerCase();
     for (let at = lower.indexOf(r); at >= 0; at = lower.indexOf(r, at + r.length)) {
       const end = at + r.length;
-      if (word(text[at - 1]) || word(text[end]) || !free(at, end) || isDecimalPart(text, at, end, true)) continue;
+      if (word(text[at - 1]) || word(text[end]) || !free(at, end) || isDecimalPart(text, at, end, true) || isPlainWordUse(rec.real, text.slice(at, end))) continue;
       hits.push({ start: at, end, fake: rec.fake });
     }
   }

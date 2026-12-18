@@ -8412,3 +8412,76 @@ test("158. PDFs: only the masked text is sent, in both APIs; a blocked document 
     upstream.close();
   }
 });
+
+test("159. A name alone is hidden where its place says it is one; roles, document words and sentences stay readable", async () => {
+  const { encodeText } = await import("../src/encoder.js");
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const { SwaparangEngine } = await import("../src/engine.js");
+  const fresh = () => new SwaparangState({ salt: "plain-words" });
+  const has = (s: string, w: string) => new RegExp(`(?<![A-Za-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z])`, "i").test(s);
+  const CASES: Array<[text: string, hide: string[], stay: string[]]> = [
+    ["Security review\n\nDec 12, 2026  ·  Arpan\n\nIt covers the systems.", ["Arpan"], ["Dec 12, 2026", "Security review"]],
+    ["Tarun | 14 March 2026\nWelcome.", ["Tarun"], ["14 March 2026"]],
+    ["Design notes\n2026-03-14 — Ishani\nWe chose blue.", ["Ishani"], ["2026-03-14"]],
+    ["Release plan\nBy Devansh\nShip on Friday.", ["Devansh"], ["Ship on Friday"]],
+    ["Prepared by: Yuvika\nREVIEWED BY Kabir and Oksana on Monday", ["Yuvika", "Kabir", "Oksana"], ["on Monday"]],
+    ["Author: Oksana\nAttendees: Meher, Tanmay & Kabir", ["Oksana", "Meher", "Tanmay", "Kabir"], ["Attendees"]],
+    ["Please send it.\n\nBest regards,\nTanmay\nOperations Lead", ["Tanmay"], ["Best regards", "Operations Lead"]],
+    ["Dear Arpan,\nyour loan is approved.", ["Arpan"], ["your loan is approved"]],
+    ["Dear Mark,\nplease mark the box.", ["Dear Mark"], ["please mark the box"]],
+    ["Dec 12, 2026 · Confidential\nMarch 2026 | Draft\n\nReviewed by Finance\nThanks,\nTeam\nDear Customer,\nHi Claude, hello", [], ["Confidential", "Draft", "Finance", "Team", "Customer", "Claude"]],
+    ["1 May 2026 – Rollout\n2 May 2026 – Testing\n9 May 2026 – Kickoff", [], ["Rollout", "Testing", "Kickoff"]],
+    ["| Side  | Vendor view |\n| :---- | ----------- |\n| Client | The seller |\n\nThe seller pays.", [], ["| Client | The seller |", "The seller pays"]],
+    ["| Item | Supplier |\n| --- | --- |\n| Steel | Northwind Forge Works |\n| Wire | To be decided |\n| Bolts | Our parent company |", ["Northwind Forge Works"], ["To be decided", "Our parent company"]],
+    ["IT team, key people,  org chart, budget, top vendor\nvendors outsourcing, contracts, SLAs,  contracts, SLA reports\nlicences", [], ["vendors outsourcing, contracts, SLAs,  contracts, SLA reports"]],
+    ["name, city, phone\nAsha, Pune, 9845012345\nTarun, Surat, 9845012346", ["Asha", "Tarun", "9845012345"], ["name, city, phone"]],
+    ["customer name, city, plan\nasha, pune, gold\ntarun, surat, silver", ["asha", "tarun"], ["gold", "silver"]],
+    ["Open study guide.pdf, meeting minutes.txt and kulkarni_loan.xlsx", ["kulkarni_loan"], ["study guide.pdf", "minutes.txt"]]
+  ];
+  for (const [text, hide, stay] of CASES) {
+    const state = fresh();
+    const { cloaked } = await encodeWithTables(text, state);
+    for (const h of hide) assert.ok(!has(cloaked, h), `${h} in: ${cloaked}`);
+    for (const k of stay) assert.ok(cloaked.includes(k), `${k} not in: ${cloaked}`);
+    assert.equal(decodeText(cloaked, state, { context: cloaked }).restored, text, "comes back as it was written");
+  }
+  // a lone name is the person already known by it, and stays one person in later messages
+  const state = fresh();
+  const whole = (await encodeText("Asha Kulkarni called.", state)).cloaked.replace(" called.", "");
+  assert.equal((await encodeText("Dear Asha,\nthank you.", state)).cloaked, `Dear ${whole},\nthank you.`);
+  const tanmay = (await encodeText("Prepared by Tanmay", state)).cloaked.replace("Prepared by ", "");
+  assert.ok((await encodeText("What did Tanmay say?", state)).cloaked.includes(tanmay));
+  // the cells of a sheet go the same way
+  const sheet = { sheetName: "Deals", headers: ["Item", "Supplier", "Contact name", "Note"], rows: [
+    { Item: "Steel", Supplier: "Northwind Forge Works", "Contact name": "Asha Kulkarni", Note: "Dec 12, 2026 · Arpan" },
+    { Item: "Paint", Supplier: "The buyer", "Contact name": "The applicant", Note: "Prepared by Yuvika" },
+    { Item: "Wire", Supplier: "Various", "Contact name": "Tarun Bhalla", Note: "The seller keeps contracts, SLAs" }
+  ] };
+  const out = JSON.stringify((await new SwaparangEngine(fresh()).cloakTable(sheet)).cloakedRows);
+  for (const h of ["Northwind", "Asha", "Arpan", "Yuvika", "Tarun"]) assert.ok(!has(out, h), `${h} in: ${out}`);
+  for (const k of ["The buyer", "Various", "The applicant", "The seller keeps contracts, SLAs", "Dec 12, 2026"]) assert.ok(out.includes(k), `${k} not in: ${out}`);
+});
+
+test("160. A typed file doesn't wait for the document model when no answer could stop it", async () => {
+  const { documentGate, DEFAULT_DOC_POLICY } = await import("../src/documents.js");
+  let asked = 0;
+  const model = async () => { asked++; return { type: "medical", confidence: 0.95 }; };
+  const gate = documentGate(() => DEFAULT_DOC_POLICY, model);
+  const guide = "This guide explains how a consultant reviews the systems of a company before a sale, and what the report should say about them.\n".repeat(20);
+  assert.equal((await gate(guide, { cards: "none" })).action, "cloak");
+  assert.equal(asked, 0);
+  // side signs add up over many pages ("price cap", "consultant"); in a short note, or with a main sign, they count
+  assert.equal((await gate(`${guide}The price cap is set.\n`.repeat(2), { cards: "none" })).action, "cloak");
+  assert.equal(asked, 0);
+  assert.equal((await gate("Dr. Rao\nTab Paracetamol 500 mg\nBD after food", { cards: "none" })).action, "block");
+  assert.equal((await gate(`${guide}Patient seen on Monday.\nDiagnosis: anaemia\n`.repeat(2), { cards: "none" })).action, "block");
+  // signs of a blocked type: asked, and blocked
+  const visit = "The patient came to the clinic in the morning and was seen by the physician. The diagnosis is given below with the treatment and the dosage of 5 mg a day.";
+  assert.equal((await gate(visit, { cards: "none" })).action, "block");
+  // a policy that stops ordinary files too depends on the answer, and so does a picture
+  const strict = { ...DEFAULT_DOC_POLICY, actions: { ...DEFAULT_DOC_POLICY.actions, other: "block" as const } };
+  asked = 0;
+  await documentGate(() => strict, model)(guide, { cards: "none" });
+  await gate(guide);
+  assert.equal(asked, 2);
+});
