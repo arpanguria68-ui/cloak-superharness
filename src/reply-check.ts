@@ -24,14 +24,27 @@ const EXAMPLE_DOMAIN = /@(?:[\w-]+\.)*(?:example\.(?:com|org|net|in)|test|invali
 
 const digits = (s: string) => s.replace(/\D/g, "");
 
-/** Every number-ish token and address in the text the person sent, normalised, to look values up in */
+/**
+ * Every word, address and number in the text the person sent, normalised, to look values up in. One pass
+ * over the words (no backtracking pattern): numbers written in groups ("+91 98450 12345") are joined.
+ */
 export function knownValues(realText: string): Set<string> {
   const out = new Set<string>();
-  for (const m of realText.matchAll(/[+\d][\d\s().-]{5,}\d|[\w.+-]+@[\w.-]+|\b[A-Z0-9]{6,}\b/gi)) {
-    const v = m[0];
-    out.add(v.toLowerCase());
-    const d = digits(v);
+  let run = "";
+  for (const raw of realText.split(/[\s,;|"'<>()[\]{}]+/)) {
+    if (!raw) continue;
+    const tok = raw.replace(/[.:]+$/, "");
+    if (tok.length >= 4) out.add(tok.toLowerCase());
+    const d = digits(tok);
     if (d.length >= 6) out.add(d);
+    // a number in groups: join the groups while each word is digits (with + . - /)
+    if (d && /^[+\d][\d./-]*$/.test(tok)) {
+      run = (run + d).slice(-24);
+      if (run.length >= 6) {
+        out.add(run);
+        for (const n of [10, 11, 12]) if (run.length > n) out.add(run.slice(-n));
+      }
+    } else run = "";
   }
   return out;
 }
