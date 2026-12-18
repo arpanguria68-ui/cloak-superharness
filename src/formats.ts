@@ -445,8 +445,25 @@ export async function parseXlsxStreaming(buffer: Buffer): Promise<SheetTable[]> 
   }
 }
 
+/**
+ * In a damaged workbook the zip reader fails while ExcelJS waits for the rest of a sheet, which never
+ * comes: it would wait for ever. So the zip reader's own error ends the reading.
+ */
 async function readXlsxStream(buffer: Buffer): Promise<SheetTable[]> {
-  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from(buffer), {
+  if (!buffer.length) throw new Error("The workbook is empty.");
+  const input = Readable.from(buffer);
+  const damaged = new Promise<never>((_, reject) => {
+    const pipe = input.pipe.bind(input);
+    input.pipe = ((zip: NodeJS.WritableStream, opts?: { end?: boolean }) => {
+      zip.once("error", reject);
+      return pipe(zip, opts);
+    }) as typeof input.pipe;
+  });
+  return Promise.race([readSheets(input), damaged]);
+}
+
+async function readSheets(input: Readable): Promise<SheetTable[]> {
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(input, {
     worksheets: "emit",
     sharedStrings: "cache",
     styles: "ignore",
