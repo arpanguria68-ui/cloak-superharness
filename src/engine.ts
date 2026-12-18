@@ -202,14 +202,9 @@ export class SwaparangEngine {
           // Fail closed: a column the classifier can't place with confidence is NOT sent raw.
           // Every cell gets the free-text scan (vault replay + regex + names + openmasq);
           // cells with nothing sensitive keep their original value and type.
-          if (profile.action === "ignore") {
-            outRow[h] = rawVal;
-            freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
-            continue;
-          }
-
+          // A label hidden only on a guess, which the request shows anyway, is scanned the same way.
           const guess = profile.method === "high-cardinality" && profile.concept === "QuasiIdentifier";
-          if (guess && isOpenLabel(this.state.vault, strVal)) {
+          if (profile.action === "ignore" || (guess && isOpenLabel(this.state.vault, strVal))) {
             outRow[h] = rawVal;
             freeTextJobs.push({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
             continue;
