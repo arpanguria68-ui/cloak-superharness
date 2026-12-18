@@ -93,7 +93,8 @@ type ToolCall = { id?: string; type?: string; index?: number; function?: { name?
 type ChatMessage = { role?: string; content?: string | ContentPart[] | null; tool_calls?: ToolCall[]; [k: string]: unknown };
 
 const MAX_MESSAGES = 1000;
-const REASONING_FIELDS = ["reasoning_content", "reasoning"] as const;
+/** Where a thinking model's reasoning travels: decoded for the person, and masked again when the app sends it back */
+const REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text"] as const;
 const FILE_ROW_CAP = 2000;
 const FILE_CHAR_CAP = 400_000;
 const TABLE_EXT = /\.(xlsx|xlsm|csv|tsv|json|jsonl|ndjson|xml|sql)$/i;
@@ -246,7 +247,12 @@ async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: 
         }
       }
     }
-    for (const tc of m.tool_calls ?? []) {
+    // beside the content: the reply's reasoning, which apps send back with the next step, and a refusal
+    const holders: Array<[Record<string, unknown>, readonly string[]]> = [[m, [...REASONING_FIELDS, "thinking", "refusal"]]];
+    if (Array.isArray(m.reasoning_details)) for (const d of m.reasoning_details as unknown[]) if (d && typeof d === "object") holders.push([d as Record<string, unknown>, ["text", "summary"]]);
+    for (const [holder, fields] of holders) for (const f of fields) if (typeof holder[f] === "string") slots.push({ role, scope, get: () => holder[f] as string, set: (v) => (holder[f] = v) });
+    const calls = [...(m.tool_calls ?? []), ...(m.function_call ? [{ function: m.function_call as ToolCall["function"] }] : [])];
+    for (const tc of calls) {
       if (tc?.function && typeof tc.function.arguments === "string") {
         const fn = tc.function;
         slots.push({ role, scope: "trusted", json: true, get: () => fn.arguments ?? "", set: (v) => (fn.arguments = v) });
@@ -740,8 +746,16 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       };
       let template: Record<string, unknown> | undefined;
       const write = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      // the reasoning is over: its held-back end goes out before the answer starts
+      const endReasoning = (index: number) => {
+        REASONING_FIELDS.forEach((f, n) => {
+          const tail = decoders.get(1_000_000 + index * 10 + n)?.flush();
+          if (tail) write({ ...template, choices: [{ index, delta: { [f]: tail }, finish_reason: null }] });
+        });
+      };
       const flushAll = () => {
         if (!template) return;
+        for (const index of new Set([...decoders.keys()].filter((k) => k >= 1_000_000).map((k) => Math.floor((k - 1_000_000) / 10)))) endReasoning(index);
         const choices = [...decoders.entries()]
           .filter(([index]) => index < 1_000_000)
           .map(([index, d]) => ({ index, delta: { content: d.flush() }, finish_reason: null }))
@@ -766,6 +780,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         for (const ch of choices) {
           const idx = ch.index ?? 0;
           const delta = ch.delta ?? {};
+          if ((delta.content || delta.tool_calls?.length || ch.finish_reason) && !REASONING_FIELDS.some((f) => delta[f])) endReasoning(idx);
           const d = decoderFor(idx);
           let content = typeof delta.content === "string" ? d.push(delta.content) : "";
           for (const f of REASONING_FIELDS) {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { casedNames, wordContinues } from "./escapes.js";
 import { pathParts } from "./path-names.js";
 import { escapeRegExp, unredactReply, type Vault as OpenMasqVault } from "@openmasq/redact";
 import { SwaparangState, hmacKey, NAME_PART, stripDigitsPunct } from "./cache.js";
@@ -66,17 +67,24 @@ function fakeNameParts(state: SwaparangState): Map<string, string> {
  * that has grown over many chats holds many fake names sharing a first name, so a lone "Nikhil" is
  * ambiguous across the vault but not within the conversation that the reply answers.
  */
-const scopedPartsCache = new Map<string, { vault: object; size: number; map: Map<string, string> }>();
-function contextNameParts(state: SwaparangState, context: string): Map<string, string> {
+type Scoped = { vault: object; size: number; map: Map<string, string>; /** also whole names and places, in small letters */ cased: Map<string, string> };
+const scopedPartsCache = new Map<string, Scoped>();
+const WORDS_ONLY = /^\p{L}[\p{L}\p{M}\s.'’-]{2,}$/u;
+function contextNameParts(state: SwaparangState, context: string): Scoped {
   const size = state.vault.size();
   const hit = scopedPartsCache.get(context);
-  if (hit && hit.vault === state.vault && hit.size === size) return hit.map;
+  if (hit && hit.vault === state.vault && hit.size === size) return hit;
   const recs = state.vault.findCandidateFakesForText(context).filter((r) => r.fake && context.includes(r.fake));
   const map = namePartMap(recs);
+  const cased = new Map(map);
+  for (const r of recs) {
+    if (r.handling === "replace" && r.concept !== NAME_PART && WORDS_ONLY.test(r.fake) && WORDS_ONLY.test(r.real) && !state.vault.isKnownReal(r.fake)) cased.set(r.fake.toLowerCase(), r.real);
+  }
+  const made: Scoped = { vault: state.vault, size, map, cased };
   scopedPartsCache.delete(context);
-  scopedPartsCache.set(context, { vault: state.vault, size, map });
+  scopedPartsCache.set(context, made);
   if (scopedPartsCache.size > 32) scopedPartsCache.delete(scopedPartsCache.keys().next().value!);
-  return map;
+  return made;
 }
 
 function namePartMap(records: Iterable<VaultRecordLike>): Map<string, string> {
@@ -149,7 +157,7 @@ export function decodeText(
     if (!rec.fake || rec.fake.startsWith("[")) continue;
     for (let start = out.indexOf(rec.fake); start >= 0; ) {
       const end = start + rec.fake.length;
-      const whole = !inWord(out[start - 1]) && !inWord(out[end]) && !insideHindiWord(out, start, end);
+      const whole = !wordContinues(out, start) && !inWord(out[end]) && !insideHindiWord(out, start, end);
       if (whole && !overlapsDec(start, end)) {
         taken.fill(1, start, end);
         decClaimed.push({ start, end, real: rec.real });
@@ -162,7 +170,7 @@ export function decodeText(
   for (const [fake, real] of pathParts(records, (s) => state.vault.isKnownReal(s))) {
     for (let start = out.indexOf(fake); start >= 0; start = out.indexOf(fake, start + fake.length)) {
       const end = start + fake.length;
-      if (inWord(out[start - 1]) || inWord(out[end]) || overlapsDec(start, end)) continue;
+      if (wordContinues(out, start) || inWord(out[end]) || overlapsDec(start, end)) continue;
       taken.fill(1, start, end);
       decClaimed.push({ start, end, real });
       restoredCount++;
@@ -184,14 +192,23 @@ export function decodeText(
 
   // 1b. Lone parts of a fake name ("Dear Pari,") back to the matching real part
   const parts = fakeNameParts(state);
-  const scoped = opts?.context ? contextNameParts(state, opts.context) : undefined;
+  const inContext = opts?.context ? contextNameParts(state, opts.context) : undefined;
+  const scoped = inContext?.map;
   if (parts.size > 0 || scoped?.size) {
-    out = out.replace(/(?<![A-Za-z0-9_])[A-Z][a-z]{2,}(?![A-Za-z0-9_])|[\u0900-\u0963\u0970-\u097F]{3,}/g, (w) => {
+    out = out.replace(/(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]|\[[\d;]{0,12}m))[A-Z][a-z]{2,}(?![A-Za-z0-9_])|[\u0900-\u0963\u0970-\u097F]{3,}/g, (w) => {
       const real = parts.get(w.toLowerCase()) ?? scoped?.get(w.toLowerCase());
       if (!real) return w;
       restoredCount++;
       return real;
     });
+  }
+
+  // 1c. A stand-in in small or capital letters, where code compares without case ("kiara" in name.lower())
+  if (inContext) {
+    for (const c of casedNames(out, inContext.cased).reverse()) {
+      out = out.slice(0, c.start) + c.text + out.slice(c.end);
+      restoredCount++;
+    }
   }
 
   // 2. Run openmasq unredactReply for any openmasq-generated tokens

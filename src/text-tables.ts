@@ -18,6 +18,7 @@ import { encodeText, encodeValue, replayable } from "./encoder.js";
 import { detectHindiNames } from "./hindi.js";
 import { detectPersonNames } from "./names.js";
 import { SwaparangEngine } from "./engine.js";
+import { escapeEndsAt } from "./escapes.js";
 import type { ColumnRule, Row } from "./types.js";
 import { labelledPeople, listedPeople, peopleColumn, valueRules } from "./column-values.js";
 export { valueRules };
@@ -175,17 +176,26 @@ function runningWords(rows: string[][], lines: string[], d: string): boolean {
   return !classifyColumns(uniqueHeaders(rows[0]), []).some((p) => p.action !== "ignore" && p.concept !== "FreeText" && (headerWords(p.name).length === 1 || /\bname\b/i.test(p.name)));
 }
 
+/** A comma inside a list ("columns: ['Name', 'City']") separates no columns */
+function cutsList(p: { cells: string[]; quoted: boolean[] }): boolean {
+  let depth = 0;
+  return p.cells.some((c, k) => {
+    if (!p.quoted[k]) for (const ch of c) depth += ch === "[" || ch === "{" ? 1 : ch === "]" || ch === "}" ? -1 : 0;
+    return depth > 0 && k < p.cells.length - 1;
+  });
+}
+
 function delimitedAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
   for (const d of ["\t", ",", ";"]) {
     if (!lines[i].text.includes(d) || lines[i].text.length > MAX_LINE) continue;
     const head = splitDelimited(lines[i].text, d);
-    if (!head || head.cells.length < 2 || !headerish(head.cells)) continue;
+    if (!head || head.cells.length < 2 || !headerish(head.cells) || cutsList(head)) continue;
     const n = head.cells.length;
     const parsed = [head];
     let j = i + 1;
     while (j < lines.length && lines[j].text.length <= MAX_LINE && lines[j].text.trim()) {
       const p = splitDelimited(lines[j].text, d);
-      if (!p || p.cells.length !== n) break;
+      if (!p || p.cells.length !== n || cutsList(p)) break;
       parsed.push(p);
       j++;
     }
@@ -208,11 +218,31 @@ interface PyCell {
   /** written as it was when unchanged: numbers, None, datetime.date(…) */
   raw: string;
   str: boolean;
+  /** a list or record in a cell: masked as text, written without quotes */
+  nested?: boolean;
 }
 
 const PY_OPAQUE = /^(?:(?:datetime\.)?(?:datetime|date|time|timedelta)\([^()]*\)|(?:pd\.)?Timestamp\('[^']*'\)|Decimal\('[^']*'\)|np\.\w+\([^()]*\))/;
 const PY_NUM = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/;
-const PY_WORD = /^(?:None|True|False|nan|NaN|NaT|inf|-inf)\b/;
+const PY_WORD = /^(?:None|True|False|null|true|false|nan|NaN|NaT|inf|-inf|-?Infinity)\b/;
+/** "row 12: " before a printed row. Only plain words: this part is sent as it is */
+const ROW_LABEL = /^\s*(?:(?:row|record|rec|line|item|entry|index|idx|sample|no|r)[ _#]{0,2})?#?\d{1,9}\s*(?::|=|->|-|\)|\.)?\s*(?=[[({])/iu;
+
+/** A list or record inside a cell, to its closing bracket */
+function nestedAt(s: string): string | null {
+  let depth = 0;
+  let q = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === "\\") i++;
+      else if (c === q) q = "";
+    } else if (c === "'" || c === '"') q = c;
+    else if (c === "[" || c === "{" || c === "(") depth++;
+    else if ((c === "]" || c === "}" || c === ")") && --depth === 0) return s.slice(0, i + 1);
+  }
+  return null;
+}
 
 function pyValue(s: string, at: number): { cell: PyCell; end: number } | null {
   const rest = s.slice(at);
@@ -223,20 +253,31 @@ function pyValue(s: string, at: number): { cell: PyCell; end: number } | null {
     for (; i < rest.length && rest[i] !== q; i++) {
       if (rest[i] === "\\" && i + 1 < rest.length) {
         const e = rest[++i];
+        const code = e === "u" ? /^[0-9a-fA-F]{4}/.exec(rest.slice(i + 1, i + 5)) : e === "x" ? /^[0-9a-fA-F]{2}/.exec(rest.slice(i + 1, i + 3)) : null;
+        if (code) {
+          v += String.fromCharCode(parseInt(code[0], 16));
+          i += code[0].length;
+          continue;
+        }
         v += e === "n" ? "\n" : e === "t" ? "\t" : e === "r" ? "\r" : e;
       } else v += rest[i];
     }
     if (i >= rest.length) return null;
     return { cell: { value: v, raw: rest.slice(0, i + 1), str: true }, end: at + i + 1 };
   }
+  if (q === "[" || q === "{" || q === "(") {
+    const raw = nestedAt(rest);
+    return raw ? { cell: { value: raw, raw, str: false, nested: true }, end: at + raw.length } : null;
+  }
   const m = PY_OPAQUE.exec(rest) ?? PY_NUM.exec(rest) ?? PY_WORD.exec(rest);
   return m ? { cell: { value: m[0], raw: m[0], str: false }, end: at + m[0].length } : null;
 }
 
-type PyRow = { open: string; keys?: PyCell[]; cells: PyCell[]; single: boolean };
+type PyRow = { /** what stands before the row: spaces, "row 3: " */ lead: string; open: string; keys?: PyCell[]; cells: PyCell[]; single: boolean };
 
 function parsePyRow(line: string): PyRow | null {
-  const s = line.trim();
+  const lead = ROW_LABEL.exec(line)?.[0] ?? /^\s*/.exec(line)![0];
+  const s = line.slice(lead.length).trim();
   const open = s[0];
   const close = ({ "(": ")", "[": "]", "{": "}" } as Record<string, string>)[open];
   if (!close || s[s.length - 1] !== close || s.length > MAX_LINE) return null;
@@ -272,11 +313,12 @@ function parsePyRow(line: string): PyRow | null {
     } else if (i !== s.length - 1) return null;
   }
   if (!cells.length) return null;
-  return { open, keys: open === "{" ? keys : undefined, cells, single: trailing && cells.length === 1 };
+  return { lead, open, keys: open === "{" ? keys : undefined, cells, single: trailing && cells.length === 1 };
 }
 
-const pyStr = (v: string) => {
-  const q = v.includes("'") && !v.includes('"') ? '"' : "'";
+/** In the quotes the cell had, so that a row of JSON stays JSON */
+const pyStr = (v: string, like = "'") => {
+  const q = like[0] === '"' || (v.includes("'") && !v.includes('"')) ? '"' : "'";
   return q + v.replace(/\\/g, "\\\\").replace(new RegExp(q, "g"), `\\${q}`).replace(/\n/g, "\\n").replace(/\t/g, "\\t").replace(/\r/g, "\\r") + q;
 };
 
@@ -292,17 +334,16 @@ function pythonAt(lines: Line[], i: number): { found: FoundTable | null; next: n
     parsed.push(p);
     j++;
   }
-  if (parsed.length < 2 || first.cells.length < 2) return null;
-  const indents = parsed.map((_, k) => /^\s*/.exec(lines[i + k].text)![0]);
+  if (parsed.length < 2 || first.cells.length < 2 || parsed.every((p) => p.cells.every((c) => c.nested))) return null;
   const close = ({ "(": ")", "[": "]", "{": "}" } as Record<string, string>)[first.open];
-  const cellOut = (c: PyCell, v: string) => (v === c.value ? c.raw : !c.str && PY_NUM.test(v) && PY_NUM.exec(v)![0] === v ? v : pyStr(v));
+  const cellOut = (c: PyCell, v: string) => (v === c.value ? c.raw : c.nested ? v : !c.str && PY_NUM.test(v) && PY_NUM.exec(v)![0] === v ? v : pyStr(v, c.raw));
   const render = (r: Cell[][]) =>
     parsed
       .slice(0, r.length)
       .map((p, k) => {
         const vals = r[k] ?? p.cells.map((c) => c.value);
         const body = p.keys ? p.cells.map((c, n) => `${p.keys![n].raw}: ${cellOut(c, vals[n])}`).join(", ") : p.cells.map((c, n) => cellOut(c, vals[n])).join(", ");
-        return `${indents[k]}${first.open}${body}${p.single ? "," : ""}${close}`;
+        return `${p.lead}${first.open}${body}${p.single ? "," : ""}${close}`;
       })
       .join("\n");
   const all = parsed.map((p) => p.cells.map((c) => c.value));
@@ -819,6 +860,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
   const hits: Array<{ start: number; end: number; fake: string }> = [];
   const free = (s: number, e: number) => !fakes.some(([a, b]) => s < b && e > a) && !hits.some((h) => s < h.end && e > h.start);
   const word = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+  const within = (at: number) => word(text[at - 1]) && !escapeEndsAt(text, at);
   for (const rec of state.vault.findCandidateRealsForText(text)) {
     // generalised values too ("1984-03-12" -> "Born 1984"): one-way, but never sent as they were
     if (rec.concept === NAME_PART || rec.real.length < 4 || !rec.fake) continue;
@@ -827,7 +869,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
     const r = rec.real.toLowerCase();
     for (let at = lower.indexOf(r); at >= 0; at = lower.indexOf(r, at + r.length)) {
       const end = at + r.length;
-      if (word(text[at - 1]) || word(text[end]) || !free(at, end) || isDecimalPart(text, at, end, true) || isPlainWordUse(rec.real, text.slice(at, end))) continue;
+      if (within(at) || word(text[end]) || !free(at, end) || isDecimalPart(text, at, end, true) || isPlainWordUse(rec.real, text.slice(at, end))) continue;
       hits.push({ start: at, end, fake: rec.fake });
     }
   }
@@ -836,7 +878,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
     if (!lower.includes(r)) continue;
     for (let at = lower.indexOf(r); at >= 0; at = lower.indexOf(r, at + r.length)) {
       const end = at + r.length;
-      if (word(text[at - 1]) || word(text[end]) || !free(at, end)) continue;
+      if (within(at) || word(text[end]) || !free(at, end)) continue;
       hits.push({ start: at, end, fake: shown });
     }
   }
