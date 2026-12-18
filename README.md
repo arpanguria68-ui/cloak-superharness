@@ -64,10 +64,11 @@ How requests are handled:
 - **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
   Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. PDF and Word files and uploaded
   file ids are refused.
-- **Images and audio:** refused unless an admin creates a key that allows them. On a key that
-  allows images and a server with the OCR sidecar (`OCR_URL`), inline images are read, classified
-  as a document type and then cloaked, sent as text only, or blocked (see
-  [Images and scanned documents](#images-and-scanned-documents)). Audio is never cloaked.
+- **Images:** refused unless an admin creates a key that allows them. On a key that allows images
+  and a server with the OCR sidecar (`OCR_URL`), inline images are read, classified as a document type and then cloaked, sent as text only, or blocked (see
+  [Images and scanned documents](#images-and-scanned-documents)). An image sent as a link or file ID
+  can't be read here, so it is refused on every key (`media_not_checkable`).
+- **Audio and video:** refused on every key: they can't be checked.
 
 ### Images and scanned documents
 

@@ -22,7 +22,7 @@ import type { TextModelSeeder } from "./text-model.js";
 import { postWithModel } from "./model-names.js";
 import { fetchUpstream } from "./upstream-fetch.js";
 import type { SheetTable } from "./types.js";
-import { cloakImage, DocumentBlockedError, type OcrClient } from "./image-cloak.js";
+import { cloakImage, DocumentBlockedError, UNCHECKABLE_IMAGE, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 
 /**
@@ -115,7 +115,7 @@ function sendAnthropicError(res: Response, err: unknown) {
   res.status(status).json({ type: "error", error: { type: ANTHROPIC_ERROR[status] ?? (status === 529 ? "overloaded_error" : "api_error"), message: e.message ?? "Internal error" } });
 }
 
-const isMedia = (b: Block) => b.type === "image" || (b.type === "document" && b.source?.type === "base64") || (b.type === "document" && b.source?.type === "url") || (b.type === "image" && b.source?.type === "url");
+const isMedia = (b: Block) => b.type === "image" || (b.type === "document" && b.source?.type === "base64") || (b.type === "document" && (b.source?.type === "url" || b.source?.type === "file"));
 
 /** Every text the model will read, with where it sits; tool inputs collected separately (deep objects) */
 function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: AnthropicCtx["makeError"]) {
@@ -130,7 +130,8 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   const lastUser = newestUserIndex(msgs);
   const media = (b: Block) => {
     if (!key.allowImages) throw err(400, "Images and PDF documents can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
-    void b;
+    // a link or a file ID is never opened here
+    if (b.type === "image" && (b.source?.type !== "base64" || typeof b.source.data !== "string")) throw err(400, UNCHECKABLE_IMAGE, "invalid_request_error", "media_not_checkable");
   };
   const walkContent = (content: Block[], scope: Slot["scope"], typed = false, tool = false) => {
     for (const b of content) {
