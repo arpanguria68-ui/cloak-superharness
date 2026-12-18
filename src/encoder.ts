@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { codeAfterLabels, isCodeValue, isTypeWord } from "./code-values.js";
 import { casedNames, openEscapes } from "./escapes.js";
 import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
 import { detectLoneNames, isPlainWordUse, namesNobody } from "./plain-words.js";
@@ -185,6 +186,8 @@ export function encodeValue(
   if (handling === "suppress") return "[SUPPRESSED]";
   // "The seller" under "Client": a role, nobody's name
   if (namesNobody(real, concept)) return real;
+  // "str" under "Email": the column's type
+  if (isTypeWord(real)) return real;
 
   const existing = state.vault.getByReal(concept, real);
   if (concept === "QuasiIdentifier") noteGuess(state.vault, real, !!opts?.guess, !existing);
@@ -316,10 +319,10 @@ interface PreparedText {
  * A remembered value worth replacing wherever it appears. Not a short bare number: 880000 remembered as a
  * PIN code is also a balance elsewhere (a real PIN beside its city or label is found again by its detector),
  * so only long numbers (accounts, phones, ID numbers: 9 digits or more) are. Not a value with layout in it
- * ("Salt Lake       Arjun Sen"), left by a table once read as plain text.
+ * ("Salt Lake       Arjun Sen"), left by a table once read as plain text. Nor code, learned before it was told apart.
  */
 export function replayable(real: string): boolean {
-  if (/\s{3,}|[\t\n]/.test(real)) return false;
+  if (/\s{3,}|[\t\n]/.test(real) || isCodeValue(real)) return false;
   if (/^[\d\s,.+\-/]+$/.test(real)) return real.replace(/\D/g, "").length >= 9;
   return true;
 }
@@ -530,6 +533,13 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     return { working, sentinelToFake, matches, needsOpenMasq: false };
   }
 
+  // Code after a label ("Email:", r[3]) is kept away from the detectors below, and comes back as it is
+  for (const c of codeAfterLabels(working).reverse()) {
+    const sentinel = `__CLK_CODE_${sentinelToFake.size}__`;
+    sentinelToFake.set(sentinel, working.slice(c.start, c.end));
+    working = working.slice(0, c.start) + sentinel + working.slice(c.end);
+  }
+
   // 2. Run our own Indian/enterprise regex detectors on remaining unstructured spans
   const regexHits = detectRegexHits(working);
   if (regexHits.length > 0) {
@@ -708,7 +718,7 @@ async function runOpenMasqRaw(
   for (const rec of state.vault.findCandidateFakesForText(text)) {
     // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these.
     // It replaces what it knows inside a decimal too ("0.411001")
-    if (!hasHindi(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
+    if (!hasHindi(rec.real) && !isCodeValue(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
   }
   try {
     const res = await pseudonymize(text, {
