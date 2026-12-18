@@ -47,7 +47,7 @@ function callKey(step: ToolStep): string {
     }
   }
   if (a && typeof a === "object" && !Array.isArray(a)) {
-    const rest = Object.entries(a).filter(([k]) => !/^(?:description|explanation|reason|purpose)$/i.test(k));
+    const rest = Object.entries(a).filter(([k]) => !/^(?:description|explanation|reason|purpose|justification)$/i.test(k));
     a = rest.sort(([x], [y]) => (x < y ? -1 : 1));
   }
   return `${step.name}\n${JSON.stringify(a)}`;
@@ -71,20 +71,24 @@ function commandOf(step: ToolStep): string {
 // Looked for at the two ends: an error is at the start or the end of the output, and a sheet's cells may say "Error"
 const ENDS = 2000;
 const FAILED =
-  /\[?exit code:? -?[1-9]|exited with (?:code|status) [1-9]|Traceback \(most recent call last\)|\bParserError\b|^\s*\w*(?:Error|Exception): |is not recognized as|command not found|No such file or directory/im;
+  /\[?exit code:? -?[1-9]|exited with (?:code|status) [1-9]|Traceback \(most recent call last\)|\bParserError\b|^\s*\w*(?:Error|Exception): |is not recognized as|command not found|No such file or directory|^ResourceUnavailable\b|^\[sandbox: [^\]\n]*denied/im;
 
 function failed(result: string): boolean {
   return FAILED.test(result.length > 2 * ENDS ? `${result.slice(0, ENDS)}\n${result.slice(-ENDS)}` : result);
 }
 
-/** The same failure prints other times and process numbers each time */
-const sameResult = (s: string) => s.replace(/\d+/g, "#");
+/** The same failure prints other times, process numbers and random codes (dotnet_3fe9eab3) each time */
+const sameResult = (s: string) => s.replace(/(?<![a-z\d])[a-f]{0,20}\d[a-f\d]*/gi, "#");
 
 /** What a common failure means, in the words a model can act on */
 function adviceFor(step: ToolStep): string | undefined {
   const r = step.result.length > 2 * ENDS ? `${step.result.slice(0, ENDS)}\n${step.result.slice(-ENDS)}` : step.result;
   if (/Unexpected token/.test(r) && /^\s*["']/.test(commandOf(step)))
     return 'PowerShell reads a quoted path at the start of a line as text, not as a program. Put "& " in front of it: & "C:\\path\\python.exe" "C:\\path\\script.py"';
+  if (/failed to run: Access to the path '[^'\n]{0,40}\\pipe\\/i.test(r))
+    return "The sandbox does not let PowerShell capture a program's output, so a program with | or > after it cannot start. The program itself is allowed and needs no wider permission: run it again with no | or > (and no 2>&1) after it, and limit or save the output inside the script.";
+  if (/justification is only valid together with sandbox_permissions/.test(r))
+    return 'The command was not run: "justification" was sent without "sandbox_permissions". Leave "justification" out. If the sandbox refused the command because of a | or > after a program, run it without them: that needs no wider permission.';
   if (/UnicodeEncodeError/.test(r)) return 'The console cannot print some characters. Run Python with "-X utf8", or write the output to a UTF-8 file and read that.';
   if (/PermissionError/.test(r) && /\.(?:xls[xmb]?|csv|ods)\b/i.test(r))
     return "The file is probably open in Excel or another program. Save under a new file name, and tell the user.";

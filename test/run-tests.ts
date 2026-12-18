@@ -7965,3 +7965,27 @@ test("150. A PowerShell command that cannot run without & gets it; every other c
     upstream.close();
   }
 });
+
+test("151. A command the sandbox refuses gets a note that fixes it, and random codes do not hide a repeat", async () => {
+  const { checkLoops } = await import("../src/loop-guard.js");
+  const pipe = (id: string) => `done\n[stderr]\n[1218/1531.984:ERROR:x.cc:108] CreateFile\nResourceUnavailable: Program 'python.exe' failed to run: Access to the path '\\\\.\\pipe\\LOCAL\\dotnet_${id}' is denied.At line:1 char:129`;
+  const ids = ["3fe9eab3e36e408eb07bce1d629207e4", "6cda039e9ca544a99d3312b9e2f4b681", "d7bc59cdd6d549d0a8230b1f2c3d4e5f", "b3648d424c7b4f0aa1d887bc2eacea41", "abcdef0123456789abcdef0123456789", "0a1b2c3d4e5f60718293a4b5c6d7e8f9", "ffffffff11111111ffffffff11111111", "2a27d6f7cea54a6096d8190a0177d657"];
+  const steps = ids.map((id, i) => ({ name: "pwsh", args: { description: `try ${i}`, command: '& "python.exe" "a.py" > out.txt 2>&1; echo done' }, result: pipe(id) }));
+  const r = checkLoops(steps, 8);
+  assert.match(r.notes[0]!, /run it again with no \| or >/);
+  assert.match(r.notes[2]!, /failed 3 times/);
+  assert.deepEqual(r.stop, { name: "pwsh", times: 8 });
+  // asking again in other words is the same call
+  const refused = Array.from({ length: 8 }, (_, i) => ({ name: "pwsh", args: { command: "x", justification: `because ${"z".repeat(i)}` }, result: "Error: invalid escalation: justification is only valid together with sandbox_permissions" }));
+  const s = checkLoops(refused, 8);
+  assert.match(s.notes[0]!, /Leave "justification" out/);
+  assert.ok(s.stop);
+  // a file the sandbox protects gets no such note: that is for the person to decide
+  assert.equal(checkLoops([{ name: "pwsh", args: { command: "del x" }, result: "Access to the path 'C:\\x' is denied.\n[sandbox: file access denied under workspace-write mode]\n[exit code: 1]" }]).notes[0], undefined);
+  // different errors stay different, and long text takes no noticeable time
+  const other = ["cannot find add", "cannot find bee", "cannot find cab"].map((m) => ({ name: "sh", args: { command: "y" }, result: `Error: ${m}\n[exit code: 1]` }));
+  assert.ok(checkLoops(other, 3).stop === undefined);
+  const began = performance.now();
+  checkLoops([{ name: "sh", args: {}, result: "Error: x\n" + "abcdef".repeat(50_000) + "\n" + "a1".repeat(50_000) }]);
+  assert.ok(performance.now() - began < 1000);
+});
