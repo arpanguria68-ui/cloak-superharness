@@ -15,7 +15,8 @@ const EMPTY = /^(?:|nan|NaN|NaT|None|null|<NA>|\.\.\.|…|-)$/;
  * identifying value"): each row's own long number or code is an identifier, a column of whole names is names.
  */
 export function valueRules(headers: string[], columns: unknown[][], profiles: ColumnProfile[], notNames = new Set<number>()): Record<string, ColumnRule> {
-  const rules: Record<string, ColumnRule> = {};
+  // a Map while building: a column header is the person's text, and may be "__proto__" or "constructor"
+  const rules = new Map<string, ColumnRule>();
   profiles.forEach((p, k) => {
     const vals = (columns[k] ?? []).map((v) => (v === null || v === undefined ? "" : String(v).trim())).filter((v) => v && !EMPTY.test(v));
     if (vals.length < 2) return;
@@ -23,17 +24,17 @@ export function valueRules(headers: string[], columns: unknown[][], profiles: Co
     // six-digit numbers taken for PIN codes on their values alone (the header doesn't say so): money is
     // mostly round (880000, 120500), PIN codes almost never are (560034, 400076)
     if (p.concept === "Postcode" && p.action === "review" && share((v) => /^[1-9]\d{3}00$/.test(v)) >= 0.6) {
-      rules[headers[k]] = { action: "keep", source: "model" };
+      rules.set(headers[k], { action: "keep", source: "model" });
       return;
     }
     if ((p.action !== "ignore" && p.concept !== "QuasiIdentifier") || notNames.has(k)) return;
-    if (share(idLike) >= 0.9 && new Set(vals).size >= vals.length * 0.9) rules[headers[k]] = { action: "cloak", concept: "RecordId", source: "model" };
-    else if (share(wholeName) >= 0.6) rules[headers[k]] = { action: "cloak", concept: "PersonName", source: "model" };
+    if (share(idLike) >= 0.9 && new Set(vals).size >= vals.length * 0.9) rules.set(headers[k], { action: "cloak", concept: "RecordId", source: "model" });
+    else if (share(wholeName) >= 0.6) rules.set(headers[k], { action: "cloak", concept: "PersonName", source: "model" });
     // nothing but ordinary numbers (counts, minutes, amounts) under a header nobody recognised: a number
     // alone names no one, and scanned as text a 6-digit one would be taken for a PIN code
-    else if (p.action === "ignore" && vals.every((v) => PLAIN_NUMBER.test(v))) rules[headers[k]] = { action: "keep", source: "model" };
+    else if (p.action === "ignore" && vals.every((v) => PLAIN_NUMBER.test(v))) rules.set(headers[k], { action: "keep", source: "model" });
   });
-  return rules;
+  return Object.fromEntries(rules);
 }
 
 /** An ordinary number: not an identifier (no leading zero, under 9 digits before any decimals) */
