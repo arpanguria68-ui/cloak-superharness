@@ -8494,3 +8494,26 @@ test("160. A typed file doesn't wait for the document model when no answer could
   await gate(guide);
   assert.equal(asked, 2);
 });
+
+test("161. A damaged workbook ends with an error: the streaming reader never waits for the rest of it", async () => {
+  const good = await writeXlsxBuffer([{ sheetName: "People", headers: ["Name", "Note"], rows: Array.from({ length: 300 }, (_, i) => ({ Name: `Person ${i}`, Note: `note ${i * 7919}` })) }]);
+  let waiting = 0;
+  let failed = 0;
+  for (let at = 0; at < good.length; at += Math.ceil(good.length / 60)) {
+    const cut = good.subarray(0, at);
+    const blank = Buffer.from(good);
+    blank.fill(0, at, Math.min(good.length, at + 40));
+    for (const file of [cut, blank]) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const end = await Promise.race([
+        parseXlsxStreaming(file).then(() => "read", () => "error"),
+        new Promise<string>((r) => (timer = setTimeout(() => r("waiting"), 3000)))
+      ]);
+      clearTimeout(timer);
+      if (end === "waiting") waiting++;
+      if (end === "error") failed++;
+    }
+  }
+  assert.equal(waiting, 0);
+  assert.ok(failed > 60, `${failed}`);
+});

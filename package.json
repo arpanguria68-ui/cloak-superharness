@@ -57,7 +57,8 @@
   },
   "overrides": {
     "uuid": "^11.1.1",
-    "glob": "^15.0.3"
+    "glob": "^15.0.3",
+    "unzipper": "^0.12.5"
   },
   "keywords": [
     "privacy",
