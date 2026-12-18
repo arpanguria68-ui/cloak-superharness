@@ -37,6 +37,7 @@ import { reviewQueueFromEnv, judgeConfigFromEnv, judgeItem, judgeSeesClear, know
 import { withMisreadCapture, misreadOptionsFromEnv } from "./ocr-review.js";
 import { cachedOcr, documentText, mergeRows, ocrClientFromEnv, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { DOC_TYPES, cachedDocumentModel, documentGate, startDocumentModel, validateDocPolicy, type DocModel } from "./documents.js";
+import { setHealthRules } from "./health.js";
 import { blockGuardRules, blockLines, describeUserRules, hiddenWordsTableSeeder, hideDetector, hideLines, parseUserRules, rulesFromFields, toMarkdown, type UserRules } from "./user-rules.js";
 import { encodeText } from "./encoder.js";
 import crypto from "node:crypto";
@@ -231,6 +232,7 @@ export function createApp(opts?: {
     seeder = promptSeederFromEnv(process.env, { textDetector: opts?.textDetector, rules: r ?? null, onDecision, log: firstBuild ? (l) => console.log(`[swaparang] ${l}`) : undefined });
     firstBuild = false;
     userRules = r;
+    setHealthRules(r);
     fileGuardRules = blockGuardRules(r);
   };
   applyRules(userRules);
@@ -240,7 +242,7 @@ export function createApp(opts?: {
     if (!rulesPath) return;
     fs.mkdirSync(path.dirname(rulesPath), { recursive: true });
     const asJson = /\.json$/i.test(rulesPath);
-    fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
+    fs.writeFileSync(rulesPath, asJson ? JSON.stringify({ hide: hideLines(r), keep: r.keep, block: blockLines(r), health: r.health ?? "hide", guidance: r.guidance }, null, 2) + "\n" : toMarkdown(r));
   };
   // what kind of document an image is, and what the admin allows for it (documents.ts)
   const askDocumentModel = opts?.documentModel === null ? undefined : (opts?.documentModel ?? startDocumentModel(process.env));
@@ -1981,6 +1983,8 @@ export function createApp(opts?: {
     keep: wordsOf(res)?.keep ?? [],
     block: blockLines(wordsOf(res)),
     guidance: wordsOf(res)?.guidance ?? "",
+    // the same for everyone on this server: a guest sees the choice and can't change it
+    health: userRules?.health ?? "hide",
     canEdit: !!guestOf(res) || userOf(res).role === "admin",
     guest: !!guestOf(res),
     savedTo: guestOf(res) ? "memory" : rulesPath ? "file" : "memory",
@@ -2054,7 +2058,7 @@ export function createApp(opts?: {
     }
     const scratch = new SwaparangState({ salt: crypto.randomBytes(16).toString("hex") });
     if (r?.hide.length) await textModelSeeder(hideDetector(r))([guarded.text], scratch);
-    const enc = await encodeText(guarded.text, scratch);
+    const enc = await encodeText(guarded.text, scratch, { health: { keep: body.draft && !guestOf(res) && r?.health ? r.health === "keep" : undefined } });
     const redacted = guarded.findings.filter((f) => f.action === "redact").length;
     res.json({ blocked: false, aiSees: enc.cloaked, hidden: scratch.vault.size(), redacted });
   });

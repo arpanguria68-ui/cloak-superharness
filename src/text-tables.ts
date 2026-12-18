@@ -805,6 +805,7 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
     if (concept && n >= 2 && n < filled && n >= filled * 0.6) columnRules[headers[k]] = { action: "cloak", concept, source: "model" };
   });
   if (Object.keys(columnRules).length > ruled) out = await engine.cloakTable(table, { columnRules });
+  const person = out.columns.some((c) => c.action !== "ignore" && (c.concept === "PersonName" || c.concept === "Email" || c.concept === "CustomerId"));
   let replaced = 0;
   const next: Cell[][] = [];
   for (let n = 0; n < t.rows.length; n++) {
@@ -813,7 +814,7 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
       const orig = t.rows[n][k] ?? "";
       let s: string;
       if (EMPTY.test(orig.trim())) s = orig.trim();
-      else if (skip(orig, k)) s = (await encodeText(orig.trim(), state)).cloaked;
+      else if (skip(orig, k)) s = (await encodeText(orig.trim(), state, { health: { person } })).cloaked;
       else s = String(out.cloakedRows[n]?.[headers[k]] ?? orig.trim());
       if (s === orig.trim()) row.push(orig);
       else {

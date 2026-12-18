@@ -26,6 +26,7 @@ import { DEFAULT_GUARD_MODEL } from "./guard-model.js";
 import { createSwaparangMcpServer, jsonlAudit } from "./mcp.js";
 import { SchemaStore } from "./schema-store.js";
 import { list, mergePolicy, type Policy, type Settings } from "./mcp-policy.js";
+import { setHealthRules } from "./health.js";
 import { promptSeederFromEnv } from "./prompt-models.js";
 import { blockGuardRules, describeUserRules, hiddenWordsTableSeeder, userRulesFromEnv, type UserRules } from "./user-rules.js";
 
@@ -157,6 +158,7 @@ async function main() {
   } catch (e) {
     fail((e as Error).message);
   }
+  setHealthRules(userRules);
   if (userRules) {
     rules = [...rules, ...blockGuardRules(userRules)];
     console.error(`[swaparang-mcp] ${describeUserRules(userRules)}`);

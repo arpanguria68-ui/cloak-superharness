@@ -336,6 +336,8 @@ export function generateFakeForConcept(
     }
     case "Secret":
       return "[SUPPRESSED]";
+    case "HealthDetail":
+      return `TOK-HEALTH-${digits(5, 0)}`;
     default:
       return `TOK-${alpha(3, 0)}-${digits(4, 3)}`;
   }

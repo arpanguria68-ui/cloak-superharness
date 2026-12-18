@@ -61,7 +61,7 @@ How requests are handled:
 - **Guardrails:** organisation and personal rules run before anything is sent.
 - **Vaults:** each key owner has their own vault. On the website each account also has its own workbench
   vault, uploads and batch jobs: no other account, an admin's included, can decode or open them.
-- **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql` and `.txt/.md` file parts are supported.
+- **Files:** inline `.xlsx/.csv/.tsv/.json/.xml/.sql`, `.docx`, `.pdf` and `.txt/.md` file parts are supported. Of a Word or PDF file only the masked text is sent.
   Spreadsheets are sent as cloaked CSV, capped at 2,000 rows. Word files and uploaded
   file ids are refused.
 - **PDFs:** the file itself is never sent, only its text, masked like typed text. The OCR sidecar reads the

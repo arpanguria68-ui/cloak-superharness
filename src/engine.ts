@@ -132,6 +132,8 @@ export class SwaparangEngine {
     const cityCol = columns.find((c) => c.concept === "City")?.name;
     const stateCol = columns.find((c) => c.concept === "State")?.name;
     const companyCol = columns.find((c) => c.concept === "CompanyName")?.name;
+    // "Has diabetes" in the remarks of a row about a person is that person's
+    const health = { person: columns.some((c) => c.action !== "ignore" && (c.concept === "CustomerId" || c.concept === "Email" || c.concept === "PersonName")) };
 
     // A fake for row 1 must not be the real value of row 7 (or of any other cloaked cell)
     const hidden = columns.filter((c) => c.handling !== "passthrough").map((c) => c.name);
@@ -159,6 +161,7 @@ export class SwaparangEngine {
       chunkCount++;
       const colAffects = new Map<string, number>();
       const freeTextJobs: Array<{
+        health: { person: boolean };
         outRow: Row;
         column: string;
         rowIndex: number;
@@ -235,7 +238,7 @@ export class SwaparangEngine {
             else if (rule.action === "generalise") outRow[h] = generaliseValue(rawVal) ?? encodeValue(rawVal, "QuasiIdentifier", this.state, { identitySeed });
             else if (profile.concept === "FreeText") {
               outRow[h] = strVal;
-              addText({ outRow, column: h, rowIndex, text: strVal, identitySeed });
+              addText({ outRow, column: h, rowIndex, text: strVal, identitySeed, health });
               continue;
             } else outRow[h] = encodeValue(rawVal, profile.concept, this.state, { identitySeed, fakePan, fakeCompany, stateCode, handlingOverride: profile.handling });
             if (rule.action !== "keep") colAffects.set(h, (colAffects.get(h) ?? 0) + 1);
@@ -261,7 +264,7 @@ export class SwaparangEngine {
           const guess = profile.method === "high-cardinality" && profile.concept === "QuasiIdentifier";
           if (profile.action === "ignore" || (guess && isOpenLabel(this.state.vault, strVal))) {
             outRow[h] = rawVal;
-            addText({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal });
+            addText({ outRow, column: h, rowIndex, text: strVal, identitySeed, rawVal, health });
             continue;
           }
 
@@ -293,7 +296,7 @@ export class SwaparangEngine {
           }
           // Cloaked once per chunk below, in one batched openmasq call
           outRow[h] = strVal;
-          addText({ outRow, column: h, rowIndex, text: strVal, identitySeed });
+          addText({ outRow, column: h, rowIndex, text: strVal, identitySeed, health });
         }
 
         cloakedRows.push(outRow);
@@ -350,7 +353,7 @@ export class SwaparangEngine {
         });
       }
     }
-    for (const [column, cells] of tail) await this.scanTail(table, column, cells, cloakedRows.slice(0, readRows));
+    for (const [column, cells] of tail) await this.scanTail(table, column, cells, cloakedRows.slice(0, readRows), health);
     } finally {
       this.state.vault.endBatch();
     }
@@ -391,7 +394,7 @@ export class SwaparangEngine {
    * frequent values, or add up its numbers: those are encoded, each once. Any other cell becomes a mark that
    * says how many different values there are and how long they are, and nothing else.
    */
-  private async scanTail(table: SheetTable, column: string, cells: TailCell[], read: Row[]): Promise<void> {
+  private async scanTail(table: SheetTable, column: string, cells: TailCell[], read: Row[], health: { person: boolean }): Promise<void> {
     const key = (v: string) => v.trim().toLowerCase(); // two spellings of a name may get one stand-in: counted together
     const counts = new Map<string, number>();
     let filled = 0;
@@ -408,7 +411,7 @@ export class SwaparangEngine {
     // a value that the first rows hold too is encoded already
     const done = new Map(read.map((out, i) => [String(table.rows[i][column] ?? ""), String(out[column] ?? "")]));
     const texts = [...new Set(cells.filter((c) => !done.has(c.text) && wanted.has(key(c.text))).map((c) => c.text))];
-    const encoded = await encodeTexts(texts.map((text) => ({ text })), this.state);
+    const encoded = await encodeTexts(texts.map((text) => ({ text, health })), this.state);
     texts.forEach((t, i) => done.set(t, encoded[i].cloaked));
     const marks = new Map<string, string>();
     for (const c of cells) {

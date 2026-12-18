@@ -49,6 +49,7 @@ const ALL: Regime[] = REGIMES.filter((r) => r !== "PCI_DSS");
 const BASE_REGIMES: Record<string, Regime[]> = {
   PersonName: ALL, Email: ALL, Phone: ALL, StreetAddress: ALL, City: ["HIPAA", "GDPR", "UK_GDPR", "CCPA"], Postcode: ALL,
   DateOfBirth: ALL, Date: ["HIPAA"], Passport: ALL, BankAccount: ALL, CardNumber: [...ALL, "PCI_DSS"], IBAN: ["GDPR", "UK_GDPR"],
+  HealthDetail: ["HIPAA", "GDPR", "UK_GDPR", "LGPD", "PIPL", "POPIA", "DPDP"],
   SSN: ["HIPAA", "CCPA"], HealthId: ["HIPAA", "GDPR", "UK_GDPR", "DPDP", "AU_PRIVACY", "PIPEDA"], Diagnosis: ["HIPAA", "GDPR", "UK_GDPR", "LGPD", "PIPL", "POPIA", "DPDP"],
   Url: ["HIPAA", "GDPR", "UK_GDPR", "CCPA"], IpAddress: ["HIPAA", "GDPR", "UK_GDPR", "CCPA", "PIPL"], Username: ["GDPR", "UK_GDPR", "CCPA"],
   Salary: ["GDPR", "UK_GDPR", "CCPA", "DPDP"], CustomerId: ["GDPR", "UK_GDPR", "CCPA", "HIPAA"], EmployeeId: ["GDPR", "UK_GDPR", "CCPA"],
@@ -106,11 +107,15 @@ export function profileEnabled(profiles?: string[]): boolean {
   return !profiles || profiles.some((p) => active.has(p as Regime));
 }
 
-const STRICTNESS: Record<Handling, number> = { passthrough: 0, replace: 1, generalise: 2, suppress: 3 };
+const STRICTNESS: Record<Handling, number> = { passthrough: 0, replace: 1, "in-place": 1, generalise: 2, suppress: 3 };
+
+let healthKept = false;
+/** An admin may let health details through ("Keep" on the Rules page) */
+export const setHealthKept = (keep: boolean): void => void (healthKept = keep);
 
 /** The strictest handling any active profile asks for (never loosens the base handling) */
 export function effectiveHandling(concept: string, base: Handling): Handling {
-  let out = base;
+  let out: Handling = healthKept && (concept === "Diagnosis" || concept === "HealthDetail") ? "passthrough" : base;
   for (const id of active) {
     const h = PROFILES[id].handling[concept];
     if (h && STRICTNESS[h] > STRICTNESS[out]) out = h;
