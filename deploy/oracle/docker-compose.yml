@@ -293,6 +293,9 @@ services:
     environment:
       # mirage (Cactus Mirage, default) or rapid (RapidOCR)
       - OCR_ENGINE=${OCR_ENGINE:-mirage}
+      # most pages of a PDF, and most scanned ones (each takes 5 to 9 seconds)
+      - OCR_PDF_PAGES=${OCR_PDF_PAGES:-100}
+      - OCR_PDF_SCANS=${OCR_PDF_SCANS:-6}
     expose:
       - "8090"
     deploy:

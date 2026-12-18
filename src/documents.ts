@@ -527,7 +527,7 @@ export interface DocDecision {
 }
 
 /** Cards whose picture itself identifies someone: face, signature, QR code, machine-readable lines */
-const CARDS = new Set(["passport", "national_id", "aadhaar", "pan", "voter_id", "driving_licence", "residence_permit", "social_security", "health_insurance", "cheque"]);
+export const CARDS = new Set(["passport", "national_id", "aadhaar", "pan", "voter_id", "driving_licence", "residence_permit", "social_security", "health_insurance", "cheque"]);
 
 /** An identity card or cheque, also when it isn't clear which one */
 export function isCard(d: DocDecision): boolean {
@@ -628,19 +628,38 @@ function stricterType(text: string, action: DocAction, policy: DocPolicy): DocTy
  * Classify an image's text and decide, with the policy as it is now. When the model is needed but can't
  * be asked (loading, down, too slow), an image that could be of a stricter type is refused for now.
  */
-export type DocumentGate = (text: string) => Promise<DocDecision>;
+export interface GateOptions {
+  /** the clear signs only, without the model or the "unsure" action (one page of a longer file) */
+  quick?: boolean;
+  /** typed text whose picture is not sent. "clear": only a whole card counts, not a letter or form that
+   *  mentions one ("Aadhaar on file: ..."). "none": cards were looked for already, page by page. */
+  cards?: "clear" | "none";
+}
+export type DocumentGate = (text: string, opts?: GateOptions) => Promise<DocDecision>;
+
+/** Real cards' text scores 0.8 and up, a name and a number in passing 0.7 at most */
+const CLEAR_CARD = 0.75;
+
+/** The type without its signs of a card, where the text only mentions one */
+function withoutMentions(doc: DocClass, text: string, cards: GateOptions["cards"]): DocClass {
+  if (!cards || (cards === "clear" && (looksLikeCard(text) || scoreAll(text).some((x) => CARDS.has(x.id) && x.score >= CLEAR_CARD)))) return doc;
+  const rest = { ...doc, strong: doc.strong?.filter((id) => !CARDS.has(id)), cardLike: undefined };
+  return CARDS.has(doc.type) ? { ...rest, type: "other", label: TYPE_BY_ID.get("other")!.label, confidence: 0.5 } : rest;
+}
 
 export function documentGate(getPolicy: () => DocPolicy, model?: DocModel, onError?: (e: Error) => void): DocumentGate {
-  return async (text) => {
+  return async (text, opts) => {
     const policy = getPolicy();
     // what the signs already refuse needs no model: quicker, and it holds when the model is down
-    const ruled = decideDocument(classifyByRules(text), policy);
+    const ruled = decideDocument(withoutMentions(classifyByRules(text), text, opts?.cards), policy);
     if (ruled.action === "block" && (!ruled.unsure || policy.unsure !== "block")) return ruled;
+    if (opts?.quick) return ruled.action === "block" ? { ...ruled, action: "cloak", message: undefined } : ruled;
     let failed = false;
     const doc = await classifyDocument(text, { model, minConfidence: policy.minConfidence, onError: (e) => { failed = true; onError?.(e); } });
-    const decision = decideDocument(doc, policy);
+    const decision = decideDocument(withoutMentions(doc, text, opts?.cards), policy);
     const could = failed ? stricterType(text, decision.action, policy) : undefined;
-    if (!could) return decision;
+    // a clear card was refused above, so what is left of one is a mention
+    if (!could || (opts?.cards && CARDS.has(could.id))) return decision;
     const message = `This image wasn't sent: it may be of the type "${could.label}", and the check that tells can't run right now. Try again in a minute.`;
     return { ...decision, action: "block", message, retry: true };
   };

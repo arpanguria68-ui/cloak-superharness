@@ -65,6 +65,19 @@ export interface OcrClient {
   render(image: Buffer, edits: ImageEdit[], turn?: number, blank?: boolean): Promise<Buffer>;
   /** the given boxes cut out of the image, as base64 PNGs (for the review queue) */
   crop?(image: Buffer, boxes: OcrLine["box"][], turn?: number): Promise<string[]>;
+  /** a PDF's pages (pdf.ts) */
+  pdf?(file: Buffer): Promise<PdfRead>;
+}
+
+export interface PdfRead {
+  /** a page's text, or a scanned page as a picture */
+  pages: Array<{ text?: string; image?: Buffer }>;
+  /** text pages show pictures too */
+  pictures: boolean;
+  /** the file has fill-in fields, which are not in the text */
+  forms: boolean;
+  /** why the file can't be read ("it is locked with a password") */
+  refused?: string;
 }
 
 /** The OCR sidecar at OCR_URL (e.g. http://ocr:8090), or undefined when not set up */
@@ -86,6 +99,14 @@ export function ocrClientFromEnv(env: NodeJS.ProcessEnv): OcrClient | undefined 
     async crop(image, boxes, turn = 0) {
       const j = await post("/crop", { image: image.toString("base64"), boxes, turn });
       return Array.isArray(j.crops) ? j.crops.map(String) : [];
+    },
+    async pdf(file) {
+      const r = await fetch(`${base}/pdf`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pdf: file.toString("base64") }), signal: AbortSignal.timeout(timeout) });
+      const j = (await r.json().catch(() => ({}))) as { pages?: Array<{ text?: string; image?: string }>; pictures?: boolean; forms?: boolean; reason?: string; error?: string };
+      if (r.status === 422 && j.reason) return { pages: [], pictures: false, forms: false, refused: String(j.error) };
+      if (r.status === 413) return { pages: [], pictures: false, forms: false, refused: "it is too large" };
+      if (!r.ok || !Array.isArray(j.pages)) throw new Error("this OCR service can't read PDFs, update it");
+      return { pages: j.pages.map((p) => (p.image ? { image: Buffer.from(p.image, "base64") } : { text: String(p.text ?? "") })), pictures: !!j.pictures, forms: !!j.forms };
     },
     async render(image, edits, turn = 0, blank = false) {
       const j = await post("/render", { image: image.toString("base64"), edits, turn, blank });
@@ -110,10 +131,28 @@ export function cachedOcr(client: OcrClient, opts: { max?: number; ttlMs?: numbe
   const seen = new Map<string, { at: number; read: Promise<OcrRead> }>();
   const painted = new Map<string, { at: number; png: Buffer }>();
   let paintedBytes = 0;
+  // a chat sends its PDFs again with every message too; few are kept, a scanned one is large
+  const pdfs = new Map<string, { at: number; read: Promise<PdfRead> }>();
   const hash = (b: Buffer | string) => crypto.createHash("sha256").update(b).digest("base64url");
   const copy = (r: OcrRead): OcrRead => ({ ...r, lines: r.lines.map((l) => ({ ...l, box: [...l.box] as OcrLine["box"] })) });
   return {
     ...client,
+    ...(client.pdf && {
+      async pdf(file: Buffer) {
+        const k = hash(file);
+        let hit = pdfs.get(k);
+        if (!hit || Date.now() - hit.at >= ttl) hit = { at: Date.now(), read: client.pdf!(file) };
+        pdfs.delete(k); // most recently used last
+        pdfs.set(k, hit);
+        if (pdfs.size > 8) pdfs.delete(pdfs.keys().next().value!);
+        try {
+          return await hit.read;
+        } catch (e) {
+          if (pdfs.get(k) === hit) pdfs.delete(k);
+          throw e;
+        }
+      }
+    }),
     async render(image, edits, turn = 0, blank = false) {
       const k = `${hash(image)}.${hash(JSON.stringify([turn, blank, edits]))}`;
       const hit = painted.get(k);
@@ -352,6 +391,7 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
 
 /** Told to the sender when a picture, sound or video can't be opened here, so it isn't sent, whatever the key allows */
 export const UNCHECKABLE_IMAGE = "This image is a link or a file ID, so it can't be checked for personal data and wasn't sent. Attach the image itself (PNG or JPEG).";
+export const UNCHECKABLE_DOCUMENT = "Only a PDF attached as a file, or plain text, can be checked for personal data. A document sent as a link or a file ID wasn't sent.";
 export const UNCHECKABLE_MEDIA = "Audio, video and other media can't be checked for personal data, so the request wasn't sent. Remove it and try again.";
 
 /** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */

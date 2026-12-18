@@ -28,6 +28,7 @@ import { fixCommand } from "./command-fix.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, UNCHECKABLE_IMAGE, UNCHECKABLE_MEDIA, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
+import { isPdf, PdfError, pdfText } from "./pdf.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
 import type { OwnerGate } from "./owner-gate.js";
 import { runFor } from "./fair-turn.js";
@@ -156,7 +157,7 @@ function decodeDataUrl(data: string): Buffer {
 }
 
 /** Walk the messages: text slots in place, file parts expanded, images refused unless allowed */
-async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[]; visuals: boolean }> {
+async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: OcrClient; documents?: DocumentGate }): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[]; visuals: boolean }> {
   let visuals = false;
   const slots: Slot[] = [];
   const fileNames: string[] = [];
@@ -187,6 +188,16 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           const filename = String(f.filename || "attachment.csv");
           fileNames.push(filename);
           const buf = decodeDataUrl(f.file_data);
+          if (isPdf(buf, f.filename, /^data:([^;,]+)/.exec(f.file_data)?.[1])) {
+            const pdf = await pdfText(buf, String(f.filename ?? ""), { ...deps, allowScans: key.allowImages }).catch((e) => {
+              throw e instanceof PdfError ? new GatewayError(e.status, e.message, "invalid_request_error", e.code) : e;
+            });
+            if (i === lastUser && pdf.visuals) visuals = true;
+            const holder: ContentPart = { type: "text", text: pdf.text };
+            m.content[p] = holder;
+            slots.push({ role, scope: "data", get: () => String(holder.text ?? ""), set: (v) => (holder.text = v) });
+            continue;
+          }
           // said once, with the message that brings the file
           if (i === lastUser && /\.xls[xm]$/i.test(filename) && holdsVisuals(buf)) visuals = true;
           const parts = m.content;
@@ -202,7 +213,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
             parts[p] = holder;
             slots.push({ role, scope: "data", get: () => String(holder.text ?? ""), set: (v) => (holder.text = v) });
           } else {
-            throw new GatewayError(415, `"${filename}": only spreadsheets and data files (.xlsx .csv .tsv .json .xml .sql) and text files (.txt .md) can be attached through the gateway.`, "invalid_request_error", "unsupported_file_type");
+            throw new GatewayError(415, `"${filename}": only spreadsheets and data files (.xlsx .csv .tsv .json .xml .sql), PDFs and text files (.txt .md) can be attached through the gateway.`, "invalid_request_error", "unsupported_file_type");
           }
         } else if (t === "image_url" || t === "input_image") {
           if (!key.allowImages) throw new GatewayError(400, "This key doesn't accept images. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
@@ -490,7 +501,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const rules = deps.rulesFor(key.owner);
 
       // 1. Find every piece of text and attached sheet
-      const { slots, files, images, fileNames, visuals } = await collect(messages, key);
+      const { slots, files, images, fileNames, visuals } = await runFor(key.owner, () => collect(messages, key, deps));
       const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0));
       if (tooMuch) throw new GatewayError(413, tooMuch, "invalid_request_error", "text_too_long");
       // what this request holds (counts only, for the dashboard): text kinds, images, files
