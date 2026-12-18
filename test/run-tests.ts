@@ -7274,3 +7274,142 @@ test("135. A hidden file path comes back in tool calls, with other slashes, and 
     upstream.close();
   }
 });
+
+test("136. Tables printed by tools are cloaked column by column, in any layout and for any kind of sheet", async () => {
+  const { encodeWithTables, findTables } = await import("../src/text-tables.js");
+  const { datasets, formats } = await import("./printed-tables.js");
+  for (const d of datasets) {
+    for (const [format, print] of Object.entries(formats)) {
+      const text = `Output of read.py:\n${print(d)}\n\nDone.`;
+      const state = new SwaparangState({ salt: "tables" });
+      const sent = (await encodeWithTables(text, state)).cloaked;
+      const what = `${d.name} as ${format}`;
+      assert.deepEqual(d.secret.filter((v) => sent.includes(v)), [], `${what}: private values left`);
+      assert.deepEqual(d.keep.filter((v) => !sent.includes(v)), [], `${what}: amounts and plain values must stay`);
+      const again = findTables(sent);
+      assert.equal(again.length, 1, `${what}: still one table`);
+      assert.equal(again[0].rows.length, d.rows.length, `${what}: same rows`);
+      assert.ok(sent.startsWith("Output of read.py:\n") && sent.endsWith("\n\nDone."), `${what}: the text around it stays`);
+      const back = decodeText(sent, state).restored;
+      assert.deepEqual(d.secret.filter((v) => text.includes(v) && !back.includes(v)), [], `${what}: comes back in the reply`);
+    }
+  }
+  // the same value gets the same stand-in in every table and every turn
+  const state = new SwaparangState({ salt: "tables" });
+  const a = (await encodeWithTables(formats.csv(datasets[0]), state)).cloaked;
+  const b = (await encodeWithTables(formats["pandas print"](datasets[0]), state)).cloaked;
+  const fake = a.split(/\r?\n/)[1].split(",")[1];
+  assert.ok(fake && fake !== "Pooja Venkatesh" && b.includes(fake), "one stand-in for one person across formats");
+});
+
+test("137. Ordinary tool output is not taken for a table", async () => {
+  const { encodeWithTables, findTables } = await import("../src/text-tables.js");
+  const samples = {
+    folder: "    Directory: F:\\work\n\nMode                 LastWriteTime         Length Name\n----                 -------------         ------ ----\n-a----        18-12-2026     09:07           8754 report.xlsx\n-a----        18-12-2026     09:09           1204 notes.txt\n",
+    processes: "   Id ProcessName      CPU\n   -- -----------      ---\n  500 node         0.65625\n 2348 code         0.14505\n",
+    listing: "total 24\n-rw-r--r-- 1 user 197121  8754 Dec 18 09:07 report.xlsx\n-rw-r--r-- 1 user 197121  1204 Dec 18 09:09 notes.txt",
+    log: "Error: boom\n    at run (F:\\app\\src\\main.ts:12:5)\n    at main (F:\\app\\src\\main.ts:40:3)\n    at node:internal/process/task_queues:105:5",
+    prose: "We met on Monday, Tuesday, and Friday.\nThe plan covers sales, hiring, and budget.\nNext steps: ship, test, and review.",
+    code: "def total(a, b, c):\n    return sum(a, b, c)\nx = total(1, 2, 3)",
+    gitlog: "eeb192b Merge pull request #63 from org/model-names\nf19b1ef Accept model names as websites show them"
+  };
+  for (const [name, text] of Object.entries(samples)) {
+    const plain = (await encodeText(text, new SwaparangState({ salt: "plain" }))).cloaked;
+    const now = (await encodeWithTables(text, new SwaparangState({ salt: "plain" }))).cloaked;
+    if (name === "folder" || name === "processes") {
+      // PowerShell tables are tables, but files and programs under "Name" are not people
+      assert.equal(findTables(text).length, 1, name);
+      for (const word of name === "folder" ? ["8754", "1204", "18-12-2026"] : ["node", "code", "0.65625"]) assert.ok(now.includes(word), `${name}: ${word} kept\n${now}`);
+      assert.equal(now.includes("report.xlsx"), plain.includes("report.xlsx"), "a file name as in plain text");
+    } else {
+      assert.deepEqual(findTables(text), [], `${name}: no table`);
+      assert.equal(now, plain, `${name}: cloaked as before`);
+    }
+  }
+});
+
+test("138. Tool calls stay valid JSON, and a sheet printed by a tool reaches the AI service cloaked", async () => {
+  const seen: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      seen.push(raw);
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "json", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "agent", connectionId: con.connection.id })).json()).secret;
+    const { datasets, formats } = await import("./printed-tables.js");
+    const script = "import pandas as pd\ndef status(r):\n    t = str(r['Remarks']).lower()\n    if 'kyc' in t:\n        return 'KYC pending'\n    return 'ok'\nprint('Manager Rahul Bhatt, mobile 9876501234')\ndf = pd.read_excel(r'F:\\data\\staff.xlsx')\n";
+    const args = JSON.stringify({ file_path: "F:\\data\\build.py", content: script });
+    const r = await post("/v1/chat/completions", {
+      messages: [
+        { role: "user", content: "Summarise F:\\data\\staff.xlsx" },
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "write", arguments: args } }] },
+        { role: "tool", tool_call_id: "c1", content: "written" },
+        { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "pwsh", arguments: JSON.stringify({ command: "python build.py" }) } }] },
+        { role: "tool", tool_call_id: "c2", content: formats["pandas print"](datasets[0]) }
+      ]
+    }, key);
+    assert.equal(r.status, 200);
+    const body = JSON.parse(seen.at(-1)!);
+    const sentArgs = body.messages.find((m: { tool_calls?: unknown[] }) => m.tool_calls)?.tool_calls[0].function.arguments;
+    const parsed = JSON.parse(sentArgs); // the provider rejects arguments that aren't valid JSON
+    assert.ok(parsed.content.includes("if 'kyc' in t:\n        return"), "code kept as it was");
+    assert.ok(!sentArgs.includes("Rahul Bhatt") && !sentArgs.includes("9876501234"), sentArgs);
+    const sent = JSON.stringify(body.messages);
+    assert.deepEqual(datasets[0].secret.filter((v) => sent.includes(v)), []);
+    assert.ok(sent.includes("Engineering") && sent.includes("2021-04-12"));
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
+
+test("139. Tool output sends a sample of a long table, and columns are recognised by their values", async () => {
+  const { encodeWithTables, tableRowLimit } = await import("../src/text-tables.js");
+  assert.equal(tableRowLimit({}), 50);
+  assert.equal(tableRowLimit({ SWAPARANG_TABLE_ROWS: "30" }), 30);
+  assert.equal(tableRowLimit({ SWAPARANG_TABLE_ROWS: "off" }), undefined);
+  const first = ["Neel", "Riya", "Kabir", "Meher", "Tara", "Zoya", "Farhan", "Lavanya"];
+  const last = ["Khan", "Iyer", "Das", "Patil", "Gill", "Menon", "Rao", "Thomas"];
+  // headers that say nothing ("Paid To", "Ref"): the values show a name and an account number
+  const rows = Array.from({ length: 120 }, (_, i) => [`T${70000 + i}`, `${first[i % 8]} ${last[(i * 3) % 8]}`, String(4410000000000 + i * 7919), String(100 + i)]);
+  const csv = ["Txn,Paid To,Ref,Amount", ...rows.map((r) => r.join(","))].join("\n");
+  const state = new SwaparangState({ salt: "t139" });
+  const tool = (await encodeWithTables(csv, state, { maxRows: 50 })).cloaked;
+  const lines = tool.split("\n");
+  assert.equal(lines.length, 52, "header, the first 50 rows and the note");
+  assert.equal(lines.filter((l) => /,\d+$/.test(l)).length, 50);
+  assert.match(tool, /first 50 of 120 rows/);
+  assert.ok(!rows.slice(50).some((r) => tool.includes(r[1]) && tool.includes(r[2])), "rows after the sample are not sent");
+  for (const r of rows.slice(0, 50)) {
+    assert.ok(!tool.includes(r[2]), `account ${r[2]} hidden`);
+    assert.ok(!tool.includes(r[1]), `name ${r[1]} hidden`);
+  }
+  assert.ok(tool.includes("T70000") || /\n[A-Z]\d{5},/.test(tool));
+  assert.ok(tool.includes(",100\n") || tool.includes(",100\r\n"), "amounts kept");
+  // a table the person pastes is sent whole
+  const typed = (await encodeWithTables(csv, new SwaparangState({ salt: "t139b" }))).cloaked;
+  assert.equal(typed.split("\n").length, 121);
+  // a generalised value seen in a table is not sent as it was elsewhere in later text
+  const st = new SwaparangState({ salt: "t139c" });
+  await encodeWithTables("Name,Date of Birth,City\nAsha Menon,1984-03-12,Pune\nVikram Rao,1991-11-02,Delhi", st);
+  const later = (await encodeWithTables("  col 6 = '1984-03-12'", st)).cloaked;
+  assert.ok(!later.includes("1984-03-12"), later);
+  // a title above the table in Excel ("Unnamed: 1"), printed by Python on Windows ("\r\r\n")
+  const titled = ["Staff list,Unnamed: 1,Unnamed: 2", ",,", "Full Name,Mobile,Dept", "Asha Menon,9876501234,Ops", "Vikram Rao,9123409876,Sales", ""].join("\r\r\n");
+  const out = (await encodeWithTables(titled, new SwaparangState({ salt: "t139d" }))).cloaked;
+  assert.ok(out.includes("Full Name,Mobile,Dept\r\r\n"), "the real header row is kept");
+  assert.ok(out.startsWith("Staff list,Unnamed: 1,Unnamed: 2\r\r\n,,\r\r\n"), out);
+  assert.ok(!/Asha Menon|9876501234|Vikram Rao/.test(out) && /,Ops\r\r\n/.test(out) && !out.includes('"'), out);
+});
