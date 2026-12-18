@@ -81,6 +81,32 @@ export function hideKnownFileNames(text: string, vault: Vault, bare?: (fake: str
   });
 }
 
+/** mapJsonStrings with an async change, one string at a time */
+export async function mapJsonStringsAsync(json: string, change: (s: string) => Promise<string>): Promise<string> {
+  const changed = new Map<string, string>();
+  for (const m of json.matchAll(/"(?:[^"\\]|\\.)*(?:"|\\?$)/gs)) {
+    if (changed.has(m[0])) continue;
+    let s: string;
+    try {
+      s = JSON.parse(m[0]) as string;
+    } catch {
+      s = m[0];
+    }
+    changed.set(m[0], await change(s));
+  }
+  return json.replace(/"(?:[^"\\]|\\.)*(?:"|\\?$)/gs, (lit) => {
+    const out = changed.get(lit);
+    if (out === undefined) return lit;
+    let s: string;
+    try {
+      s = JSON.parse(lit) as string;
+    } catch {
+      return out; // cut off, or not quite JSON: read as plain text
+    }
+    return out === s ? lit : JSON.stringify(out);
+  });
+}
+
 /**
  * Change the string values of a JSON text in place. Read as plain text, "C:\\Users" has two backslashes
  * and matches nothing, and a value with a quote would break the JSON. Works on cut-off JSON too.

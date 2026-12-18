@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { encodeWithTables, tableRowLimit } from "./text-tables.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -402,11 +403,11 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
         throw new ToolError((e as Error).message);
       }
     }
-    return (await encodeText(t, state)).cloaked;
+    return (await encodeWithTables(t, state, { maxRows: tableRowLimit() })).cloaked;
   }
 
   async function cloakDeep(v: unknown): Promise<unknown> {
-    if (typeof v === "string") return (await encodeText(v, state)).cloaked;
+    if (typeof v === "string") return (await encodeWithTables(v, state)).cloaked;
     if (Array.isArray(v)) return Promise.all(v.map(cloakDeep));
     if (v && typeof v === "object") {
       const out: Record<string, unknown> = {};

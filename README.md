@@ -152,6 +152,16 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   comment on. It is merged into the first system message (one system message: some models refuse
   two) and never changes, so provider prompt caching keeps working. `SWAPARANG_SYSTEM_PROMPT` replaces
   the text, `off` removes it (`SYSTEM_PROMPT` in the Oracle bundle's `.env`).
+- **Sheets and tables in tool output:** when an agent prints a spreadsheet or table (a pandas print,
+  CSV, TSV, markdown, JSON records or lines, Python rows, a PowerShell or SQL table), Swaparang finds
+  it by its shape, decides each column from its header and its values (a column of names or of long
+  unique numbers is hidden even under a header like "Paid To" or "Ref"), and keeps the layout. Tool
+  call arguments are masked field by field, so code an agent writes stays valid JSON. Only the first
+  50 rows of each table in tool output are sent (`SWAPARANG_TABLE_ROWS`, `off` for all, `TABLE_ROWS`
+  in the Oracle bundle's `.env`), with a note telling the agent to work on the rest with code on your
+  machine. For the best results, have the agent profile the file first:
+  `python scripts/profile-table.py data.xlsx --rows 30` prints each sheet's columns, types, counts and
+  safe ranges plus a sample, which is all an agent needs to write the code that does the real work.
 - **First token:** streamed calls in the traffic view show how long the AI service took to send its
   first token (text, reasoning or a tool call), next to the Swaparang time and the full reply time.
 - **Each request is listed** in the window (values hidden, time), and blocked requests say why.

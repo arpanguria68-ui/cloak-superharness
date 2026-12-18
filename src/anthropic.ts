@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { encodeWithTables, tableRowLimit } from "./text-tables.js";
 import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SwaparangState } from "./cache.js";
@@ -73,7 +74,7 @@ type Block = {
 };
 type AMessage = { role?: string; content?: string | Block[] };
 /** typed: a user message's text (not the system prompt, tool output or a document) */
-type Slot = { scope: "query" | "data" | "trusted"; typed?: boolean; get: () => string; set: (v: string) => void };
+type Slot = { scope: "query" | "data" | "trusted"; typed?: boolean; /** a tool's result */ tool?: boolean; get: () => string; set: (v: string) => void };
 
 const ANTHROPIC_ERROR: Record<number, string> = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 415: "invalid_request_error", 422: "invalid_request_error", 429: "rate_limit_error" };
 
@@ -127,14 +128,14 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
     if (!key.allowImages) throw err(400, "Images and PDF documents can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
     void b;
   };
-  const walkContent = (content: Block[], scope: Slot["scope"], typed = false) => {
+  const walkContent = (content: Block[], scope: Slot["scope"], typed = false, tool = false) => {
     for (const b of content) {
       if (!b || typeof b !== "object") continue;
       // a harness note (<system-reminder>…, "[model changed: …]") is not typed by the person
-      if (b.type === "text") slots.push({ scope, typed: typed && !isHarnessNote(String(b.text ?? "")), get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
+      if (b.type === "text") slots.push({ scope, tool, typed: typed && !isHarnessNote(String(b.text ?? "")), get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
       else if (b.type === "tool_result") {
-        if (typeof b.content === "string") slots.push({ scope: "data", get: () => b.content as string, set: (v) => (b.content = v) });
-        else if (Array.isArray(b.content)) walkContent(b.content, "data");
+        if (typeof b.content === "string") slots.push({ scope: "data", tool: true, get: () => b.content as string, set: (v) => (b.content = v) });
+        else if (Array.isArray(b.content)) walkContent(b.content, "data", false, true);
       } else if (b.type === "tool_use") toolInputs.push(b);
       else if (b.type === "document" && b.source?.type === "text" && typeof b.source.data === "string") {
         const src = b.source;
@@ -370,13 +371,13 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     for (const s of slots) {
       const text = s.get();
       if (!text.trim()) continue;
-      const enc = await encodeText(text, state);
+      const enc = await encodeWithTables(text, state, { maxRows: s.tool ? tableRowLimit() : undefined });
       replaced += enc.matchCount;
       s.set(enc.cloaked);
     }
     for (const b of toolInputs) {
       b.input = await mapStrings(b.input, async (s) => {
-        const enc = await encodeText(s, state);
+        const enc = await encodeWithTables(s, state);
         replaced += enc.matchCount;
         return enc.cloaked;
       });

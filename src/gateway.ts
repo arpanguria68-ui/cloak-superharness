@@ -17,7 +17,8 @@ import type { InjectionClassifier } from "./guard-model.js";
 import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { matchModel, postWithModel, upstreamModels } from "./model-names.js";
-import { mapJsonStrings } from "./path-names.js";
+import { mapJsonStrings, mapJsonStringsAsync } from "./path-names.js";
+import { encodeWithTables, tableRowLimit } from "./text-tables.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
@@ -127,6 +128,8 @@ interface Slot {
   role: string;
   /** "query" = the newest user message; "data" = history, tool output, attached text */
   scope: "query" | "data" | "trusted";
+  /** a JSON text (tool-call arguments): cloaked string by string, so it stays valid JSON */
+  json?: boolean;
   /** typed by the person (a user message's text), not a system prompt, tool output or attachment */
   typed?: boolean;
   get: () => string;
@@ -220,7 +223,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
     for (const tc of m.tool_calls ?? []) {
       if (tc?.function && typeof tc.function.arguments === "string") {
         const fn = tc.function;
-        slots.push({ role, scope: "trusted", get: () => fn.arguments ?? "", set: (v) => (fn.arguments = v) });
+        slots.push({ role, scope: "trusted", json: true, get: () => fn.arguments ?? "", set: (v) => (fn.arguments = v) });
       }
     }
   }
@@ -285,6 +288,7 @@ export class StreamDecoder {
 export function mountGateway(app: express.Express, deps: GatewayDeps) {
   const { store } = deps;
   const systemNote = deps.systemNote === undefined ? systemNoteFromEnv() : deps.systemNote ?? undefined;
+  const tableRows = tableRowLimit();
   const vaults = new Map<string, SwaparangState>();
   const windows = new Map<string, number[]>();
   const authThrottle = new LoginThrottle();
@@ -494,7 +498,17 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       for (const s of slots) {
         const text = s.get();
         if (!text.trim()) continue;
-        const enc = await encodeText(text, state);
+        if (s.json) {
+          s.set(
+            await mapJsonStringsAsync(text, async (v) => {
+              const enc = await encodeWithTables(v, state);
+              replaced += enc.matchCount;
+              return enc.cloaked;
+            })
+          );
+          continue;
+        }
+        const enc = await encodeWithTables(text, state, { maxRows: s.role === "tool" || s.role === "function" ? tableRows : undefined });
         replaced += enc.matchCount;
         s.set(enc.cloaked);
       }
