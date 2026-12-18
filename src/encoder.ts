@@ -304,6 +304,18 @@ interface PreparedText {
   needsOpenMasq: boolean;
 }
 
+/**
+ * A remembered value worth replacing wherever it appears. Not a short bare number: 880000 remembered as a
+ * PIN code is also a balance elsewhere (a real PIN beside its city or label is found again by its detector),
+ * so only long numbers (accounts, phones, ID numbers: 9 digits or more) are. Not a value with layout in it
+ * ("Salt Lake       Arjun Sen"), left by a table once read as plain text.
+ */
+export function replayable(real: string): boolean {
+  if (/\s{3,}|[\t\n]/.test(real)) return false;
+  if (/^[\d\s,.+\-/]+$/.test(real)) return real.replace(/\D/g, "").length >= 9;
+  return true;
+}
+
 /** Steps 1-2 of free-text cloaking: vault replay + our own regex detectors. */
 /** True when the vault already replaces this exact value (any case) as a type other than a person name */
 function knownAsOther(value: string, state: SwaparangState): boolean {
@@ -415,6 +427,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   // 1b. Replay every other value the vault already knows
   for (const rec of state.vault.findCandidateRealsForText(working)) {
     if (rec.real.length < 3 || rec.handling !== "replace" || rec.concept === NAME_PART) continue; // short names: 1c
+    if (!replayable(rec.real)) continue;
     const realLower = rec.real.toLowerCase();
     if (!workingLower.includes(realLower)) continue;
 
@@ -811,7 +824,7 @@ async function encodeLongText(text: string, state: SwaparangState, opts?: { iden
     for (const rec of state.vault.findCandidateRealsForText(out[i])) {
       const n = order.get(rec);
       if (n === undefined || n < knownAfter[i] || rec.handling !== "replace" || rec.real.length < 5 || rec.concept === "PersonName" || rec.concept === NAME_PART) continue;
-      if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real)) continue;
+      if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real) || !replayable(rec.real)) continue;
       const parts = splitStandalone(out[i], rec.real);
       matchCount += parts.length - 1;
       out[i] = parts.join(rec.fake);

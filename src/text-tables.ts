@@ -10,7 +10,7 @@
 import type { SwaparangState } from "./cache.js";
 import { NAME_PART } from "./cache.js";
 import { classifyColumns } from "./context.js";
-import { encodeText } from "./encoder.js";
+import { encodeText, replayable } from "./encoder.js";
 import { detectHindiNames } from "./hindi.js";
 import { detectPersonNames } from "./names.js";
 import { SwaparangEngine } from "./engine.js";
@@ -654,6 +654,7 @@ export function replayKnownReals(text: string, state: SwaparangState): { text: s
     // generalised values too ("1984-03-12" -> "Born 1984"): one-way, but never sent as they were
     if (rec.concept === NAME_PART || rec.real.length < 4 || !rec.fake) continue;
     if (rec.handling !== "replace" && !(rec.handling === "generalise" && rec.real.length >= 6)) continue;
+    if (!replayable(rec.real)) continue;
     const r = rec.real.toLowerCase();
     for (let at = lower.indexOf(r); at >= 0; at = lower.indexOf(r, at + r.length)) {
       const end = at + r.length;

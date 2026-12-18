@@ -7413,3 +7413,26 @@ test("139. Tool output sends a sample of a long table, and columns are recognise
   assert.ok(out.startsWith("Staff list,Unnamed: 1,Unnamed: 2\r\r\n,,\r\r\n"), out);
   assert.ok(!/Asha Menon|9876501234|Vikram Rao/.test(out) && /,Ops\r\r\n/.test(out) && !out.includes('"'), out);
 });
+
+test("140. A remembered PIN code doesn't change an amount that happens to have the same digits", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const { encodeValue, replayable } = await import("../src/encoder.js");
+  const state = new SwaparangState({ salt: "t140" });
+  encodeValue("880000", "Postcode", state); // remembered from an address earlier in the chat
+  encodeValue("Salt Lake       Arjun Sen", "PersonName", state); // a table once read as plain text
+  const rows = "('Cust ID', 'Name', 'Balance')\n('C-1', 'Rohit Malhotra', 880000)\n('C-2', 'Farah Siddiqui', 120000)";
+  const out = (await encodeWithTables(rows, state)).cloaked;
+  assert.match(out, /, 880000\)\n/);
+  assert.match(out, /, 120000\)$/);
+  assert.ok(!out.includes("Rohit Malhotra"));
+  assert.equal(replayable("880000"), false);
+  assert.equal(replayable("50100234567812"), true, "account numbers are still replaced wherever they appear");
+  assert.equal(replayable("98765 43210"), true);
+  assert.equal(replayable("Salt Lake       Arjun Sen"), false);
+  // an account number remembered from one sheet is still hidden in another
+  const st2 = new SwaparangState({ salt: "t140b" });
+  await encodeWithTables("Name,Account No\nAsha Menon,50100234567812\nVikram Rao,30987654321", st2);
+  const later = (await encodeWithTables("Txn,Account,Amount\nT1,50100234567812,4500\nT2,30987654321,880", st2)).cloaked;
+  assert.ok(!later.includes("50100234567812") && !later.includes("30987654321"), later);
+  assert.ok(later.includes(",4500") && later.includes(",880"));
+});
