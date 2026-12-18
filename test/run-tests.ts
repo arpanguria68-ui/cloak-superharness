@@ -5158,6 +5158,17 @@ test("91. Documents in images: the type is worked out from the OCR text, and eac
     assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
     sent = received.at(-1)!;
     assert.ok(!sent.includes("image_url") && !sent.includes("PAINTED"), "no picture");
+    // a sheet attached next to a picture that goes as text is still masked
+    const both = withImage("STATEMENT");
+    (both.messages[0].content as unknown[]).push({ type: "file", file: { filename: "s.csv", file_data: `data:text/csv;base64,${Buffer.from("Customer,Mobile\nAsha Kulkarni,9845012345\nRohan Mehta,9822011223\n").toString("base64")}` } });
+    const n0 = received.length;
+    assert.equal((await json("POST", "/v1/chat/completions", both, key)).status, 200);
+    const sentBoth = received.at(-1)!;
+    assert.equal(received.length, n0 + 1);
+    assert.ok(!sentBoth.includes("image_url"), "picture went as text");
+    assert.ok(!sentBoth.includes("file_data"), "raw sheet not sent");
+    assert.ok(!/9845012345|9822011223|Kulkarni|Mehta/.test(sentBoth), "sheet masked beside a text-only picture");
+    assert.ok(sentBoth.includes("Mobile"), "masked sheet is there");
     assert.match(sent, /Only its text was shared/);
     assert.match(sent, /Statement of Account/);
     assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
@@ -8195,6 +8206,70 @@ test("156. A file that holds charts or pictures: the client is told once to upda
       assert.deepEqual(await ask([file(charted), { role: "assistant", content: reply }, { role: "user", content: "And the least?" }], stream), { text: reply, header: null });
       for (reply of ['{"top": "Pune"}', '```json\n{"top": "Pune"}\n```']) assert.deepEqual(await ask([file(charted)], stream), { text: reply, header: "charts-images-not-handled" });
     }
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});
+
+test("157. What can't be checked is not sent: image links, file IDs, audio and video are refused on every key, in both APIs", async () => {
+  const got: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (d) => (b += d));
+    req.on("end", () => {
+      got.push(b);
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ id: "x", type: "message", role: "assistant", model: "m", content: [{ type: "text", text: "ok" }], usage: {}, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "media", gatewayPath: null, guardrailsPath: null, usersPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const keys: Record<string, string> = {};
+    for (const kind of ["custom", "anthropic"]) {
+      const con = await (await post("/api/gateway/connections", { kind, name: kind, baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "up-test", defaultModel: "m" })).json();
+      for (const allowImages of [true, false]) keys[`${kind}${allowImages}`] = (await (await post("/api/gateway/keys", { name: `${kind}${allowImages}`, connectionId: con.connection.id, allowImages })).json()).secret;
+    }
+    const link = "https://files.example.com/card.png";
+    const chat = [
+      { type: "image_url", image_url: { url: link } },
+      { type: "image_url", image_url: link },
+      { type: "input_image", image_url: link },
+      { type: "input_image", file_id: "file-1" },
+      { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+      { type: "audio_url", audio_url: { url: link } },
+      { type: "video_url", video_url: { url: link } },
+      { type: "input_file", file_id: "file-1" }
+    ];
+    const claude = [
+      { type: "image", source: { type: "url", url: link } },
+      { type: "image", source: { type: "file", file_id: "file-1" } }
+    ];
+    for (const allow of [true, false]) {
+      for (const part of chat) {
+        const r = await post("/v1/chat/completions", { messages: [{ role: "user", content: [{ type: "text", text: "What is this?" }, part] }] }, keys[`custom${allow}`]);
+        assert.equal(r.status, 400, JSON.stringify(part));
+        if (allow) assert.equal((await r.json()).error.code, "media_not_checkable");
+      }
+      for (const kind of ["custom", "anthropic"])
+        for (const part of claude) {
+          for (const content of [[part], [{ type: "tool_result", tool_use_id: "t1", content: [part] }]]) {
+            const r = await post("/v1/messages", { max_tokens: 10, messages: [{ role: "user", content }] }, keys[`${kind}${allow}`]);
+            assert.equal(r.status, 400, JSON.stringify(content));
+          }
+        }
+    }
+    // a document by file ID obeys the key, as an attached PDF does
+    assert.equal((await post("/v1/messages", { max_tokens: 10, messages: [{ role: "user", content: [{ type: "document", source: { type: "file", file_id: "file-1" } }] }] }, keys.anthropicfalse)).status, 400);
+    assert.equal(got.length, 0, "nothing reached the AI");
+    // an attached image still goes on a key that allows it, and the words of other parts are checked
+    const ok = await post("/v1/chat/completions", { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }, { role: "assistant", content: [{ type: "output_text", text: "Mail asha.nair@corp-mail.in" }, { type: "refusal", refusal: "Not for +91 9845012345" }] }, { role: "user", content: "Go on" }] }, keys.customtrue);
+    assert.equal(ok.status, 200);
+    assert.ok(got[0].includes("base64,AAAA") && !/asha\.nair|9845012345/.test(got[0]));
   } finally {
     server.close();
     upstream.close();

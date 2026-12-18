@@ -26,7 +26,7 @@ import { encodeRepeated } from "./masked-texts.js";
 import { loopStopText, watchLoops } from "./loop-guard.js";
 import { fixCommand } from "./command-fix.js";
 import type { SheetTable } from "./types.js";
-import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
+import { cloakImage, DocumentBlockedError, parseImageDataUrl, UNCHECKABLE_IMAGE, UNCHECKABLE_MEDIA, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
 import type { OwnerGate } from "./owner-gate.js";
@@ -204,28 +204,32 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           } else {
             throw new GatewayError(415, `"${filename}": only spreadsheets and data files (.xlsx .csv .tsv .json .xml .sql) and text files (.txt .md) can be attached through the gateway.`, "invalid_request_error", "unsupported_file_type");
           }
-        } else if (t === "image_url" || t === "input_image" || t === "input_audio") {
-          if (!key.allowImages) throw new GatewayError(400, "Images and audio can't be checked for personal data, so this key doesn't accept them. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
+        } else if (t === "image_url" || t === "input_image") {
+          if (!key.allowImages) throw new GatewayError(400, "This key doesn't accept images. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");
           // an inline image (chat: image_url.url, responses: image_url string) is read and cloaked when
-          // OCR is set up; remote URLs and audio pass through as before
+          // OCR is set up; a link is never opened here, so it never goes
           const holder = part as ContentPart & { image_url?: string | { url?: string } };
           const url = typeof holder.image_url === "string" ? holder.image_url : holder.image_url?.url;
-          const img = t !== "input_audio" && url ? parseImageDataUrl(url) : null;
-          if (img) {
-            images.push({
-              data: img.data,
-              set: (png) => {
-                const u = `data:image/png;base64,${png.toString("base64")}`;
-                if (typeof holder.image_url === "string") holder.image_url = u;
-                else if (holder.image_url) holder.image_url.url = u;
-              },
-              toText: (text) => {
-                for (const k of Object.keys(holder)) delete (holder as Record<string, unknown>)[k];
-                holder.type = t === "input_image" ? "input_text" : "text";
-                holder.text = text;
-              }
-            });
-          }
+          const img = url ? parseImageDataUrl(url) : null;
+          if (!img) throw new GatewayError(400, UNCHECKABLE_IMAGE, "invalid_request_error", "media_not_checkable");
+          images.push({
+            data: img.data,
+            set: (png) => {
+              const u = `data:image/png;base64,${png.toString("base64")}`;
+              if (typeof holder.image_url === "string") holder.image_url = u;
+              else if (holder.image_url) holder.image_url.url = u;
+            },
+            toText: (text) => {
+              // the picture goes: a fresh text part takes its place
+              m.content = (m.content as ContentPart[]).map((x) => (x === part ? { type: t === "input_image" ? "input_text" : "text", text } : x));
+            }
+          });
+        } else if (typeof t === "string" && /audio|video|image|media|file|document/i.test(t)) {
+          throw new GatewayError(400, UNCHECKABLE_MEDIA, "invalid_request_error", "media_not_checkable");
+        } else if (part && typeof part === "object") {
+          // any other part (output_text, refusal, thinking): its words are checked like the rest
+          const p2 = part as Record<string, unknown>;
+          for (const f of ["text", "refusal", "thinking", "reasoning"]) if (typeof p2[f] === "string") slots.push({ role, scope, get: () => String(p2[f]), set: (v) => (p2[f] = v) });
         }
       }
     }
