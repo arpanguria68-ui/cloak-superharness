@@ -7643,3 +7643,212 @@ test("143. Reply check: stand-ins left in a reply are put back, and numbers the 
   }
 });
 
+test("144. An agent stuck on one failing command gets a note, then the turn ends; waiting and working agents are left alone", async () => {
+  const { checkLoops, loopStopFromEnv, watchLoops } = await import("../src/loop-guard.js");
+  const ps = (pid: number) => `[stderr]\n[${pid}/0712.5:ERROR] x\nParserError: \nLine |\n  1 | python.exe" "a.py"\n | Unexpected token '"a.py"' in expression or statement.\n\n[exit code: 1]`;
+  const bad = (i: number) => ({ name: "pwsh", args: JSON.stringify({ description: `try ${i}`, command: '"C:\\py\\python.exe" "a.py"' }), result: ps(1000 + i) });
+  const r = checkLoops(Array.from({ length: 8 }, (_, i) => bad(i)), 8);
+  assert.match(r.notes[0]!, /Put "& " in front/);
+  assert.ok(!/failed 1 times/.test(r.notes[0]!) && /failed 3 times/.test(r.notes[2]!));
+  assert.deepEqual(r.stop, { name: "pwsh", times: 8 }, "other process numbers and descriptions: still the same failure");
+  assert.equal(checkLoops(Array.from({ length: 7 }, (_, i) => bad(i)), 8).stop, undefined);
+  // rewriting the script in between is still the same failing command
+  const write = { name: "write", args: { path: "a.py" }, result: "written" };
+  assert.ok(checkLoops(Array.from({ length: 8 }, (_, i) => [write, bad(i)]).flat(), 8).stop);
+  // past it, waiting for something, or cells that say "Error": no end, no note
+  assert.equal(checkLoops([...Array.from({ length: 9 }, (_, i) => bad(i)), write], 8).stop, undefined);
+  const wait = checkLoops(Array.from({ length: 30 }, () => ({ name: "status", args: {}, result: "still running" })), 8);
+  assert.ok(!wait.stop && wait.notes.every((n) => !n));
+  const cells = checkLoops(Array.from({ length: 10 }, () => ({ name: "read", args: {}, result: "row 4: Error in meter, PermissionError noted" })), 8);
+  assert.ok(!cells.stop && cells.notes.every((n) => !n));
+  assert.match(checkLoops([{ name: "pwsh", args: {}, result: "PermissionError: [Errno 13] Permission denied: 'out.xlsx'\n[exit code: 1]" }]).notes[0]!, /open in Excel/);
+  assert.equal(loopStopFromEnv({ SWAPARANG_LOOP_STOP: "off" }), Infinity);
+  assert.equal(loopStopFromEnv({}), 8);
+
+  // both message formats; the harness's own reminders don't start a new turn, the person's message does
+  const chat = (n: number) =>
+    Array.from({ length: n }, (_, i) => [
+      { role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: "pwsh", arguments: bad(i).args } }] },
+      { role: "tool", tool_call_id: `c${i}`, content: ps(i) },
+      { role: "user", content: "You are repeating the exact same tool call with identical arguments. Carefully analyze" }
+    ]).flat();
+  const ask = { role: "user", content: "make a dashboard" };
+  assert.ok(watchLoops([ask, ...chat(8)], 8).stop);
+  assert.equal(watchLoops([ask, ...chat(8), { role: "user", content: "go on" }], 8).stop, undefined);
+  const claude = Array.from({ length: 8 }, (_, i) => [
+    { role: "assistant", content: [{ type: "tool_use", id: `t${i}`, name: "pwsh", input: JSON.parse(bad(i).args) }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: `t${i}`, content: [{ type: "text", text: ps(i) }] }] }
+  ]).flat();
+  assert.ok(watchLoops([ask, ...claude], 8).stop);
+
+  // the whole way: the AI service gets the note, and isn't called for the eighth failure
+  const http = await import("node:http");
+  const bodies: string[] = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      bodies.push(raw);
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "loops", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}`, "x-api-key": key } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "h", connectionId: con.connection.id })).json()).secret;
+    await (await post("/v1/chat/completions", { messages: [ask, ...chat(2)] }, key)).json();
+    const sent = bodies.filter((b) => b.includes("make a dashboard"));
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /Gateway note: PowerShell/);
+    const ended = await (await post("/v1/chat/completions", { messages: [ask, ...chat(8)] }, key)).json();
+    assert.match(ended.choices[0].message.content, /I stopped here/);
+    assert.equal(ended.choices[0].finish_reason, "stop");
+    const sse = await (await post("/v1/chat/completions", { stream: true, messages: [ask, ...chat(8)] }, key)).text();
+    assert.ok(sse.includes("I stopped here") && sse.includes('"finish_reason":"stop"') && sse.trimEnd().endsWith("data: [DONE]"));
+    const msg = await (await post("/v1/messages", { model: "m", max_tokens: 50, messages: [ask, ...claude] }, key)).json();
+    assert.match(msg.content[0].text, /I stopped here/);
+    const events = await (await post("/v1/messages", { model: "m", max_tokens: 50, stream: true, messages: [ask, ...claude] }, key)).text();
+    assert.ok(events.includes("I stopped here") && events.includes("event: message_stop"));
+    assert.equal(bodies.filter((b) => b.includes("make a dashboard")).length, 1, "no call for a stuck agent");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
+
+test("145. A message sent again is not checked again, unless something learned since could be in it", async () => {
+  const { encodeRepeated } = await import("../src/masked-texts.js");
+  const state = new SwaparangState({ salt: "again" });
+  const text = "Ledger note: Qorvex Trading owes 45,000 for March. Call 98350 12320.";
+  const first = await encodeRepeated(text, state);
+  assert.ok(!first.cloaked.includes("98350 12320"));
+  assert.deepEqual(await encodeRepeated(text, state), first);
+  // not related: same answer. A value that is in it, learned later: hidden from then on
+  await encodeText("Write to meera.iyer@example.org", state);
+  assert.deepEqual(await encodeRepeated(text, state), first);
+  state.vault.put("Qorvex Trading", "Blue Harbour Ltd", "Organisation", "replace");
+  const later = await encodeRepeated(text, state);
+  assert.ok(later.cloaked.includes("Blue Harbour Ltd") && !later.cloaked.includes("Qorvex"), later.cloaked);
+  // a word in a script we don't split is looked for as it is
+  const tamil = "சந்திப்பு: கவிதா, 5 மணி";
+  await encodeRepeated(tamil, state);
+  state.vault.put("கவிதா", "Nila", "PersonName", "replace");
+  assert.ok(!(await encodeRepeated(tamil, state)).cloaked.includes("கவிதா"));
+  // a full name learned later: the lone first name follows it
+  const lone = "Ask Fatima about the branch totals.";
+  await encodeRepeated(lone, state);
+  await encodeText("Customer: Mrs Fatima Khan", state);
+  assert.ok(!(await encodeRepeated(lone, state)).cloaked.includes("Fatima"));
+  // forgotten or cleared values: nothing old is used
+  state.vault.forget("Qorvex Trading");
+  assert.ok(!(await encodeRepeated(text, state)).cloaked.includes("Blue Harbour Ltd"));
+  const before = (await encodeRepeated(text, state)).cloaked;
+  state.vault.clear();
+  const after = (await encodeRepeated(text, state)).cloaked;
+  assert.equal(decodeText(after, state).restored, text);
+  assert.ok(before && !after.includes("98350 12320"));
+  // a long chat the second time takes a small part of the first
+  const chat = Array.from({ length: 60 }, (_, i) => `Row ${i}: Mr Arjun Mehta${i} paid ${i * 137} on 12 March, phone 98${String(10_000_000 + i * 7919)}.\n`.repeat(12));
+  for (const t of chat) await encodeRepeated(t, state);
+  for (const t of chat) await encodeRepeated(t, state);
+  const began = performance.now();
+  for (const t of chat) await encodeRepeated(t, state);
+  assert.ok(performance.now() - began < 250, `took ${performance.now() - began} ms`);
+});
+
+test("146. In a path only what names a person, client or document is hidden, so an agent can read its own commands", async () => {
+  const state = new SwaparangState({ salt: "paths" });
+  const py = "C:\\Users\\asharao\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe";
+  const sent = (await encodeText(`run ${py} now`, state)).cloaked;
+  assert.ok(sent.includes("\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe") && !sent.includes("asharao"), sent);
+  assert.equal(decodeText(sent, state).restored, `run ${py} now`);
+  for (const [real, hidden] of [
+    ["D:\\code project\\Superharness\\build_dashboard.py", "Superharness"],
+    ["D:\\reports\\Meera Iyer\\notes.txt", "Meera"],
+    ["C:\\Users\\asharao\\Downloads\\build_2024_bankdata.xlsx", "bankdata"],
+    ["/home/asharao/.asharao/asharao-data/run.py", "asharao"],
+    ["D:\\clients\\Qorvex\\raj_salary.py", "raj_salary"]
+  ]) {
+    const s = (await encodeText(`open ${real} please`, state)).cloaked;
+    assert.ok(!s.includes(hidden), `${hidden}: ${s}`);
+    assert.equal(decodeText(s, state).restored, `open ${real} please`);
+  }
+  assert.ok((await encodeText("open D:\\code project\\Superharness\\build_dashboard.py please", state)).cloaked.includes("build_dashboard.py"));
+});
+
+test("147. One record looked up: the name is hidden and the balance stays exact, however it is printed", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const name = "Zorvane Mukta"; // in no list of names
+  const prints: Record<string, string> = {
+    "to_string": "        Customer      Mobile      Account No  City  Balance (INR)\n0  Zorvane Mukta  9845012345  50100234567812  Pune         880000",
+    "iloc[0]": "Customer          Zorvane Mukta\nMobile               9845012345\nAccount No       50100234567812\nCity                       Pune\nBalance (INR)            880000\nName: 0, dtype: object",
+    "csv": "Customer,Mobile,Account No,City,Balance (INR)\nZorvane Mukta,9845012345,50100234567812,Pune,880000\n",
+    "fields": "Customer: Zorvane Mukta\nMobile: 9845012345\nAccount No: 50100234567812\nBalance (INR): 880000",
+    "records": "[{'Customer': 'Zorvane Mukta', 'Mobile': 9845012345, 'Account No': 50100234567812, 'Balance (INR)': 880000}]",
+    "json": '[{"Customer":"Zorvane Mukta","Mobile":9845012345,"Account No":50100234567812,"Balance (INR)":880000}]'
+  };
+  for (const [how, text] of Object.entries(prints)) {
+    const state = new SwaparangState({ salt: "one" });
+    const sent = (await encodeWithTables(text, state)).cloaked;
+    for (const v of [name, "9845012345", "50100234567812"]) assert.ok(!sent.includes(v), `${how}: ${sent}`);
+    assert.ok(sent.includes("880000"), `${how}: ${sent}`);
+    const back = decodeText(sent, state).restored;
+    for (const v of [name, "9845012345", "50100234567812", "880000"]) assert.ok(back.includes(v), `${how}: ${back}`);
+  }
+  // a PIN code keeps its stand-in; categories and settings under such a label are not people
+  const state = new SwaparangState({ salt: "one" });
+  assert.ok(!(await encodeWithTables("Lives in Pune 411001, PIN: 411038", state)).cloaked.match(/411001|411038/));
+  assert.equal((await encodeWithTables("Customer,Plan\nRetail,Gold\nCorporate,Basic", state)).cloaked, "Customer,Plan\nRetail,Gold\nCorporate,Basic");
+  // an attached sheet of two rows
+  const out = await new SwaparangEngine(state).cloakTable({ sheetName: "s", headers: ["Paid To", "Balance"], rows: [{ "Paid To": name, Balance: 120500 }, { "Paid To": "Blorin Yadd", Balance: 98000 }] });
+  assert.ok(!/Zorvane|Blorin/.test(JSON.stringify(out.cloakedRows)), JSON.stringify(out.cloakedRows));
+  // long text with many labels takes no noticeable time
+  const began = performance.now();
+  const { labelledPeople } = await import("../src/column-values.js");
+  for (const long of ["a:".repeat(100_000), " ".repeat(200_000) + ":", "customer: A".repeat(20_000)]) labelledPeople(long);
+  assert.ok(performance.now() - began < 1500);
+});
+
+test("148. Totals by customer: row labels are hidden and amounts stay exact in every layout pandas prints", async () => {
+  const { encodeWithTables, findTables } = await import("../src/text-tables.js");
+  const names = ["Zorvane Mukta", "Blorin Yadd", "Krellin Vosk", "Tamrit Olu"]; // in no list of names
+  const prints: Record<string, string> = {
+    "group_series": "Customer\nBlorin Yadd      219500\nKrellin Vosk      45000\nTamrit Olu        30100\nZorvane Mukta    887700\nName: Balance, dtype: int64",
+    "group_series_tostring": "Customer\nBlorin Yadd      219500\nKrellin Vosk      45000\nTamrit Olu        30100\nZorvane Mukta    887700",
+    "group_frame": "               Balance  Txns\nCustomer                    \nBlorin Yadd     219500     8\nKrellin Vosk     45000     3\nTamrit Olu       30100     4\nZorvane Mukta   887700     6",
+    "group_one_col": "               Balance\nCustomer              \nBlorin Yadd     219500\nKrellin Vosk     45000\nTamrit Olu       30100\nZorvane Mukta   887700",
+    "value_counts": "Customer\nZorvane Mukta    2\nBlorin Yadd      2\nKrellin Vosk     1\nTamrit Olu       1\nName: count, dtype: int64",
+    "set_index": "              Branch  Balance  Txns\nCustomer                           \nZorvane Mukta   Pune   880000     1\nBlorin Yadd    Delhi   120500     2\nKrellin Vosk    Pune    45000     3\nTamrit Olu     Delhi    30100     4\nZorvane Mukta   Pune     7700     5\nBlorin Yadd    Delhi    99000     6",
+    "two_level": "Branch  Customer     \nDelhi   Blorin Yadd      219500\n        Tamrit Olu        30100\nPune    Krellin Vosk      45000\n        Zorvane Mukta    887700\nName: Balance, dtype: int64",
+    "pivot": "Branch            Delhi      Pune\nCustomer                         \nBlorin Yadd    219500.0       NaN\nKrellin Vosk        NaN   45000.0\nTamrit Olu      30100.0       NaN\nZorvane Mukta       NaN  887700.0",
+    "tolist": "Customers: ['Zorvane Mukta', 'Blorin Yadd', 'Krellin Vosk', 'Tamrit Olu']",
+    "col": "0    Zorvane Mukta\n1      Blorin Yadd\n2     Krellin Vosk\n3       Tamrit Olu\n4    Zorvane Mukta\n5      Blorin Yadd\nName: Customer, dtype: object"
+  };
+  const flat = (s: string) => s.replace(/\s+/g, " ");
+  for (const [how, print] of Object.entries(prints)) {
+    const state = new SwaparangState({ salt: "groups" });
+    const text = `Result:\n\n${print}\n\nDone.`;
+    const sent = (await encodeWithTables(text, state)).cloaked;
+    for (const n of names) assert.ok(!sent.includes(n), `${how}: ${sent}`);
+    for (const [amount] of print.matchAll(/\d{4,}/g)) assert.ok(sent.includes(amount), `${how} ${amount}: ${sent}`);
+    assert.equal(flat(decodeText(sent, state).restored), flat(text), how);
+  }
+  // a list where some names are known: the others are people too. Column names and cities are not
+  const state = new SwaparangState({ salt: "groups" });
+  const list = (await encodeWithTables("['Asha Kulkarni' 'Zorvane Mukta' 'Vikram Rao' 'Tamrit Olu']", state)).cloaked;
+  assert.ok(!/Zorvane|Tamrit|Asha Kulkarni|Vikram Rao/.test(list), list);
+  const columns = "['Account No', 'Total Balance', 'Branch Name', 'Opening Date']";
+  assert.equal((await encodeWithTables(columns, state)).cloaked, columns);
+  // prose and code in columns are not tables of people; long text takes time in step with its length
+  const prose = "Notes\nthe quick brown  fox\njumps over  it";
+  assert.equal((await encodeWithTables(prose, state)).cloaked, prose);
+  const began = performance.now();
+  for (const long of ["Customer\n" + "ab  12\n".repeat(20_000), "a  b\n".repeat(30_000), "1  b\n".repeat(30_000), "    ab\nc\n".repeat(20_000), "ab  cd\n\n".repeat(20_000), "[".repeat(100_000), "['a', ".repeat(30_000), "x: 1\n".repeat(30_000)]) findTables(long);
+  assert.ok(performance.now() - began < 4000, `took ${performance.now() - began} ms`);
+});

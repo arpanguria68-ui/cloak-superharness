@@ -28,6 +28,9 @@ export function stripDigitsPunct(token: string): string {
   return token.replace(/[^a-z0-9]/gi, "").toLowerCase();
 }
 
+/** The words and numbers of three characters or more that values are looked up by */
+export const valueTokens = (text: string): string[] => extractAlnumTokens(text);
+
 function extractAlnumTokens(text: string): string[] {
   return text.toLowerCase().match(/[a-z0-9]{3,}|[\u0900-\u0963\u0970-\u097F]{3,}/g) ?? [];
 }
@@ -59,6 +62,8 @@ export const NAME_PART = "PersonNamePart";
 
 export class Vault {
   public salt: string;
+  /** Goes up whenever known values are dropped, so work based on them is done again */
+  public resets = 0;
   public epoch: string;
   private realToRecord = new Map<string, VaultRecord>();
   /** Every real value in the vault, any type (lower-cased): a fake must never be one of them */
@@ -313,6 +318,14 @@ export class Vault {
     }
   }
 
+  /** Real values learned after the first `n`, in order */
+  realsSince(n: number): string[] {
+    const out: string[] = [];
+    let i = 0;
+    for (const r of this.realToRecord.values()) if (i++ >= n) out.push(r.real);
+    return out;
+  }
+
   allRecords(): VaultRecord[] {
     return Array.from(this.realToRecord.values());
   }
@@ -330,6 +343,7 @@ export class Vault {
     const gone = new Set(dropped);
     const keep = all.filter((r) => !gone.has(r) && !(r.concept === NAME_PART && words.has(r.fake)));
     if (!k || keep.length === all.length) return 0;
+    this.resets++;
     this.realToRecord.clear();
     this.realValues.clear();
     this.fakeToRecord.clear();
@@ -382,6 +396,7 @@ export class Vault {
   }
 
   clear(): void {
+    this.resets++;
     this.realToRecord.clear();
     this.realValues.clear();
     this.fakeToRecord.clear();

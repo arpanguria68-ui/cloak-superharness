@@ -39,6 +39,47 @@ export function pathParts(records: Iterable<Rec>, isReal: (s: string) => boolean
   return [...found].filter((p): p is [string, string] => p[1] !== null && !isReal(p[0])).sort((a, b) => b[0].length - a[0].length);
 }
 
+// Words of program folders and scripts. A folder made only of these names no person, client or project.
+const ORDINARY = new Set(
+  (
+    "app apps application applications archive archives asset assets backup backups bin binaries build builds cache check clean cli client code common config configs convert core create " +
+    "dashboard data database db debug default dependencies deps desktop dev diag dist doc docs download downloads env envs eval example examples excel export exports external file files fix " +
+    "folder frontend backend generate git github helper helpers home image images import imports include input inputs inspect install js json kernel lib libs linux load local log logs main " +
+    "make media misc model models module modules new node npm old open output outputs package packages parse plugin plugins primary private process processing profile program programs " +
+    "project projects public py python python3 read release report reports repo repos resources run runner runtime runtimes sample samples script scripts secondary server service session sessions " +
+    "setup sheet sheets shared site source sources sql src start static stats system temp template templates test tests tmp tool tools update upload uploads user users util utils validate venv " +
+    "verify version view web windows work workbook workspace workspaces write x64 x86 xlsx"
+  ).split(" ")
+);
+const CODE_EXT = /^\.(?:py|pyw|ipynb|js|mjs|cjs|ts|tsx|jsx|ps1|psm1|bat|cmd|sh|exe|dll|so|toml|yaml|yml|ini|cfg)$/i;
+
+/**
+ * The stand-in for a path, with the parts that say nothing about anyone left as they are
+ * ("C:\\Users\\asha\\.tool\\runtimes\\python\\python.exe": only "asha" is hidden). Names of documents and
+ * data files, and the folder of a user, keep the stand-in they were given.
+ */
+export function keepOrdinaryParts(real: string, fake: string): string {
+  const r = real.split(/([\\/]+)/);
+  const f = fake.split(/([\\/]+)/);
+  if (r.length !== f.length) return fake;
+  // ".dsh" is a program's own folder; the same short name then appears in others below it ("dsh-runtimes")
+  const owner = r[r.findIndex((p) => /^(?:users|home)$/i.test(p)) + 2]?.toLowerCase();
+  const program = new Set(r.filter((p) => /^\.[a-z]{2,12}$/.test(p)).map((p) => p.slice(1)).filter((p) => p !== owner));
+  const ordinary = (words: string) => {
+    const w = words.toLowerCase().split(/[\s._-]+|(?<=[a-z])(?=\d+$)/).filter(Boolean);
+    return w.length > 0 && w.every((x) => ORDINARY.has(x) || program.has(x) || /^\d{1,4}$/.test(x)) && w.some((x) => !/^\d+$/.test(x));
+  };
+  return r
+    .map((part, i) => {
+      if (i % 2 || part === f[i]) return f[i];
+      if (/^(?:users|home)$/i.test(r[i - 2] ?? "")) return f[i];
+      const ext = i === r.length - 1 ? EXT.exec(part)?.[0] : undefined;
+      if (ext && !CODE_EXT.test(ext)) return f[i];
+      return ordinary(ext ? part.slice(0, -ext.length) : part) ? part : f[i];
+    })
+    .join("");
+}
+
 const WORD = /[^\s\\/:*?"'`<>|,;()[\]{}=]+/g;
 const MAX_NAME = 255;
 

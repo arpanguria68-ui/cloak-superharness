@@ -12,7 +12,9 @@ export const DEFAULT_SYSTEM_NOTE =
   "Privacy note from the gateway: some names, email addresses, phone numbers, IDs and similar values in this conversation are consistent stand-ins for the real ones. " +
   "Treat each one as the real value, copy it exactly as written whenever you use it, and don't comment on whether it looks like a placeholder, test or example value. " +
   "When you work with a spreadsheet or other data file through tools, first print its sheets, column names, types and counts and at most 30 sample rows, then write code that works on the whole file on the user's machine and prints only the results. " +
-  "Tables in tool output may be cut to their first rows: the rest stays on the user's machine.";
+  "Tables in tool output may be cut to their first rows: the rest stays on the user's machine. " +
+  "When a command fails, read the error and change the command before you run it again. In PowerShell, put & before a quoted program path. " +
+  "After you write a file, check it once with one short script, then finish and tell the user where it is.";
 
 export function systemNoteFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const v = env.SWAPARANG_SYSTEM_PROMPT;

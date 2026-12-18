@@ -19,7 +19,9 @@ import type { TextModelSeeder } from "./text-model.js";
 import { resolveLlmBaseUrl } from "./providers.js";
 import { matchModel, postWithModel, upstreamModels } from "./model-names.js";
 import { mapJsonStrings, mapJsonStringsAsync } from "./path-names.js";
-import { encodeWithTables, tableRowLimit } from "./text-tables.js";
+import { tableRowLimit } from "./text-tables.js";
+import { encodeRepeated } from "./masked-texts.js";
+import { loopStopText, watchLoops } from "./loop-guard.js";
 import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
@@ -433,6 +435,30 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const messages = body.messages as ChatMessage[];
       if (!Array.isArray(messages) || messages.length === 0) throw new GatewayError(400, "messages must be a non-empty array.");
       if (messages.length > MAX_MESSAGES) throw new GatewayError(400, `At most ${MAX_MESSAGES} messages.`);
+      // an agent stuck on one failing command: end the turn here, without calling the AI service
+      const loops = watchLoops(messages);
+      if (loops.stop) {
+        const text = loopStopText(loops.stop);
+        const model = typeof body.model === "string" ? body.model : "swaparang";
+        const call = callContext(req);
+        if (call) {
+          call.model = model;
+          call.stream = body.stream === true;
+          call.reply = text;
+        }
+        const base = { id: `chatcmpl-${crypto.randomUUID()}`, created: Math.floor(Date.now() / 1000), model };
+        if (body.stream === true) {
+          res.setHeader("content-type", "text/event-stream; charset=utf-8");
+          res.setHeader("cache-control", "no-cache");
+          const chunk = (delta: unknown, finish_reason: string | null) =>
+            res.write(`data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+          chunk({ role: "assistant", content: text }, null);
+          chunk({}, "stop");
+          res.end("data: [DONE]\n\n");
+        } else res.json({ ...base, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } });
+        report(key, req, { keyId: key.id, owner: key.owner, replaced: 0, ms: Date.now() - started, stream: body.stream === true });
+        return;
+      }
       // fair share: wait for a turn among this person's requests being checked (released on forward or on error)
       let leave: () => void = () => {};
       if (deps.ownerGate) {
@@ -499,23 +525,32 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           stages.modelsMs = Date.now() - t0;
         }
       }
-      for (const s of slots) {
-        const text = s.get();
-        if (!text.trim()) continue;
-        if (s.json) {
-          s.set(
-            await mapJsonStringsAsync(text, async (v) => {
-              const enc = await encodeWithTables(v, state);
-              replaced += enc.matchCount;
-              return enc.cloaked;
-            })
-          );
-          continue;
+      //    Twice: a value recognised only in a later message is then hidden in the earlier ones too. The
+      //    second time does only the texts that such a value could be in.
+      const seeded = replaced;
+      const texts = slots.map((s) => s.get());
+      for (const again of [false, true]) {
+        replaced = seeded;
+        for (const [i, s] of slots.entries()) {
+          const text = texts[i];
+          if (!text.trim()) continue;
+          if (s.json) {
+            s.set(
+              await mapJsonStringsAsync(text, async (v) => {
+                const enc = await encodeRepeated(v, state);
+                replaced += enc.matchCount;
+                return enc.cloaked;
+              })
+            );
+            continue;
+          }
+          const enc = await encodeRepeated(text, state, { maxRows: s.role === "tool" || s.role === "function" ? tableRows : undefined });
+          replaced += enc.matchCount;
+          s.set(enc.cloaked);
         }
-        const enc = await encodeWithTables(text, state, { maxRows: s.role === "tool" || s.role === "function" ? tableRows : undefined });
-        replaced += enc.matchCount;
-        s.set(enc.cloaked);
+        if (!again && slots.length < 2) break;
       }
+      loops.addNotes();
       const ocr = deps.ocr;
       if (ocr && images.length) {
         const t0 = Date.now();

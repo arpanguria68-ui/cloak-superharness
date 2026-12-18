@@ -10,12 +10,12 @@
 import type { SwaparangState } from "./cache.js";
 import { NAME_PART } from "./cache.js";
 import { classifyColumns } from "./context.js";
-import { encodeText, replayable } from "./encoder.js";
+import { encodeText, encodeValue, replayable } from "./encoder.js";
 import { detectHindiNames } from "./hindi.js";
 import { detectPersonNames } from "./names.js";
 import { SwaparangEngine } from "./engine.js";
 import type { ColumnRule, Row } from "./types.js";
-import { valueRules } from "./column-values.js";
+import { labelledPeople, listedPeople, peopleColumn, valueRules } from "./column-values.js";
 export { valueRules };
 
 type Cell = string;
@@ -301,7 +301,8 @@ function fixedAt(lines: Line[], i: number): { found: FoundTable | null; next: nu
   let j = i + 1;
   // each row: its index label, then at least two spaces (a title line under the table is not a row)
   while (j < lines.length && /^\S+ {2,}\S/.test(lines[j].text) && lines[j].text.length <= MAX_LINE) j++;
-  if (j - i < 3) return null; // header and at least two rows
+  if (j - i === 2) return oneRowAt(lines, i);
+  if (j - i < 3) return null;
   const block = lines.slice(i, j).map((l) => l.text);
   const width = Math.max(...block.map((l) => l.length));
   const blank = new Array<boolean>(width);
@@ -343,6 +344,152 @@ function fixedAt(lines: Line[], i: number): { found: FoundTable | null; next: nu
     return [line("", headers), ...r.map((row, n) => line(index[n], row))].join("\n");
   };
   return { found: finish("fixed", lines[i].start, lines[j - 1].end, headers, rows, render), next: j };
+}
+
+/** Parts of a line with two or more spaces between them, and where each ends */
+const partsOf = (l: string) => [...l.matchAll(/\S+(?: \S+)*/g)].map((m) => ({ text: m[0], end: m.index! + m[0].length }));
+
+/** The same printout with a single row, what looking up one person gives: every value ends where its header ends */
+function oneRowAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
+  const head = partsOf(lines[i].text);
+  const [index, ...vals] = partsOf(lines[i + 1].text);
+  if (head.length < 2 || !/^\d{1,9}$/.test(index.text) || vals.length !== head.length || !head.every((h, k) => h.end === vals[k].end)) return null;
+  const headers = head.map((h) => h.text);
+  if (!headerish(headers) && !numberedHeaders(headers)) return null;
+  const render = (r: Cell[][]) => {
+    const w = headers.map((h, k) => Math.max(h.length, ...r.map((row) => row[k].length)));
+    const line = (ix: string, cells: string[]) => [ix.padEnd(index.text.length), ...cells.map((c, k) => c.padStart(w[k]))].join("  ").trimEnd();
+    return [line("", headers), ...r.map((row) => line(index.text, row))].join("\n");
+  };
+  return { found: finish("fixed", lines[i].start, lines[i + 1].end, headers, [vals.map((v) => v.text)], render), next: i + 2 };
+}
+
+const FOOTER = /^(?:Name: (.*), )?(?:Length: \d+, )?dtype: \w+\s*$/;
+
+/** Do these words name columns ("Mobile", "Balance"), rather than being values (the customers a total is listed by)? */
+function columnNames(names: string[]): boolean {
+  if (!headerish(names) || names.some((n) => peopleColumn("customer", [n]) && detectPersonNames(n).length > 0)) return false;
+  const known = classifyColumns(names, [{}]).filter((c) => c.concept !== "FreeText").length;
+  return known >= 2;
+}
+
+/** Columns one record can have; a longer run of pairs is a listing */
+const MAX_FIELDS = 300;
+/** How far a run of numbered lines was read in vain: a later start in it ends at the same place */
+const noColumn = new WeakMap<Line[], number>();
+const noRecord = new WeakMap<Line[], number>();
+
+/** pandas, one row on its own ("print(df.iloc[0])"): a line per column, values ending at one place */
+function seriesAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
+  if (i < (noRecord.get(lines) ?? 0)) return null;
+  let j = i;
+  const pairs: Array<[string, string]> = [];
+  let end = -1;
+  while (j < lines.length && lines[j].text.length <= MAX_LINE && !/^\s/.test(lines[j].text)) {
+    const p = partsOf(lines[j].text);
+    if (p.length !== 2 || (end >= 0 && p[1].end !== end)) break;
+    end = p[1].end;
+    pairs.push([p[0].text, p[1].text]);
+    j++;
+  }
+  if (pairs.length < 2 || (pairs.length < 3 && !FOOTER.test(lines[j]?.text ?? ""))) return null;
+  const headers = pairs.map((p) => p[0]);
+  if (pairs.length > MAX_FIELDS || !columnNames(headers)) {
+    noRecord.set(lines, j);
+    return null;
+  }
+  const render = (r: Cell[][]) => {
+    const row = r[0] ?? pairs.map((p) => p[1]);
+    const kw = Math.max(...headers.map((h) => h.length));
+    const vw = Math.max(...row.map((v) => v.length));
+    return headers.map((h, k) => `${h.padEnd(kw)}    ${row[k].padStart(vw)}`).join("\n");
+  };
+  return { found: finish("fixed", lines[i].start, lines[j - 1].end, headers, [pairs.map((p) => p[1])], render), next: j };
+}
+
+/** pandas, one column on its own ("print(df['Customer'])"): the name of the column is under its values */
+function columnAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
+  if (i < (noColumn.get(lines) ?? 0)) return null;
+  let j = i;
+  const rows: Array<[string, string]> = [];
+  for (; j < lines.length && lines[j].text.length <= MAX_LINE; j++) {
+    const p = partsOf(lines[j].text);
+    if (p.length === 1 && /^\.{2,3}$/.test(p[0].text)) rows.push(["", p[0].text]);
+    else if (p.length === 2 && /^\d{1,9} /.test(lines[j].text)) rows.push([p[0].text, p[1].text]);
+    else break;
+  }
+  const name = FOOTER.exec(lines[j]?.text ?? "")?.[1];
+  if (!rows.length || !name) {
+    noColumn.set(lines, j);
+    return null;
+  }
+  const render = (r: Cell[][]) => {
+    const iw = Math.max(...rows.map((x) => x[0].length));
+    const vw = Math.max(...r.map((x) => x[0].length));
+    return r.map((x, n) => `${rows[n][0].padEnd(iw)}    ${x[0].padStart(vw)}`).join("\n");
+  };
+  return { found: finish("fixed", lines[i].start, lines[j - 1].end, [name], rows.map((x) => [x[1]]), render), next: j };
+}
+
+/**
+ * pandas, totals by customer or branch (groupby, pivot_table, set_index, value_counts): the names of the
+ * row labels stand on a line of their own, at the left, above labels that start in the same place. Without
+ * this the labels are loose text: an uncommon name is missed, and a total of 219500 is taken for a PIN code.
+ */
+function groupedAt(lines: Line[], i: number): { found: FoundTable | null; next: number } | null {
+  const starts = (l: string) => partsOf(l).map((p) => ({ ...p, start: p.end - p.text.length }));
+  const line = (n: number) => (lines[n] && lines[n].text.length <= MAX_LINE ? lines[n].text : "");
+  // with columns: their names above, the labels' names below
+  let top = starts(line(i));
+  let labels = starts(line(i + 1));
+  let from = i + 2;
+  const framed = top.length > 0 && labels.length > 0 && labels.length <= 4 && labels[0].start === 0 && labels[labels.length - 1].end <= top[top.length - 1].end;
+  const read = (n: number, idx: typeof labels, ends: number[] | null): { cells: string[]; ends: number[] } | null => {
+    const parts = starts(line(n));
+    const count = ends?.length ?? 1;
+    const vals = parts.slice(-count);
+    if (parts.length < count || vals.length < count || (ends && vals.some((v, k) => v.end !== ends[k]))) return null;
+    if (vals[0].start <= idx[idx.length - 1].start) return null;
+    const cells = idx.map((h, k) => line(n).slice(h.start, k + 1 < idx.length ? idx[k + 1].start : vals[0].start).trim());
+    // a label ends before the next one starts
+    if (idx.some((h, k) => k > 0 && line(n)[h.start - 1] !== undefined && line(n)[h.start - 1] !== " ")) return null;
+    return cells.some(Boolean) ? { cells: [...cells, ...vals.map((v) => v.text)], ends: vals.map((v) => v.end) } : null;
+  };
+  let heads: string[] = [];
+  const rows: string[][] = [];
+  let corner = "";
+  if (framed) {
+    if (top[0].start === 0) {
+      corner = top[0].text; // pivot_table: the name of what runs across
+      top = top.slice(1);
+    }
+    for (let r = top.length ? read(from, labels, top.map((t) => t.end)) : null; r; r = read(++from, labels, top.map((t) => t.end))) rows.push(r.cells);
+    heads = top.map((t) => t.text);
+  }
+  const series = !rows.length;
+  if (series) {
+    labels = starts(line(i));
+    if (!labels.length || labels.length > 4 || labels[0].start !== 0) return null;
+    from = i + 1;
+    let ends: number[] | null = null;
+    for (let r = read(from, labels, ends); r && (NUMBER.test(r.cells[r.cells.length - 1]) || EMPTY.test(r.cells[r.cells.length - 1])); r = read(++from, labels, ends)) {
+      ends = r.ends;
+      rows.push(r.cells);
+    }
+    const footer = FOOTER.exec(line(from));
+    if (!rows.length || (rows.length < 2 && !footer)) return null;
+    // a total with no name is an amount
+    heads = [footer?.[1] || "amount"];
+  }
+  const names = labels.map((l) => l.text);
+  if (!names.every(looksLikeHeader)) return null;
+  const render = (r: Cell[][]) => {
+    const w = [...names, ...heads].map((h, k) => Math.max(series && k >= names.length ? 0 : h.length, k === 0 ? corner.length : 0, ...r.map((row) => row[k].length)));
+    const put = (cells: string[]) => cells.map((c, k) => (k < names.length ? c.padEnd(w[k]) : c.padStart(w[k]))).join("  ").trimEnd();
+    const blank = names.map((_, k) => (k ? "" : corner));
+    return [...(series ? [] : [put([...blank, ...heads])]), put([...names, ...heads.map(() => "")]), ...r.map(put)].join("\n");
+  };
+  return { found: finish("fixed", lines[i].start, lines[from - 1].end, [...names, ...heads], rows, render), next: from };
 }
 
 /** PowerShell and SQL clients: a header line, a line of dashes under each column, then the rows */
@@ -483,7 +630,7 @@ export function findTables(text: string): FoundTable[] {
       i++;
       continue;
     }
-    const hit = markdownAt(lines, i) ?? jsonLinesAt(lines, i) ?? pythonAt(lines, i) ?? dashedAt(lines, i) ?? fixedAt(lines, i) ?? delimitedAt(lines, i);
+    const hit = markdownAt(lines, i) ?? jsonLinesAt(lines, i) ?? pythonAt(lines, i) ?? dashedAt(lines, i) ?? seriesAt(lines, i) ?? columnAt(lines, i) ?? groupedAt(lines, i) ?? fixedAt(lines, i) ?? delimitedAt(lines, i);
     if (hit && !inJson(lines[hit.next - 1].start)) {
       const f = hit.found;
       if (f) {
@@ -621,6 +768,8 @@ const SHIELD_CLOSE = "";
 const SHIELD_DIGITS = "";
 
 const generalised = new WeakMap<object, Map<string, string>>();
+/** Real values shown in a general form ("Born 1984"), in the order they were met */
+export const generalisedValues = (state: SwaparangState): string[] => [...(generalised.get(state.vault)?.keys() ?? [])];
 const generalisedOf = (state: SwaparangState) => {
   let m = generalised.get(state.vault);
   if (!m) generalised.set(state.vault, (m = new Map()));
@@ -681,6 +830,7 @@ export async function encodeWithTables(
   state: SwaparangState,
   opts?: { identitySeed?: string; /** tool output: send at most this many rows of each table */ maxRows?: number }
 ): Promise<{ cloaked: string; matchCount: number }> {
+  for (const name of [...labelledPeople(text), ...listedPeople(text)]) if (!state.vault.isKnownReal(name) && !state.vault.hasFake(name)) encodeValue(name, "PersonName", state);
   const tables = findTables(text);
   if (!tables.length) {
     const enc = await encodeText(text, state, opts);

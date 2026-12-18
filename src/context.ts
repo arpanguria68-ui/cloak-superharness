@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { MEASURE_WORDS } from "./column-values.js";
 import ontologyData from "./ontology.json" with { type: "json" };
 import { detectPrimaryConceptForValue, excelSerialToIso, isLikelyExcelSerialDate } from "./regex.js";
 import { effectiveHandling } from "./compliance.js";
@@ -228,7 +229,6 @@ export function classifyColumns(
     // Plain numbers under a header that names a measure ("Total", "Balance", "Credit Limit", "Price")
     // are amounts, not postcodes: 6-digit balances look exactly like Indian PIN codes, and swapping
     // them breaks every sum, ranking and filter the model is asked to do.
-    const MEASURE_WORDS = /\b(amount|amt|balance|total|sum|price|cost|fee|charges?|revenue|income|salary|spend|spent|limit|value|profit|loss|qty|quantity|count|score|units)\b/i;
     if (chosenConcept === "Postcode" && method === "regex" && headerMatch.concept !== "Postcode" && MEASURE_WORDS.test(header.replace(/[_-]+/g, " ")) &&
         strValues.length > 0 && strValues.every((v) => /^-?[\d,]+(\.\d+)?$/.test(v))) {
       chosenConcept = "Amount";
