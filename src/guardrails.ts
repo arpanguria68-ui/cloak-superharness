@@ -460,7 +460,7 @@ function* guardSteps(query: string, tables: SheetTable[], rules: GuardRule[]): G
       const rows: Row[] = [];
       for (const [rIdx, row] of t.rows.entries()) {
         if (rIdx % 250 === 249) yield;
-        let out: Row | null = null;
+        const edited = new Map<string, string>();
         for (const h of t.headers) {
           const v = row[h];
           if (typeof v !== "string" || v.length < 3 || clean.has(v)) continue;
@@ -471,13 +471,10 @@ function* guardSteps(query: string, tables: SheetTable[], rules: GuardRule[]): G
             report.blocked = true;
             report.blockedBy = ev.blockedBy?.name;
           }
-          if (ev.text !== v) {
-            out ??= { ...row };
-            out[h] = ev.text;
-          }
+          if (ev.text !== v) edited.set(h, ev.text);
         }
-        if (out) changed = true;
-        rows.push(out ?? row);
+        if (edited.size) changed = true;
+        rows.push(edited.size ? Object.fromEntries(Object.entries(row).map(([k, v]) => [k, edited.get(k) ?? v])) : row);
       }
       outTables.push(changed ? { ...t, rows } : t);
     }

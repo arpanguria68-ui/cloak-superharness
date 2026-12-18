@@ -168,9 +168,9 @@ export class SwaparangEngine {
         rawVal?: Row[string];
       }> = [];
 
+      // a cell of a later row: scanTail replaces every one of them before anything is returned
       const addText = (job: (typeof freeTextJobs)[number]) => {
         if (job.rowIndex < readRows) return void freeTextJobs.push(job);
-        job.outRow[job.column] = UNREAD; // never the cell itself: scanTail puts in what the totals need
         const cells = tail.get(job.column) ?? [];
         tail.set(job.column, cells);
         cells.push({ outRow: job.outRow, text: job.text, rawVal: job.rawVal });
