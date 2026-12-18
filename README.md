@@ -173,7 +173,8 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   `SWAPARANG_REPLY_NOTE=off` keeps the check but leaves the note out (`REPLY_NOTE` in the Oracle
   bundle's `.env`).
 - **Stuck agents:** when a tool call fails in a known way (a quoted program path in PowerShell without
-  `&`, a console that can't print a character, a workbook open in Excel), the gateway adds a short note
+  `&`, a program whose output the harness's sandbox won't let it capture, a console that can't print a
+  character, a workbook open in Excel), the gateway adds a short note
   to the result that says how to fix it. From the third identical failure it tells the AI to change the
   command, and after 8 it ends the turn with a message instead of calling the AI service again
   (`SWAPARANG_LOOP_STOP`, `off` for never, `LOOP_STOP` in the Oracle bundle's `.env`).
