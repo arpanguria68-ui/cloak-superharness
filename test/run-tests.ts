@@ -7989,3 +7989,152 @@ test("151. A command the sandbox refuses gets a note that fixes it, and random c
   checkLoops([{ name: "sh", args: {}, result: "Error: x\n" + "abcdef".repeat(50_000) + "\n" + "a1".repeat(50_000) }]);
   assert.ok(performance.now() - began < 1000);
 });
+
+test("152. A workbook with a chart another program drew is read, and a time stays a time", async () => {
+  const { parseXlsxBuffer } = await import("../src/formats.js");
+  const { default: ExcelJS } = await import("exceljs");
+  const { default: JSZip } = (await import("jszip" as string)) as { default: any };
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Customers");
+  ws.addRow(["Branch", "Balance", "Opened", "At"]);
+  ws.addRow(["Pune", 120500, new Date(Date.UTC(2024, 2, 5)), new Date(Date.UTC(1899, 11, 30, 9, 30))]);
+  ws.addRow(["Delhi", 98000, new Date(Date.UTC(2023, 6, 9)), new Date(Date.UTC(1899, 11, 30))]);
+  // as openpyxl writes a chart: no "xdr:" prefix, and paths from the root
+  const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+  const rels = "http://schemas.openxmlformats.org/package/2006/relationships";
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  zip.file("xl/drawings/drawing1.xml", '<wsDr xmlns="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><oneCellAnchor/></wsDr>');
+  zip.file("xl/drawings/_rels/drawing1.xml.rels", `<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${office}/chart" Target="/xl/charts/chart1.xml"/></Relationships>`);
+  zip.file("xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${office}/drawing" Target="/xl/drawings/drawing1.xml"/></Relationships>`);
+  const sheet = await zip.file("xl/worksheets/sheet1.xml").async("string");
+  zip.file("xl/worksheets/sheet1.xml", sheet.replace("</worksheet>", '<drawing r:id="rId1"/></worksheet>'));
+  const [table] = await parseXlsxBuffer(await zip.generateAsync({ type: "nodebuffer" }));
+  assert.equal(table.rows.length, 2);
+  assert.deepEqual(Object.values(table.rows[0]).map(String), ["Pune", "120500", "2024-03-05", "09:30:00"]);
+  assert.equal(String(table.rows[1].At), "00:00:00");
+});
+
+test("153. A summary sheet does not turn the plain categories of the data sheet into codes; what is hidden on purpose stays hidden", async () => {
+  const { SwaparangEngine } = await import("../src/engine.js");
+  const { encodeText, encodeValue } = await import("../src/encoder.js");
+  const { noteOpenLabels } = await import("../src/open-labels.js");
+  const trades = ["Baker", "Welder", "Pilot", "Tailor", "Nurse", "Plumber", "Farmer", "Teacher", "Driver", "Painter", "Chemist", "Florist", "Jeweller", "Butcher", "Mason", "Barber", "Potter", "Miller", "Cobbler", "Roofer", "Glazier", "Surveyor", "Optician", "Librarian"];
+  const data = { sheetName: "Members", headers: ["Contact No", "Plan", "Standing", "Trade"], rows: Array.from({ length: 48 }, (_, i) => ({ "Contact No": `98${String(76000123 + i * 7919)}`, Plan: i % 3 ? "silver" : "gold", Standing: i % 4 ? "Active" : "Lapsed", Trade: `${trades[i % 24]}${i > 23 ? " Works" : ""}` })) };
+  const summary = { sheetName: "Summary", headers: ["Overview", "Figures"], rows: ["PLAN", "Silver", "Gold", "STANDING", "Active", "Lapsed", "TRADE", ...trades].map((v, i) => ({ Overview: v, Figures: i + 1 })) };
+  for (const order of [[summary, data], [data, summary]]) {
+    const state = new SwaparangState({ salt: "open-labels" });
+    noteOpenLabels(state.vault, order);
+    const engine = new SwaparangEngine(state);
+    const out = new Map<string, any[]>();
+    for (const t of order) out.set(t.sheetName, (await engine.cloakTable(t)).cloakedRows);
+    const m = out.get("Members")!;
+    assert.deepEqual(m.map((r) => [r.Plan, r.Standing]), data.rows.map((r) => [r.Plan, r.Standing]));
+    assert.ok(m.every((r, i) => r["Contact No"] !== data.rows[i]["Contact No"] && r.Trade !== data.rows[i].Trade));
+    const s = out.get("Summary")!.map((r) => r.Overview);
+    assert.deepEqual(s.slice(0, 7), ["PLAN", "Silver", "Gold", "STANDING", "Active", "Lapsed", "TRADE"]);
+    assert.ok(s.slice(7).every((v) => v.startsWith("TOK-")));
+    assert.equal((await encodeText("How many silver members are Lapsed?", state)).cloaked, "How many silver members are Lapsed?");
+    assert.ok(!(await encodeText("Is the Welder Works one active?", state)).cloaked.includes("Welder Works"));
+  }
+  // a longer set of labels, of which the summary lists only some: the column is not left half in codes
+  const depots = Array.from({ length: 40 }, (_, i) => `${trades[i % 24]} ${i > 23 ? "Depot" : "Yard"}`);
+  const visits = { sheetName: "Visits", headers: ["Contact No", "Depot"], rows: Array.from({ length: 400 }, (_, i) => ({ "Contact No": `98${String(76000123 + i * 7919)}`, Depot: depots[i % 8 ? i % 7 : 7 + ((i / 8) % 33)] })) };
+  const half = new SwaparangState({ salt: "open-labels-4" });
+  const totals = { sheetName: "Totals", headers: ["Overview", "Figures"], rows: ["DEPOT", ...depots.slice(0, 26)].map((v, i) => ({ Overview: v, Figures: i })) };
+  noteOpenLabels(half.vault, [totals, visits]);
+  await new SwaparangEngine(half).cloakTable(totals);
+  const coded = (await new SwaparangEngine(half).cloakTable(visits)).cloakedRows.filter((r) => String(r.Depot).startsWith("TOK-")).length;
+  assert.equal(coded, 0);
+  // a place in both sheets has one stand-in, and it looks like a place, not like the codes of the jobs
+  const towns = ["Pune", "Nagpur", "Jaipur", "Surat", "Indore", "Kochi"];
+  const homes = { sheetName: "Homes", headers: ["Contact No", "City", "Trade"], rows: data.rows.map((r, i) => ({ "Contact No": r["Contact No"], City: towns[i % 6], Trade: r.Trade })) };
+  const recap = { sheetName: "Recap", headers: ["Overview", "Figures"], rows: ["CITY", ...towns, "TRADE", ...trades].map((v, i) => ({ Overview: v, Figures: i })) };
+  const two = new SwaparangState({ salt: "open-labels-5" });
+  noteOpenLabels(two.vault, [recap, homes]);
+  const top = (await new SwaparangEngine(two).cloakTable(recap)).cloakedRows.map((r) => String(r.Overview));
+  const own = (await new SwaparangEngine(two).cloakTable(homes)).cloakedRows.map((r) => String(r.City));
+  assert.deepEqual(top.slice(1, 7), own.slice(0, 6));
+  assert.ok(top.slice(1, 7).every((v, i) => v !== towns[i] && !v.startsWith("TOK-")));
+  // the summary first, in an earlier request: the guess gives way once the data sheet is seen
+  const later = new SwaparangState({ salt: "open-labels-2" });
+  await new SwaparangEngine(later).cloakTable(summary);
+  assert.ok((await new SwaparangEngine(later).cloakTable(data)).cloakedRows.every((r, i) => r.Plan === data.rows[i].Plan));
+  // hidden on purpose, before or after the guess: stays hidden
+  for (const early of [true, false]) {
+    const state = new SwaparangState({ salt: "open-labels-3" });
+    if (early) encodeValue("gold", "QuasiIdentifier", state);
+    noteOpenLabels(state.vault, [summary, data]);
+    if (!early) encodeValue("gold", "QuasiIdentifier", state);
+    for (const t of [summary, data]) assert.ok((await new SwaparangEngine(state).cloakTable(t)).cloakedRows.every((r) => !Object.values(r).some((v) => /^gold$/i.test(String(v)))));
+  }
+});
+
+test("154. An attached sheet carries exact counts and sums over all its rows, in stand-ins, and they come back real", async () => {
+  const { columnTotals } = await import("../src/column-totals.js");
+  const { SwaparangEngine } = await import("../src/engine.js");
+  const { decodeText } = await import("../src/decoder.js");
+  const towns = ["Pune", "Pune", "Nagpur", "Jaipur"];
+  const rows = Array.from({ length: 1200 }, (_, i) => ({ Phone: `98${String(76000123 + i * 7919)}`, City: towns[i % 4], Plan: i % 3 ? "Silver" : i % 2 ? "Gold" : null, Balance: i % 2 ? 0.1 : 0.2, Pincode: "411001" }));
+  const state = new SwaparangState({ salt: "totals" });
+  const out = await new SwaparangEngine(state).cloakTable({ sheetName: "Members", headers: Object.keys(rows[0]), rows });
+  const text = columnTotals("Members", out.columns, out.cloakedRows);
+  const line = (h: string) => text.split("\n").find((l) => l.startsWith(`- ${h}:`)) ?? "";
+  assert.match(text, /over all 1200 rows/);
+  assert.ok(!/Pune|Nagpur|Jaipur|411001/.test(text) && !rows.some((r) => text.includes(r.Phone)));
+  assert.equal(line("Phone"), "");
+  assert.match(line("Plan"), /"Silver" = 800; "Gold" = 200; blank = 200/);
+  assert.match(line("Balance"), /sum 180, average 0\.15, lowest 0\.1, highest 0\.2, 1200 numbers/);
+  assert.ok(!line("Pincode").includes("sum"));
+  assert.match(decodeText(line("City"), state).restored, /"Pune" = 600; "Nagpur" = 300; "Jaipur" = 300/);
+  // a handful of rows needs none
+  assert.equal(columnTotals("Members", out.columns, out.cloakedRows.slice(0, 5)), "");
+});
+
+test("155. Eleven very different made-up datasets: private columns hidden, numbers and sums exact, every cell restored", async () => {
+  const { ingestAnyInput, serializeToCsv } = await import("../src/formats.js");
+  const { SwaparangEngine } = await import("../src/engine.js");
+  const { columnTotals } = await import("../src/column-totals.js");
+  const { decodeText } = await import("../src/decoder.js");
+  const pick=(a:any[],i:number)=>a[i%a.length];const F=["Asha","Ravi","Meera","Kiran","Divya","Arjun","Neha","Vikram"],S=["Nair","Rao","Iyer","Shah","Bose","Gill","Menon"],n=(i:number)=>pick(F,i*3+1)+" "+pick(S,i*5+(i>>3));
+  const E=["Hans Müller","Sophie Dubois","Liam O'Brien","Anna Schmidt","Carlos García","Emma Johnson"],d=(i:number)=>`2024-${String(i%12+1).padStart(2,"0")}-${String(i%28+1).padStart(2,"0")}`;
+  const N=240,mk=(f:(i:number)=>any)=>Array.from({length:N},(_,i)=>f(i));
+  // set: rows, columns that must be hidden, numeric columns that must stay exact
+  const sets: Record<string, [any[], string[], string[]]> = {
+  hospital:[mk(i=>({"MRN":"MRN"+(400100+i*13),"Patient Name":n(i),"DOB":d(i).replace("2024","19"+(50+i%40)),"Blood Group":pick(["A+","B+","O-","AB+"],i),"Ward":pick(["ICU","General","Maternity"],i),"Doctor":"Dr. "+n(i%9+40),"Bill Amount":(i*317.35+120).toFixed(2)})),["MRN","Patient Name","DOB","Doctor"],["Bill Amount"]],
+  payroll:[mk(i=>({"Emp ID":"E"+(1000+i),"Employee":n(i),"Email":`${n(i).toLowerCase().replace(" ",".")}${i}@corp-mail.in`,"PAN":"ABCP"+pick(["A","K","S"],i)+String(1000+i)+"Q","Department":pick(["Sales","HR","Finance","IT"],i),"Grade":pick(["G1","G2","G3"],i),"Leaves":i%22,"Attendance %":(80+i%20)/100})),["Employee","Email","PAN"],["Leaves","Attendance %"]],
+  logistics:[mk(i=>({"AWB No":String(70012345678+i*97),"Consignee":pick(["Apex Traders","Blue Mart, Pune","R.K. & Sons","Shree \"Om\" Stores"],i)+(i%30?"":" 2"),"Origin":pick(["Pune","Delhi","Kochi"],i),"Destination":pick(["Chennai","Surat","Indore","Nagpur"],i),"Weight kg":(i*0.37+0.5).toFixed(3),"Status":pick(["Delivered","In Transit","RTO"],i),"Charges":i*45+60})),[],["Weight kg","Charges"]],
+  school:[mk(i=>({"Roll":i+1,"Student":n(i),"Guardian Phone":"+91 9"+String(812345600+i*7717),"Class":pick(["VI-A","VII-B","X-C"],i),"Maths":i%101,"Science":(i*7)%101,"Result":i%5?"Pass":"Fail"})),["Student","Guardian Phone"],["Roll","Maths","Science"]],
+  shop:[mk(i=>({"Order ID":"ORD-"+(90000+i),"SKU":pick(["TSH-RED-M","MUG-01","CAP-BLK"],i),"Product":pick(["Red T-Shirt, M","Coffee Mug 12\"","Black Cap"],i),"Qty":i%6+1,"Unit Price":[499,249.5,199.99][i%3],"Discount":i%4?0:-25.5,"Rating":i%5+1,"Coupon":i%3?"":"SAVE10"})),[],["Qty","Discount","Rating"]],
+  bank:[mk(i=>({"Account No":String(50100012345000+i*7919),"IFSC":"HDFC000"+String(1000+i%9),"Customer":n(i),"Txn Date":d(i),"Narration":pick(["UPI payment","ATM withdrawal","Salary credit"],i),"Debit":i%2?(i*101.1).toFixed(2):"","Credit":i%2?"":(i*99.9).toFixed(2),"Balance":(1e7+i*1234.56).toFixed(2)})),["Account No","Customer"],["Debit","Credit","Balance"]],
+  europe:[mk(i=>({"Kunde":pick(E,i)+(i>60?"":""),"E-Mail":`kunde${i}@beispielfirma.de`,"IBAN":"DE"+String(10+i%80)+"50010517"+String(5407324000+i).padStart(10,"0"),"Land":pick(["Deutschland","France","España"],i),"Umsatz":(i*12.5).toFixed(2),"Status":pick(["aktiv","gekündigt"],i)})),["E-Mail","IBAN"],["Umsatz"]],
+  hindi:[mk(i=>({"नाम":pick(["राजेश शर्मा","सुनीता वर्मा","अमित कुमार","प्रिया सिंह"],i),"फोन":"98"+String(76543000+i*31),"शहर":pick(["पुणे","दिल्ली"],i),"राशि":i*250+10})),["नाम","फोन"],["राशि"]],
+  sensors:[mk(i=>({"Device":pick(["pump-1","pump-2","fan-7"],i),"Timestamp":1734500000+i*60,"Temp":(20+Math.sin(i)*5).toFixed(12),"Pressure":(-1)**i*i/1000,"Alarm":i%50?"no":"yes"})),[],["Timestamp","Temp","Pressure"]],
+  survey:[mk(i=>({"Respondent":i+1,"Q1 Overall":pick(["Very good","Good","Poor"],i),"Comment":pick(["Fast, friendly staff","Call me back please","Line one\nLine two","He said \"ok\""],i)+" "+i,"NPS":i%11,"Zip":String(10001+i*3)})),[],["NPS"]],
+  vague:[mk(i=>({"A":n(i),"B":"9"+String(812345600+i*7717),"C":pick(["yes","no"],i),"D":i*1.1,"Col5":"00"+String(1234+i)})),["A","B"],["D"]]};
+  const text = (v: unknown) => (v === null || v === undefined ? "" : String(v).trim());
+  // sent in a general form on purpose, one way
+  const oneWay = new Set(["DOB", "Unit Price"]);
+  for (const [name, [rows, hidden, numbers]] of Object.entries(sets)) {
+    const headers = Object.keys(rows[0]);
+    const [table] = await ingestAnyInput(serializeToCsv(headers, rows), `${name}.csv`);
+    const state = new SwaparangState({ salt: name });
+    const out = await new SwaparangEngine(state).cloakTable(table);
+    const sent = serializeToCsv(headers, out.cloakedRows);
+    const [back] = await ingestAnyInput(decodeText(sent, state, { allowHybridFuzzy: true, context: sent }).restored, "back.csv");
+    const totals = columnTotals(name, out.columns, out.cloakedRows);
+    assert.equal(back.rows.length, rows.length, name);
+    rows.forEach((r, i) => {
+      for (const h of headers) {
+        assert.equal(text(table.rows[i][h]), text(r[h]), `${name} ${h} read`);
+        if (hidden.includes(h)) assert.notEqual(text(out.cloakedRows[i][h]), text(r[h]), `${name} ${h} hidden`);
+        if (numbers.includes(h)) assert.equal(text(out.cloakedRows[i][h]), text(r[h]), `${name} ${h} exact`);
+        if (!oneWay.has(h)) assert.equal(text(back.rows[i][h]), text(r[h]), `${name} ${h} restored`);
+      }
+    });
+    for (const h of numbers) {
+      const line = totals.split("\n").find((l) => l.startsWith(`- ${h}: sum `)) ?? "";
+      const sum = rows.reduce((s, r) => s + Number(text(r[h]) || 0), 0);
+      assert.ok(line && Math.abs(Number(line.split("sum ")[1].split(",")[0]) - sum) <= Math.abs(sum) * 1e-9 + 1e-6, `${name} ${h} sum`);
+    }
+  }
+});

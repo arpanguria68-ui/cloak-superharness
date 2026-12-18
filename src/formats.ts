@@ -349,7 +349,8 @@ export async function ingestAnyInput(
 function normalizeExcelCell(val: ExcelJS.CellValue): CellValue {
   if (val === null || val === undefined) return null;
   if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") return val;
-  if (val instanceof Date) return val.toISOString().slice(0, 10);
+  // a time without a date is kept as a moment on Excel's day zero
+  if (val instanceof Date) return val.getTime() < Date.UTC(1900, 0, 1) ? val.toISOString().slice(11, 19) : val.toISOString().slice(0, 10);
   if (typeof val === "object") {
     if ("formula" in val && val.formula) {
       // the value Excel worked out, when the file has one; the formula itself only when it doesn't
@@ -478,7 +479,11 @@ export async function parseXlsxBuffer(buffer: Buffer): Promise<SheetTable[]> {
   }
 
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buffer as unknown as ArrayBuffer);
+  // Charts and pictures are not read, and exceljs fails on the whole file when another program drew them
+  // (openpyxl, LibreOffice): leave them out
+  const skip = async () => undefined;
+  Object.assign(wb.xlsx, { _processDrawingEntry: skip, _processDrawingRelsEntry: skip });
+  await wb.xlsx.load(buffer as unknown as ArrayBuffer, { ignoreNodes: ["drawing", "legacyDrawing", "picture"] } as never);
   const tables: SheetTable[] = [];
 
   for (const ws of wb.worksheets) {

@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { SwaparangState, hmacKey, NAME_PART, type VaultRecord } from "./cache.js";
 import { effectiveHandling } from "./compliance.js";
 import { ontology } from "./context.js";
+import { guessGivesWay, noteGuess } from "./open-labels.js";
 import { FakeContext, generateFakeForConcept, inferIndianStatePrefix, isNonIdentifyingEmailDomain } from "./fakes.js";
 import { breathe } from "./limits.js";
 import { asciiDigits, detectHindiAddresses, detectHindiNames, hasHindi, insideHindiWord, isHindiCommon, sharesHindiWord } from "./hindi.js";
@@ -25,6 +26,8 @@ export interface EncodeValueOpts {
   /** words of other real names in the same text, not yet in the vault: a person's stand-in never
    *  reuses one ("Neha Bose, Karan Mehra" made Karan "Neha Mukherjee") */
   avoidNameWords?: Iterable<string>;
+  /** hidden only because its column holds many different labels (open-labels.ts) */
+  guess?: boolean;
 }
 
 function hasUsableSubstringOverlap(real: string, fake: string): boolean {
@@ -180,6 +183,7 @@ export function encodeValue(
   if (handling === "suppress") return "[SUPPRESSED]";
 
   const existing = state.vault.getByReal(concept, real);
+  if (concept === "QuasiIdentifier") noteGuess(state.vault, real, !!opts?.guess, !existing);
   if (existing) return existing.fake;
 
   if (handling === "generalise") {
@@ -427,7 +431,7 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   // 1b. Replay every other value the vault already knows
   for (const rec of state.vault.findCandidateRealsForText(working)) {
     if (rec.real.length < 3 || rec.handling !== "replace" || rec.concept === NAME_PART) continue; // short names: 1c
-    if (!replayable(rec.real)) continue;
+    if (!replayable(rec.real) || guessGivesWay(state.vault, rec)) continue;
     const realLower = rec.real.toLowerCase();
     if (!workingLower.includes(realLower)) continue;
 
@@ -832,7 +836,7 @@ async function encodeLongText(text: string, state: SwaparangState, opts?: { iden
     for (const rec of state.vault.findCandidateRealsForText(out[i])) {
       const n = order.get(rec);
       if (n === undefined || n < knownAfter[i] || rec.handling !== "replace" || rec.real.length < 5 || rec.concept === "PersonName" || rec.concept === NAME_PART) continue;
-      if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real) || !replayable(rec.real)) continue;
+      if (!out[i].includes(rec.real) || state.vault.hasFake(rec.real) || !replayable(rec.real) || guessGivesWay(state.vault, rec)) continue;
       const parts = splitStandalone(out[i], rec.real);
       matchCount += parts.length - 1;
       out[i] = parts.join(rec.fake);

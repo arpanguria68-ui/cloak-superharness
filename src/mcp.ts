@@ -21,6 +21,7 @@ import type { TextModelSeeder } from "./text-model.js";
 import { activeProfiles, effectiveHandling, labelFor, summarise } from "./compliance.js";
 import { type ColumnClassifier, shapeOf, uncertainEvidence, verdictsToRules } from "./column-model.js";
 import { classifyColumns, ontology } from "./context.js";
+import { noteOpenLabels } from "./open-labels.js";
 import { SchemaStore, schemaFingerprint } from "./schema-store.js";
 import { sampleRows } from "./stream.js";
 import { ingestAnyInput, normalizeTableCells, serializeToCsv } from "./formats.js";
@@ -755,6 +756,7 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
     if (pre.report.blocked) throw new ToolError(`[Withheld by Swaparang guardrail: ${pre.report.blockedBy}]`);
 
     const parts: string[] = [];
+    noteOpenLabels(engine.state.vault, pre.tables);
     for (let i = 0; i < pre.tables.length; i++) {
       const t = pre.tables[i];
       let profiles = profilesFor(t);

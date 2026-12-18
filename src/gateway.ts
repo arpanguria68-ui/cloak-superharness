@@ -3,6 +3,8 @@ import express, { type Request, type Response } from "express";
 import { mountAnthropic } from "./anthropic.js";
 import { LoginThrottle } from "./auth.js";
 import { SwaparangState, hmacKey } from "./cache.js";
+import { columnTotals } from "./column-totals.js";
+import { noteOpenLabels } from "./open-labels.js";
 import { SwaparangEngine } from "./engine.js";
 import { decodeText } from "./decoder.js";
 import { checkReply, checkSummary, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
@@ -583,13 +585,17 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
         stages.imagesMs = Date.now() - t0;
       }
       const engine = new SwaparangEngine(state);
+      noteOpenLabels(state.vault, files.map((_, i) => pre.tables[i + 1]));
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         const out = await engine.cloakTable(pre.tables[i + 1]);
         const name = (await encodeText(f.filename, state)).cloaked;
         const cloakedCols = out.columns.filter((c) => c.action !== "ignore" && c.handling !== "passthrough").length;
         replaced += cloakedCols * out.cloakedRows.length;
-        f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows, f.table.rows.length));
+        const totals = columnTotals(f.table.sheetName, out.columns, out.cloakedRows);
+        // a sum is in no cell: without this the reply check could take a long one for a made-up phone number
+        for (const m of totals.matchAll(/\b(?:sum|average) (-?[\d.]+)/g)) for (const v of knownValues(m[1])) known.add(v);
+        f.set(renderTable(name, f.table.sheetName, out.columns.map((c) => c.name), out.cloakedRows, f.table.rows.length) + totals);
       }
 
       leave();
