@@ -85,10 +85,10 @@ export const isPlainWordUse = (real: string, written: string): boolean => /^\p{L
 const THING_ENDING = /(?:ing|tion|sion|ment|ness|ility|ality|ivity|ware|ology|graphy|ship|ance|ence|able|ible|ical|ised|ized|ated)$/i;
 
 const ONE = String.raw`\p{Lu}\p{Ll}[\p{Ll}\p{M}]*(?:['’-]\p{Lu}?\p{Ll}+)?`;
-const NAME = String.raw`${ONE}(?:[ \t]+(?:\p{Lu}\.[ \t]+)?${ONE}){0,2}`;
+const NAME = String.raw`${ONE}(?:[ \t]{1,8}(?:\p{Lu}\.[ \t]{1,8})?${ONE}){0,2}`;
 const MONTH = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?`;
 const DATE = new RegExp(
-  String.raw`^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?[ \t]+)?(?:\d{1,2}(?:st|nd|rd|th)?[ \t-]+${MONTH}[ \t,-]*\d{2,4}|${MONTH}[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|${MONTH}[ \t]+\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?:[ \t,]+\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]?[ap]m)?)?$`,
+  String.raw`^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?[ \t]{1,8})?(?:\d{1,2}(?:st|nd|rd|th)?[ \t-]+${MONTH}[ \t,-]*\d{2,4}|${MONTH}[ \t]{1,8}\d{1,2}(?:st|nd|rd|th)?,?[ \t]{1,8}\d{4}|${MONTH}[ \t]{1,8}\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?:[ \t,]+\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]?[ap]m)?)?$`,
   "i"
 );
 
@@ -97,22 +97,23 @@ const DID =
   "prepared|written|authored|reviewed|approved|compiled|created|submitted|signed|presented|edited|drafted|checked|verified|posted|sent|assigned|handled|requested|reported|completed|conducted|recorded|translated|issued|received|updated|modified|raised|owned|taken|noted|witnessed";
 const WHO =
   "(?:co-?)?authors?|presenters?|speakers?|reviewers?|editors?|assignees?|reporters?|interviewe[er]s?|attendees?|participants?|facilitators?|organi[sz]ers?|moderators?|translators?|signator(?:y|ies)|witness(?:es)?|approvers?|request[eo]rs?|point of contact|contact person|" +
-  "(?:full|first|last|given|customer|client|patient|employee|student|applicant|candidate|contact|member|borrower|nominee|guest)[ \\t]+name";
-const REGARDS = "(?:(?:best|kind|warm|warmest|many|with)[ \\t]+)*(?:regards|wishes|thanks)|thanks(?:[ \\t]+(?:(?:and|&)[ \\t]+regards|again|a lot))?|thank you|sincerely|cheers|cordially|respectfully|yours(?:[ \\t]+(?:truly|sincerely|faithfully))?";
+  "(?:full|first|last|given|customer|client|patient|employee|student|applicant|candidate|contact|member|borrower|nominee|guest)[ \\t]{1,8}name";
+const REGARDS = "(?:(?:best|kind|warm|warmest|many|with)[ \\t]{1,8}){0,4}(?:regards|wishes|thanks)|thanks(?:[ \\t]{1,8}(?:(?:and|&)[ \\t]{1,8}regards|again|a lot))?|thank you|sincerely|cheers|cordially|respectfully|yours(?:[ \\t]{1,8}(?:truly|sincerely|faithfully))?";
 /** Who a prompt says hello to */
 const ASSISTANTS = words("claude chatgpt gemini copilot siri alexa cortana bard grok llama mistral deepseek qwen perplexity assistant bot swaparang");
-const CLAUSE_END = /^(?:['’]s)?[ \t]*(?:$|[\r\n,.;:!?|·•)\]—–&]|-[ \t]|(?:and|on|at|for|from)\b)/;
-const LINE_END = /^[ \t]*(?:$|[\r\n,|·•])/;
+const CLAUSE_END = /^(?:['’]s)?[ \t]{0,8}(?:$|[\r\n,.;:!?|·•)\]—–&]|-[ \t]|(?:and|on|at|for|from)\b)/;
+const LINE_END = /^[ \t]{0,8}(?:$|[\r\n,|·•])/;
+// gaps are counted, never open-ended: a page of tabs must not be read over and over
 const CUES: Array<{ before: RegExp; after: RegExp; list?: boolean }> = [
-  { before: /(?:^|[\n>"“])[ \t]*(?:dear|hi|hello|hey|namaste|good (?:morning|afternoon|evening)),?[ \t]+/gi, after: /^[ \t]*(?:$|[\r\n,!.:—–-])/ },
-  { before: new RegExp(`\\b(?:${DID})[ \\t]+(?:by|to)[ \\t]*:?[ \\t]*`, "gi"), after: CLAUSE_END, list: true },
-  { before: /(?:^|\n)[ \t]*(?:by|—|–)[ \t]+/gi, after: LINE_END },
-  { before: new RegExp(`(?:^|[\\n|·•;,(])[ \\t*_]*(?:${WHO})[ \\t*_]*[:=][ \\t*_]*`, "gi"), after: /^/, list: true },
-  { before: new RegExp(`(?:^|\\n)[ \\t]*(?:${REGARDS})[ \\t]*[,.!-]?[ \\t]*\\r?\\n(?:[ \\t]*\\r?\\n){0,2}[ \\t]*`, "gi"), after: LINE_END }
+  { before: /(?:^|[\n>"“])[ \t]{0,40}(?:dear|hi|hello|hey|namaste|good (?:morning|afternoon|evening)),?[ \t]{1,8}/gi, after: /^[ \t]{0,8}(?:$|[\r\n,!.:—–-])/ },
+  { before: new RegExp(`\\b(?:${DID})[ \\t]{1,8}(?:by|to)[ \\t]{0,8}:?[ \\t]{0,8}`, "gi"), after: CLAUSE_END, list: true },
+  { before: /(?:^|\n)[ \t]{0,40}(?:by|—|–)[ \t]{1,8}/gi, after: LINE_END },
+  { before: new RegExp(`(?:^|[\\n|·•;,(])[ \\t*_]{0,8}(?:${WHO})[ \\t*_]{0,8}[:=][ \\t*_]{0,8}`, "gi"), after: /^/, list: true },
+  { before: new RegExp(`(?:^|\\n)[ \\t]{0,40}(?:${REGARDS})[ \\t]{0,8}[,.!-]?[ \\t]{0,8}\\r?\\n(?:[ \\t]{0,8}\\r?\\n){0,2}[ \\t]{0,8}`, "gi"), after: LINE_END }
 ];
 const NAME_HERE = new RegExp(NAME, "uy");
 const WHOLE_NAME = new RegExp(`^${NAME}$`, "u");
-const AND = /[ \t]*(?:,|&|\band\b)[ \t]*/y;
+const AND = /[ \t]{0,8}(?:,|&|\band\b)[ \t]{0,8}/y;
 
 /**
  * Names that only their place in the text gives away, for the rules that need a full or a listed name to

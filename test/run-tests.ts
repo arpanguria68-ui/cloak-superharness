@@ -8451,6 +8451,11 @@ test("159. A name alone is hidden where its place says it is one; roles, documen
   assert.equal((await encodeText("Dear Asha,\nthank you.", state)).cloaked, `Dear ${whole},\nthank you.`);
   const tanmay = (await encodeText("Prepared by Tanmay", state)).cloaked.replace("Prepared by ", "");
   assert.ok((await encodeText("What did Tanmay say?", state)).cloaked.includes(tanmay));
+  // a page of tabs is not read over and over
+  const { detectLoneNames } = await import("../src/plain-words.js");
+  const t0 = performance.now();
+  for (const gap of ["\t", " ", "\n\t"]) for (const start of ["\nthanks", "Ab", "prepared by", "\ndear"]) detectLoneNames(`${start}${gap.repeat(100_000)}Xy`);
+  assert.ok(performance.now() - t0 < 3000);
   // the cells of a sheet go the same way
   const sheet = { sheetName: "Deals", headers: ["Item", "Supplier", "Contact name", "Note"], rows: [
     { Item: "Steel", Supplier: "Northwind Forge Works", "Contact name": "Asha Kulkarni", Note: "Dec 12, 2026 · Arpan" },
