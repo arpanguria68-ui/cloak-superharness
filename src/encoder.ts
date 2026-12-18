@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { casedNames, openEscapes } from "./escapes.js";
 import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
 import { detectLoneNames, isPlainWordUse, namesNobody } from "./plain-words.js";
 import { escapeRegExp, pseudonymize, replaceStandalone, type Vault as OpenMasqVault } from "@openmasq/redact";
@@ -432,6 +433,25 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
     matches++;
   }
 
+  // 1a3. Known names in small or capital letters, where code compares without case ("asha" in name.lower()):
+  //      the stand-in is written the same way, so that the code still works when it comes back
+  const known = personNameParts(state);
+  if (known.map.size > 0) {
+    const cased = new Map<string, string>();
+    for (const [w, owners] of known.map) {
+      if (!workingLower.includes(w)) continue;
+      for (const o of owners) if (workingLower.includes(o.real.toLowerCase())) cased.set(o.real.toLowerCase(), o.fake);
+      const real = owners[0].real.trim().toLowerCase().split(/\s+/);
+      const fake = owners[0].fake.trim().split(/\s+/);
+      if (fake.length >= 2 && !isNameStopword(w)) cased.set(w, real[0] === w ? fake[0] : fake[fake.length - 1]);
+    }
+    for (const c of casedNames(working, cased)) {
+      if (overlapsClaimed(c.start, c.end)) continue;
+      claimed.push({ start: c.start, end: c.end, fake: c.text });
+      matches++;
+    }
+  }
+
   // 1b. Replay every other value the vault already knows
   for (const rec of state.vault.findCandidateRealsForText(working)) {
     if (rec.real.length < 3 || rec.handling !== "replace" || rec.concept === NAME_PART) continue; // short names: 1c
@@ -768,13 +788,14 @@ export async function encodeText(
   state: SwaparangState,
   opts?: { identitySeed?: string }
 ): Promise<{ cloaked: string; matchCount: number }> {
-  const shield = shieldMarkers(text);
+  const escapes = openEscapes(text);
+  const shield = shieldMarkers(escapes.text);
   shield.text = hideKnownFileNames(shield.text, state.vault, (fake) => `${MARK_OPEN}${markIndex(shield.markers.push(fake) - 1)}${MARK_CLOSE}`);
   // a saved vault is written once per text, not once per new value
   state.vault.beginBatch();
   try {
     const out = shield.text.length > SECTION * 1.5 ? await encodeLongText(shield.text, state, opts) : await encodeTextUnshielded(shield.text, state, opts);
-    return { cloaked: unshieldMarkers(hideKnownFileNames(out.cloaked, state.vault), shield.markers), matchCount: out.matchCount };
+    return { cloaked: escapes.close(unshieldMarkers(hideKnownFileNames(out.cloaked, state.vault), shield.markers)), matchCount: out.matchCount };
   } finally {
     state.vault.endBatch(true);
   }
@@ -906,7 +927,8 @@ export async function encodeTexts(
   items: Array<{ text: string; identitySeed?: string }>,
   state: SwaparangState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
-  const shields = items.map((it) => shieldMarkers(it.text));
+  const escapes = items.map((it) => openEscapes(it.text));
+  const shields = escapes.map((e) => shieldMarkers(e.text));
   state.vault.beginBatch();
   let out: Array<{ cloaked: string; matchCount: number }>;
   try {
@@ -914,7 +936,7 @@ export async function encodeTexts(
   } finally {
     state.vault.endBatch();
   }
-  return out.map((r, i) => ({ cloaked: unshieldMarkers(r.cloaked, shields[i].markers), matchCount: r.matchCount }));
+  return out.map((r, i) => ({ cloaked: escapes[i].close(unshieldMarkers(r.cloaked, shields[i].markers)), matchCount: r.matchCount }));
 }
 
 /** A name that one cell marks as one ("Thanks,\nIshani") is known before the first cell is cloaked: it is hidden in the cells above too */

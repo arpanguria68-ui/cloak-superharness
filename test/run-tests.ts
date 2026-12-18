@@ -8552,3 +8552,119 @@ test("163. A workbook that can't be opened: the sender is told so in plain words
   for (const bad of [good.subarray(0, good.length >> 1), Buffer.from("not a workbook"), Buffer.from("d0cf11e0a1b11ae1", "hex")])
     await assert.rejects(parseXlsxBuffer(bad), (e: Error) => e.name === "WorkbookError" && /damaged, incomplete or protected with a password/.test(e.message));
 });
+
+/** The gateway with a stand-in AI: `make` writes the reply from the request the AI got */
+async function echoGateway(run: (call: (messages: unknown[], stream?: boolean) => Promise<any>, ai: { seen: any; make: (seen: any) => any; chunks?: any[] }) => Promise<void>) {
+  const ai: { seen: any; make: (seen: any) => any; chunks?: any[] } = { seen: null, make: () => ({ role: "assistant", content: "ok" }) };
+  const up = http.createServer((q, r) => {
+    let d = "";
+    q.on("data", (c) => (d += c));
+    q.on("end", () => {
+      ai.seen = JSON.parse(d);
+      if (!ai.seen.stream) return void r.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, message: ai.make(ai.seen) }] }));
+      r.setHeader("content-type", "text/event-stream");
+      for (const c of ai.make(ai.seen)) r.write(`data: ${JSON.stringify({ id: "x", choices: [{ index: 0, ...c }] })}\n\n`);
+      r.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((r) => up.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "echo", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null } as any);
+  const sv = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => sv.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(sv.address() as any).port}`;
+  const post = (u: string, b: unknown, k?: string) => fetch(base + u, { method: "POST", headers: { "content-type": "application/json", ...(k ? { authorization: `Bearer ${k}` } : {}) }, body: JSON.stringify(b) });
+  try {
+    const c = (await (await post("/api/gateway/connections", { kind: "custom", name: "a", baseUrl: `http://127.0.0.1:${(up.address() as any).port}/v1`, defaultModel: "m" })).json()) as any;
+    const key = ((await (await post("/api/gateway/keys", { name: "k", connectionId: c.connection.id })).json()) as any).secret;
+    await run(async (messages, stream) => {
+      const r = await post("/v1/chat/completions", { model: "m", messages, ...(stream ? { stream: true } : {}) }, key);
+      assert.equal(r.status, 200);
+      if (!stream) return ((await r.json()) as any).choices[0].message;
+      return (await r.text()).split("\n\n").filter((e) => e.startsWith("data: {")).map((e) => JSON.parse(e.slice(6)).choices[0]);
+    }, ai);
+  } finally {
+    sv.close();
+    up.close();
+  }
+}
+
+test("164. An AI's reasoning sent back by the app is masked like the rest, and arrives whole", async () => {
+  await echoGateway(async (call, ai) => {
+    const user = { role: "user", content: "Patient Name: Farah Pillai\nPhone: 9845012377\nEmail: farah.pillai@corp-mail.in" };
+    const thought = "Farah Pillai can be reached on 9845012377 or farah.pillai@corp-mail.in";
+    for (const extra of [{ reasoning_content: thought }, { reasoning: thought }, { reasoning_text: thought }, { thinking: thought }, { refusal: thought }, { reasoning_details: [{ type: "reasoning.text", text: thought }, { type: "reasoning.encrypted", data: "b3BhcXVl" }] }, { function_call: { name: "note", arguments: JSON.stringify({ text: thought }) } }]) {
+      await call([user, { role: "assistant", content: "Noted.", ...extra }, { role: "user", content: "Go on" }]);
+      const sent = JSON.stringify(ai.seen);
+      for (const v of ["Farah", "Pillai", "9845012377", "farah.pillai"]) assert.ok(!sent.includes(v), `${Object.keys(extra)[0]}: ${v}`);
+      if ("reasoning_details" in extra) assert.ok(sent.includes("b3BhcXVl"));
+    }
+    // streamed: the end of the reasoning is held back while it may be half a stand-in, then sent before the answer
+    for (const last of [{ content: "Done." }, { tool_calls: [{ index: 0, id: "t", type: "function", function: { name: "f", arguments: "{}" } }] }, null]) {
+      ai.make = (seen) => {
+        const name = /Patient Name: (.+)/.exec(JSON.stringify(seen.messages).replace(/\\n/g, "\n"))![1];
+        const words = `I should look up ${name}`.split(/(?<= )/);
+        return [...words.map((w) => ({ delta: { reasoning_content: w } })), ...(last ? [{ delta: last }, { delta: {}, finish_reason: "stop" }] : [])];
+      };
+      const out = await call([user], true);
+      assert.equal(out.map((c: any) => c.delta.reasoning_content ?? "").join(""), "I should look up Farah Pillai");
+      const answer = out.findIndex((c: any) => c.delta.content || c.delta.tool_calls);
+      if (last) assert.ok(answer > out.findLastIndex((c: any) => c.delta.reasoning_content), "reasoning first");
+    }
+  });
+});
+
+test("165. Stand-ins in the AI's code come back after \\n and in small letters, and are masked again in the next step", async () => {
+  await echoGateway(async (call, ai) => {
+    const user = { role: "user", content: "Patient Name: Farah Pillai\nPhone: 9845012377\nFind the patient in visits.csv" };
+    ai.make = (seen) => {
+      const name = /Patient Name: (.+)/.exec(seen.messages.map((m: any) => m.content).join("\n"))![1];
+      const [first] = name.split(" ");
+      const code = [`print("\\n${name} rows")`, `print("\\t${first}:", n)`, `print("\\x1b[1m${name}")`, `a = df[df.name.str.lower() == "${name.toLowerCase()}"]`, `b = "${first.toLowerCase()}" in n.casefold()`, `${first.toLowerCase()}_rows = []`].join("\n");
+      return { role: "assistant", content: null, tool_calls: [{ id: "t", type: "function", function: { name: "run", arguments: JSON.stringify({ code }) } }] };
+    };
+    const reply = await call([user]);
+    const code = JSON.parse(reply.tool_calls[0].function.arguments).code.split("\n");
+    assert.deepEqual(code.slice(0, 5), ['print("\\nFarah Pillai rows")', 'print("\\tFarah:", n)', 'print("\\x1b[1mFarah Pillai")', 'a = df[df.name.str.lower() == "farah pillai"]', 'b = "farah" in n.casefold()']);
+    assert.match(code[5], /^[a-z]+_rows = \[\]$/);
+    assert.ok(!code[5].startsWith("farah"), "a variable keeps the name the code gave it");
+    await call([user, reply, { role: "tool", tool_call_id: "t", content: "'visit\\nFarah Pillai\\n9845012377'" }]);
+    const sent = JSON.stringify(ai.seen);
+    for (const v of ["Farah", "farah", "Pillai", "pillai", "9845012377"]) assert.ok(!sent.includes(v), v);
+    // the AI runs its earlier code again: it comes back as it was
+    ai.make = (seen) => ({ role: "assistant", content: null, tool_calls: seen.messages.find((m: any) => m.tool_calls).tool_calls });
+    // (the lone "Farah" may come back in full: a variable here is spelled like its stand-in)
+    const lines = (c: string[]) => c.filter((_, i) => i !== 1);
+    assert.deepEqual(lines(JSON.parse((await call([user, reply, { role: "tool", tool_call_id: "t", content: "ok" }])).tool_calls[0].function.arguments).code.split("\n")), lines(code));
+  });
+  // values first met right after an escape, and folders that only look like one
+  const state = new SwaparangState({ salt: "esc" });
+  const out = (await encodeText("'ok\\n9845012377\\nDr. Farah Pillai\\tC:\\\\x'", state)).cloaked;
+  assert.ok(!/9845012377|Farah|Pillai/.test(out) && !out.includes("\u2028"), out);
+  assert.equal(decodeText(out, state).restored, "'ok\\n9845012377\\nDr. Farah Pillai\\tC:\\\\x'");
+});
+
+test("166. Rows printed as lists keep their labels, brackets and quotes; a list in a line is no table", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const rows = [["Asha Menon", "9845012377", null, true], ["Tarun Bose", "9845012378", 4.5, false], ["Farah Pillai", "9845012379", 12, true]];
+  for (const label of [(i: number) => `row ${i + 1}: `, (i: number) => `${i} `, (i: number) => `Record #${i}: `, () => ""]) {
+    const state = new SwaparangState({ salt: "rows" });
+    const text = [["Employee Name", "Phone", "Score", "Active"], ...rows].map((r, i) => label(i) + JSON.stringify(r)).join("\n");
+    const { cloaked } = await encodeWithTables(text, state);
+    const lines = cloaked.split("\n");
+    lines.forEach((l, i) => {
+      assert.ok(l.startsWith(label(i) + "["), l);
+      const cells = JSON.parse(l.slice(label(i).length));
+      if (i) assert.deepEqual(cells.slice(2), rows[i - 1].slice(2));
+    });
+    assert.ok(!/Asha|Tarun|Farah|98450123/.test(cloaked), cloaked);
+    assert.deepEqual(decodeText(cloaked, state).restored.split("\n").map((l, i) => JSON.parse(l.slice(label(i).length)))[3], rows[2]);
+  }
+  // a name before the list is no label, and a list inside a cell is masked too
+  const state = new SwaparangState({ salt: "rows" });
+  const nested = (await encodeWithTables(`1: ["Asha Menon", ["9845012377", "x"]]\n2: ["Tarun Bose", ["9845012378", "y"]]`, state)).cloaked;
+  assert.ok(!/Asha|Tarun|98450123/.test(nested), nested);
+  for (const l of nested.split("\n")) JSON.parse(l.slice(3));
+  // what pandas prints about a sheet: same number of commas, but no table
+  const about = "columns: ['Order', 'Client Name', 'Phone', 'Email', 'Town']\ndtypes: {'Order': 'object', 'Client Name': 'object', 'Phone': 'object', 'Email': 'object', 'Town': 'object'}\nempty: {'Order': 0, 'Client Name': 0, 'Phone': 0, 'Email': 0, 'Town': 0}";
+  assert.equal((await encodeWithTables(about, new SwaparangState({ salt: "rows" }))).cloaked, about);
+});

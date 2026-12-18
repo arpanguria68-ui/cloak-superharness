@@ -182,20 +182,20 @@ async function mapStrings(v: unknown, fn: (s: string) => Promise<string> | strin
   return v;
 }
 
-function decodeDeep(v: unknown, state: SwaparangState): unknown {
-  if (typeof v === "string") return decodeText(v, state).restored;
-  if (Array.isArray(v)) return v.map((x) => decodeDeep(x, state));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decodeDeep(x, state)]));
+function decodeDeep(v: unknown, decode: (s: string) => string): unknown {
+  if (typeof v === "string") return decode(v);
+  if (Array.isArray(v)) return v.map((x) => decodeDeep(x, decode));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decodeDeep(x, decode)]));
   return v;
 }
 
 /** Decode a complete JSON text (tool input) structurally, so a restored value can't break the JSON */
-function decodeJsonText(json: string, state: SwaparangState): string {
+function decodeJsonText(json: string, decode: (s: string) => string): string {
   if (!json.trim()) return json;
   try {
-    return JSON.stringify(decodeDeep(JSON.parse(json), state));
+    return JSON.stringify(decodeDeep(JSON.parse(json), decode));
   } catch {
-    return decodeText(json, state).restored;
+    return decode(json);
   }
 }
 
@@ -602,7 +602,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         }
         for (const b of (msg.content as Block[] | undefined) ?? []) {
           if (b.type === "text" && typeof b.text === "string") b.text = guardResponse(decodeChecked(b.text), prep.rules).text + noteNow();
-          else if (b.type === "tool_use") b.input = fixCommand(String(b.name ?? ""), decodeDeep(b.input, state));
+          else if (b.type === "tool_use") b.input = fixCommand(String(b.name ?? ""), decodeDeep(b.input, decodeOut));
         }
         res.setHeader("x-swaparang-reply-check", checkSummary(checks));
         ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: prep.replaced, ms: Date.now() - started, stream });
@@ -658,7 +658,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
                 const rest = decoderFor(index).flush() + noteNow();
                 if (rest) send("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: rest } });
               } else if (toolJson.has(index)) {
-                send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: fixCommand(toolNames.get(index), decodeJsonText(toolJson.get(index)!, state)) } });
+                send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: fixCommand(toolNames.get(index), decodeJsonText(toolJson.get(index)!, decodeOut)) } });
                 toolJson.delete(index);
               }
               send(ev.event, data);
@@ -718,7 +718,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
           closeText();
           for (const t of tools.values()) {
             send("content_block_start", { type: "content_block_start", index: t.index, content_block: { type: "tool_use", id: t.id, name: t.name, input: {} } });
-            send("content_block_delta", { type: "content_block_delta", index: t.index, delta: { type: "input_json_delta", partial_json: fixCommand(t.name, decodeJsonText(t.args || "{}", state)) } });
+            send("content_block_delta", { type: "content_block_delta", index: t.index, delta: { type: "input_json_delta", partial_json: fixCommand(t.name, decodeJsonText(t.args || "{}", decodeOut)) } });
             send("content_block_stop", { type: "content_block_stop", index: t.index });
           }
           if (tools.size && stopReason === "end_turn") stopReason = "tool_use";

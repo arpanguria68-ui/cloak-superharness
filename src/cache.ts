@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { withoutEscapes } from "./escapes.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -29,7 +30,14 @@ export function stripDigitsPunct(token: string): string {
 }
 
 /** The words and numbers of three characters or more that values are looked up by */
-export const valueTokens = (text: string): string[] => extractAlnumTokens(text);
+export const valueTokens = (text: string): string[] => tokensInText(text);
+
+/** Words of a text to look values up by; "Asha" is found in the code text "\\nAsha" too */
+function tokensInText(text: string): string[] {
+  const toks = extractAlnumTokens(text);
+  const plain = withoutEscapes(text);
+  return plain === text ? toks : toks.concat(extractAlnumTokens(plain));
+}
 
 function extractAlnumTokens(text: string): string[] {
   return text.toLowerCase().match(/[a-z0-9]{3,}|[\u0900-\u0963\u0970-\u097F]{3,}/g) ?? [];
@@ -227,7 +235,7 @@ export class Vault {
     if (this.realToRecord.size <= 64) {
       return this.allRealsLongestFirst();
     }
-    const toks = extractAlnumTokens(text);
+    const toks = tokensInText(text);
     const seen = new Set<VaultRecord>();
     for (const r of this.realTokenFallback) seen.add(r);
     for (const tok of toks) {
@@ -244,7 +252,7 @@ export class Vault {
     if (this.fakeToRecord.size <= 64) {
       return this.allFakesLongestFirst();
     }
-    const toks = extractAlnumTokens(text);
+    const toks = tokensInText(text);
     const seen = new Set<VaultRecord>();
     for (const r of this.fakeTokenFallback) seen.add(r);
     for (const tok of toks) {
