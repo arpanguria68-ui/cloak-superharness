@@ -220,9 +220,8 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
               else if (holder.image_url) holder.image_url.url = u;
             },
             toText: (text) => {
-              for (const k of Object.keys(holder)) delete (holder as Record<string, unknown>)[k];
-              holder.type = t === "input_image" ? "input_text" : "text";
-              holder.text = text;
+              // the picture goes: a fresh text part takes its place
+              m.content = (m.content as ContentPart[]).map((x) => (x === part ? { type: t === "input_image" ? "input_text" : "text", text } : x));
             }
           });
         } else if (typeof t === "string" && /audio|video|image|media|file|document/i.test(t)) {

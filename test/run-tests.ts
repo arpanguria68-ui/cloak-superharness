@@ -5158,6 +5158,17 @@ test("91. Documents in images: the type is worked out from the OCR text, and eac
     assert.equal((await json("POST", "/v1/chat/completions", withImage("STATEMENT"), key)).status, 200);
     sent = received.at(-1)!;
     assert.ok(!sent.includes("image_url") && !sent.includes("PAINTED"), "no picture");
+    // a sheet attached next to a picture that goes as text is still masked
+    const both = withImage("STATEMENT");
+    (both.messages[0].content as unknown[]).push({ type: "file", file: { filename: "s.csv", file_data: `data:text/csv;base64,${Buffer.from("Customer,Mobile\nAsha Kulkarni,9845012345\nRohan Mehta,9822011223\n").toString("base64")}` } });
+    const n0 = received.length;
+    assert.equal((await json("POST", "/v1/chat/completions", both, key)).status, 200);
+    const sentBoth = received.at(-1)!;
+    assert.equal(received.length, n0 + 1);
+    assert.ok(!sentBoth.includes("image_url"), "picture went as text");
+    assert.ok(!sentBoth.includes("file_data"), "raw sheet not sent");
+    assert.ok(!/9845012345|9822011223|Kulkarni|Mehta/.test(sentBoth), "sheet masked beside a text-only picture");
+    assert.ok(sentBoth.includes("Mobile"), "masked sheet is there");
     assert.match(sent, /Only its text was shared/);
     assert.match(sent, /Statement of Account/);
     assert.ok(!sent.includes("Rohan") && !sent.includes("50100234567891"));
