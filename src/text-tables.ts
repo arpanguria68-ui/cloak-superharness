@@ -15,6 +15,8 @@ import { detectHindiNames } from "./hindi.js";
 import { detectPersonNames } from "./names.js";
 import { SwaparangEngine } from "./engine.js";
 import type { ColumnRule, Row } from "./types.js";
+import { valueRules } from "./column-values.js";
+export { valueRules };
 
 type Cell = string;
 export interface FoundTable {
@@ -510,13 +512,6 @@ const FILE_LIKE = /\S\.[A-Za-z0-9]{2,5}$/;
 const notNameLike = (v: string) =>
   FILE_LIKE.test(v) || /[\d\\/:@_=]/.test(v) || (/^\p{Ll}/u.test(v) && !detectPersonNames(v).length && !detectHindiNames(v).length);
 
-/** A long number of its own (an account) or a code with one (LN0098812345, P-70000), not a date or an amount */
-const idLike = (v: string) => {
-  const t = v.replace(/[\s-]/g, "");
-  return (/^\d{9,}$/.test(t) || /^[A-Za-z]{1,5}\/?\d{4,}$/.test(t)) && !/^\d{4}-\d{2}-\d{2}/.test(v);
-};
-/** The whole value is a person's name to the name detectors */
-const wholeName = (v: string) => [...detectPersonNames(v), ...detectHindiNames(v)].some((h) => h.match.length >= v.length - 1);
 
 /** Types whose values are words only */
 const LETTERS_ONLY = new Set(["PersonName", "City", "State", "Country"]);
@@ -567,17 +562,12 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
   const rows: Row[] = t.rows.map((r) => Object.fromEntries(headers.map((h, k) => [h, skip(r[k] ?? "", k) ? null : (r[k] ?? "").trim()])));
   const engine = new SwaparangEngine(state);
   const table = { sheetName: "printed table", headers, rows };
-  // what the values say, for columns the header doesn't place with confidence
-  const columnRules: Record<string, ColumnRule> = {};
-  profiles.forEach((p, k) => {
-    // unsure, or only "some identifying value" (many distinct values): the values can say more
-    if ((p.action !== "ignore" && p.concept !== "QuasiIdentifier") || notNames.has(k)) return;
-    const vals = t.rows.map((r) => (r[k] ?? "").trim()).filter((v) => v && !EMPTY.test(v));
-    if (vals.length < 2) return;
-    const share = (f: (v: string) => boolean) => vals.filter(f).length / vals.length;
-    if (share(idLike) >= 0.9 && new Set(vals).size >= vals.length * 0.9) columnRules[headers[k]] = { action: "cloak", concept: "RecordId", source: "model" };
-    else if (share(wholeName) >= 0.6) columnRules[headers[k]] = { action: "cloak", concept: "PersonName", source: "model" };
-  });
+  const columnRules: Record<string, ColumnRule> = valueRules(
+    headers,
+    headers.map((_, k) => t.rows.map((r) => r[k] ?? "")),
+    profiles,
+    notNames
+  );
   let out = await engine.cloakTable(table, { columnRules });
   const ruled = Object.keys(columnRules).length;
   // A column the classifier couldn't place, where most cells turned out to be one kind of value as a whole

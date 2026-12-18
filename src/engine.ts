@@ -2,6 +2,7 @@
 import { SwaparangState, NAME_PART } from "./cache.js";
 import { classifyColumns, ontology } from "./context.js";
 import { encodePayload, encodeTexts, encodeValue, replayable } from "./encoder.js";
+import { valueRules } from "./column-values.js";
 import { effectiveHandling } from "./compliance.js";
 import { inferIndianStatePrefix } from "./fakes.js";
 import { generaliseValue } from "./identifiers.js";
@@ -67,7 +68,12 @@ export class SwaparangEngine {
     const columns = classifyColumns(table.headers, sample, {
       enableHybridSemantic: opts?.enableHybridSemantic ?? false
     });
-    const rules = new Map(Object.entries(opts?.columnRules ?? {})); // a Map: a column may be called "constructor"
+    // plain numbers under a header nobody placed (counts, amounts) stay numbers, not PIN-code stand-ins.
+    // Only "keep": the engine works out identifier types itself further on. A person's or the policy's rule wins.
+    const byValue = Object.fromEntries(
+      Object.entries(valueRules(table.headers, table.headers.map((h) => sample.map((r) => r[h])), columns)).filter(([, r]) => r.action === "keep")
+    );
+    const rules = new Map(Object.entries({ ...byValue, ...(opts?.columnRules ?? {}) })); // a Map: a column may be called "constructor"
     for (const c of columns) {
       const r = rules.get(c.name);
       if (r) applyRuleToProfile(c, r);

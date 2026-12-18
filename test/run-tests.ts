@@ -7436,3 +7436,210 @@ test("140. A remembered PIN code doesn't change an amount that happens to have t
   assert.ok(!later.includes("50100234567812") && !later.includes("30987654321"), later);
   assert.ok(later.includes(",4500") && later.includes(",880"));
 });
+
+test("141. Untidy workbooks: a merged title, group labels over the headers, formulas, vague columns and long numbers in notes", async () => {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  // a title merged across the row above the real headers
+  const a = wb.addWorksheet("Balances");
+  a.getCell("A1").value = "Q4 balances - confidential";
+  a.mergeCells("A1:D1");
+  a.addRow([]);
+  a.addRow(["Customer", "Mobile", "Balance", "Line Total"]);
+  a.addRow(["Asha Menon", "9845012345", 880000, { formula: "C4*2", result: 1760000 }]);
+  a.addRow(["Vikram Rao", "9123456780", 120000, { formula: "C5*2", result: 240000 }]);
+  // group labels merged over the column names
+  const b = wb.addWorksheet("Clients");
+  b.addRow(["", "Customer", "", "Money"]);
+  b.mergeCells("B1:C1");
+  b.addRow(["ID", "First Name", "Last Name", "Loan Amount"]);
+  b.addRow(["CL-1", "Asha", "Menon", 50000]);
+  b.addRow(["CL-2", "Vikram", "Rao", 75000]);
+  const sheets = await parseXlsxBuffer(Buffer.from(await wb.xlsx.writeBuffer()));
+  const bal = sheets.find((t) => t.sheetName === "Balances")!;
+  assert.deepEqual(bal.headers, ["Customer", "Mobile", "Balance", "Line Total"]);
+  assert.equal(bal.rows[0]["Line Total"], 1760000, "a formula gives the value Excel worked out");
+  const cli = sheets.find((t) => t.sheetName === "Clients")!;
+  assert.deepEqual(cli.headers, ["ID", "First Name", "Last Name", "Loan Amount"]);
+
+  // a column of plain numbers under a header nobody recognises keeps its numbers (no PIN-code stand-ins)
+  const st = new SwaparangState({ salt: "t141" });
+  const out = await new SwaparangEngine(st).cloakTable({ sheetName: "x", headers: ["Agent", "Qty", "Zzq"], rows: [
+    { Agent: "Asha Menon", Qty: 3, Zzq: 880000 }, { Agent: "Vikram Rao", Qty: 5, Zzq: 120500 }, { Agent: "Neel Khan", Qty: 2, Zzq: 455000 }
+  ] });
+  assert.deepEqual(out.cloakedRows.map((r) => r.Zzq), [880000, 120500, 455000]);
+  assert.ok(!JSON.stringify(out.cloakedRows).includes("Asha Menon"));
+
+  // an account number in free text is hidden whole, not as a phone number inside it; a millisecond time stays
+  const t = (await encodeText("NEFT to Om Goyal ref 48249161737430 at 1765432100000", st)).cloaked;
+  assert.ok(!t.includes("48249161737430") && !t.includes("+91"), t);
+  assert.ok(t.includes("1765432100000"), t);
+  assert.ok(decodeText(t, st).restored.includes("48249161737430"));
+});
+
+test("142. Harness flow: a prompt naming a person and a sheet printed by a tool; the AI finds the person by stand-in, looks up rows past the sample, and the answer comes back real", async () => {
+  const names = ["Aarav Sharma", "Ishita Iyer", "Kabir Khan", "Meher Das", "Rohan Patil", "Ananya Reddy", "Vihaan Bose", "Diya Menon", "Sara Gill", "Neel Thomas"];
+  const rows = Array.from({ length: 80 }, (_, i) => ({ Customer: `${names[i % 10].split(" ")[0]} ${names[(i * 3 + 1) % 10].split(" ")[1]}`, Mobile: String(7000000011 + i * 3613), Account: String(300000000017 + i * 7919), City: ["Pune", "Delhi"][i % 2], Balance: (i + 1) * 1000 }));
+  rows[70] = { Customer: "Asha Kulkarni", Mobile: "9845012345", Account: "50100234567812", City: "Pune", Balance: 880000 };
+  const print = (rs: Array<typeof rows[number] & { i?: number }>) => {
+    const h = ["Customer", "Mobile", "Account", "City", "Balance"] as const;
+    const w = h.map((k) => Math.max(k.length, ...rs.map((r) => String(r[k]).length)));
+    const ix = Math.max(...rs.map((r, i) => String(r.i ?? i).length));
+    return [" ".repeat(ix) + "  " + h.map((k, j) => k.padStart(w[j])).join("  "), ...rs.map((r, i) => String(r.i ?? i).padEnd(ix) + "  " + h.map((k, j) => String(r[k]).padStart(w[j])).join("  "))].join("\n");
+  };
+  const seen: Array<{ messages: Array<{ role: string; content: string | null }> }> = [];
+  // a stand-in AI that does what a model does: looks the asked-for person up in what it was sent
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      seen.push(body);
+      const msgs = body.messages as Array<{ role: string; content: string | null }>;
+      const ask = msgs.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+      const who = ask.match(/details of (.+?)(?: from |[?.,]|$)/m)?.[1].trim() ?? "";
+      const line = msgs.filter((m) => m.role === "tool").map((m) => String(m.content)).join("\n").split("\n").find((l) => who && l.includes(who));
+      const message = line
+        ? { role: "assistant", content: `Found ${who}: ${line.trim().split(/\s{2,}/).join(" | ")}` }
+        : { role: "assistant", content: null, tool_calls: [{ id: "q" + msgs.length, type: "function", function: { name: "python", arguments: JSON.stringify({ code: `print(df[df['Customer']=="${who}"].to_string())` }) } }] };
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: line ? "stop" : "tool_calls", message }] }));
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "harness-flow", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  const secrets = [...new Set(rows.flatMap((r) => [r.Customer, r.Mobile, r.Account]))];
+  const sentReal = () => {
+    const s = JSON.stringify(seen.at(-1));
+    return secrets.filter((v) => new RegExp(`(?<![\\p{L}\\d])${v}(?![\\p{L}\\d])`, "u").test(s));
+  };
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "harness", connectionId: con.connection.id })).json()).secret;
+    const ask = async (prompt: string, firstPrint: string) => {
+      const msgs: unknown[] = [
+        { role: "user", content: prompt },
+        { role: "assistant", content: null, tool_calls: [{ id: "r1", type: "function", function: { name: "python", arguments: JSON.stringify({ code: "df=pd.read_excel('customers.xlsx');print(df.to_string())" }) } }] },
+        { role: "tool", tool_call_id: "r1", content: firstPrint }
+      ];
+      for (let turn = 0; turn < 4; turn++) {
+        const r = await post("/v1/chat/completions", { model: "m", messages: msgs }, key);
+        assert.equal(r.status, 200);
+        assert.deepEqual(sentReal(), [], "nothing private reaches the AI service");
+        const m = (await r.json()).choices[0].message;
+        if (!m.tool_calls) return String(m.content);
+        // the harness runs the lookup the AI asked for, on the real file: the stand-in in it was put back
+        const code = JSON.parse(m.tool_calls[0].function.arguments).code as string;
+        const name = code.match(/=="([^"]+)"/)?.[1];
+        const hit = rows.map((x, i) => ({ ...x, i })).filter((x) => x.Customer === name);
+        msgs.push(m, { role: "tool", tool_call_id: m.tool_calls[0].id, content: hit.length ? print(hit) : "Empty DataFrame" });
+      }
+      return "";
+    };
+    const real = ["Asha Kulkarni", "9845012345", "50100234567812", "880000"];
+    // in the rows the AI is sent
+    let answer = await ask("Find details of Asha Kulkarni from customers.xlsx", print([rows[70], ...rows.slice(0, 30)]));
+    assert.ok(real.every((v) => answer.includes(v)), answer);
+    // past the sample: the AI asks for a lookup by stand-in, the harness runs it with the real name
+    answer = await ask("Find details of Asha Kulkarni.", print(rows));
+    assert.ok(real.every((v) => answer.includes(v)), answer);
+    // the first name alone finds the same person
+    answer = await ask("Find details of Asha.", print([rows[70], ...rows.slice(0, 10)]));
+    assert.ok(real.every((v) => answer.includes(v)), answer);
+    assert.ok(!answer.includes("Swaparang check"), "a right answer gets no warning");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
+
+test("143. Reply check: stand-ins left in a reply are put back, and numbers the AI made up are flagged, not passed off as the person's", async () => {
+  const { checkReply, knownValues, inventedNote, checkSummary } = await import("../src/reply-check.js");
+  const st = new SwaparangState({ salt: "reply-check" });
+  const sent = "Customer,Mobile,Account\nAsha Kulkarni,9845012345,50100234567812\nTotal 880000 on 2026-11-02";
+  const masked = (await encodeText(sent, st)).cloaked;
+  const fakeName = st.vault.allRecords().find((r) => r.real === "Asha Kulkarni")!.fake;
+  const known = knownValues(sent);
+  // a stand-in still there after decoding is put back
+  let r = checkReply(`Call ${fakeName} today.`, st, known);
+  assert.equal(r.text, "Call Asha Kulkarni today.");
+  assert.equal(r.check.fixed, 1);
+  // real values, amounts, dates, times, example addresses and code are fine
+  r = checkReply("Asha Kulkarni, +91 98450 12345, account 50100234567812, balance 880000, at 1765432100000. Mail test@example.com", st, known);
+  assert.deepEqual(r.check, { fixed: 0, invented: [] }, JSON.stringify(r.check));
+  // a phone and an account the AI made up
+  r = checkReply("Her other number is 9123987650 and her savings account 60200111122223333.", st, known);
+  assert.deepEqual(r.check.invented.map((x) => x.value).sort(), ["60200111122223333", "9123987650"]);
+  assert.match(inventedNote(r.check), /9123987650.*not in the data you sent/);
+  assert.equal(inventedNote(r.check, { SWAPARANG_REPLY_NOTE: "off" }), "");
+  assert.equal(checkSummary([r.check]), "fixed=0; not-in-data=2");
+  assert.ok(masked.length > 0);
+
+  // through the gateway, normal and streamed replies
+  let reply = "";
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      const body = JSON.parse(raw);
+      const tool = String(body.messages.find((m: { role: string }) => m.role === "tool")?.content ?? "");
+      const row = tool.split("\n")[1].split(",");
+      reply = `${row[0]} is on ${row[1]}. Also try 9123987650.`;
+      if (!body.stream) {
+        res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: reply } }] }));
+        return;
+      }
+      res.setHeader("content-type", "text/event-stream");
+      const half = Math.floor(reply.length / 2);
+      for (const part of [reply.slice(0, half), reply.slice(half)]) res.write(`data: ${JSON.stringify({ id: "x", choices: [{ index: 0, delta: { content: part }, finish_reason: null }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ id: "x", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+      res.end();
+    });
+  });
+  await new Promise<void>((ok) => upstream.listen(0, "127.0.0.1", () => ok()));
+  const { app } = createApp({ auth: "off", salt: "reply-check-gw", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((ok) => server.once("listening", () => ok()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, apiKey: "k", defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "harness", connectionId: con.connection.id })).json()).secret;
+    const messages = [
+      { role: "user", content: "What is Asha Kulkarni's mobile?" },
+      { role: "assistant", content: null, tool_calls: [{ id: "r1", type: "function", function: { name: "python", arguments: "{\"code\":\"print(df.to_csv())\"}" } }] },
+      { role: "tool", tool_call_id: "r1", content: "Customer,Mobile,City\nAsha Kulkarni,9845012345,Pune\nVikram Rao,9123456780,Delhi" }
+    ];
+    const res = await post("/v1/chat/completions", { model: "m", messages }, key);
+    const text = (await res.json()).choices[0].message.content as string;
+    assert.ok(text.startsWith("Asha Kulkarni is on 9845012345."), text);
+    assert.match(text, /Swaparang check: 9123987650 is not in the data you sent/);
+    assert.equal(res.headers.get("x-swaparang-reply-check"), "fixed=0; not-in-data=1");
+    const sres = await post("/v1/chat/completions", { model: "m", messages, stream: true }, key);
+    const streamed = (await sres.text()).split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content ?? "").join("");
+    assert.ok(streamed.startsWith("Asha Kulkarni is on 9845012345."), streamed);
+    assert.match(streamed, /Swaparang check: 9123987650 is not in the data you sent/);
+    // the Anthropic-style endpoint checks replies the same way
+    const ares = await fetch(base + "/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({ model: "m", max_tokens: 100, messages: [
+        { role: "user", content: "What is Asha Kulkarni's mobile?" },
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "python", input: { code: "print(df.to_csv())" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "Customer,Mobile,City\nAsha Kulkarni,9845012345,Pune\nVikram Rao,9123456780,Delhi" }] }
+      ] })
+    });
+    const atext = ((await ares.json()).content as Array<{ type: string; text?: string }>).map((b) => b.text ?? "").join("");
+    assert.ok(atext.startsWith("Asha Kulkarni is on 9845012345."), atext);
+    assert.match(atext, /Swaparang check: 9123987650 is not in the data you sent/);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    upstream.close();
+  }
+});
+

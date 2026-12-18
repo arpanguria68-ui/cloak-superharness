@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type { Express, Request, Response } from "express";
 import type { SwaparangState } from "./cache.js";
 import { decodeText } from "./decoder.js";
+import { checkReply, checkSummary, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
 import { runFor } from "./fair-turn.js";
 import { encodeText } from "./encoder.js";
 import { tooMuchText } from "./limits.js";
@@ -368,6 +369,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         stages.modelsMs = Date.now() - t0;
       }
     }
+    // what the person sent, before cloaking: a number in the reply that isn't here or in the vault was made up
+    const known = knownValues([...slots.map((s) => s.get()), ...toolInputs.map((b) => JSON.stringify(b.input))].join("\n"));
     for (const s of slots) {
       const text = s.get();
       if (!text.trim()) continue;
@@ -413,7 +416,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
       stages.imagesMs = Date.now() - t0;
     }
     // the request as sent settles a lone first name or surname the reply uses ("Hi Nikhil,")
-    return { blocked: undefined, rules, replaced, sentText: slots.map((s) => s.get()).join("\n") };
+    return { blocked: undefined, rules, replaced, known, sentText: slots.map((s) => s.get()).join("\n") };
   };
 
   const nativeHeaders = (req: Request, conn: Connection) => {
@@ -457,12 +460,25 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
         rec.forwardAt = Date.now();
       }
       const decodeOut = (s: string) => decodeText(s, state, { context: prep.sentText }).restored;
+      // decode, then check: stand-ins left over are put back, made-up personal numbers are noted once
+      const checks: ReplyCheck[] = [];
+      const noted = new Set<string>();
+      const known = prep.known ?? new Set<string>();
+      const decodeChecked = (s: string) => {
+        const r = checkReply(decodeOut(s), state, known);
+        checks.push(r.check);
+        return r.text;
+      };
+      const noteNow = () => {
+        const fresh = checks.flatMap((c) => c.invented).filter((x) => !noted.has(x.value) && noted.add(x.value));
+        return inventedNote({ fixed: 0, invented: [...new Map(fresh.map((x) => [x.value, x])).values()] });
+      };
       const longest = state.vault.allFakesLongestFirst()[0]?.fake.length ?? 0;
       const holdback = Math.min(longest, 160) + 8;
       let withheld = false;
       const segment = (s: string) => {
         if (withheld) return "";
-        const g = guardResponse(decodeOut(s), prep.rules);
+        const g = guardResponse(decodeChecked(s), prep.rules);
         if (g.report.blocked) withheld = true;
         return g.text;
       };
@@ -528,9 +544,10 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
           rec.outputTokens = u?.output_tokens;
         }
         for (const b of (msg.content as Block[] | undefined) ?? []) {
-          if (b.type === "text" && typeof b.text === "string") b.text = guardResponse(decodeOut(b.text), prep.rules).text;
+          if (b.type === "text" && typeof b.text === "string") b.text = guardResponse(decodeChecked(b.text), prep.rules).text + noteNow();
           else if (b.type === "tool_use") b.input = decodeDeep(b.input, state);
         }
+        res.setHeader("x-swaparang-reply-check", checkSummary(checks));
         ctx.report(key, req, { keyId: key.id, owner: key.owner, replaced: prep.replaced, ms: Date.now() - started, stream });
         res.json(msg);
         return;
@@ -577,7 +594,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
               } else send(ev.event, data);
             } else if (ev.event === "content_block_stop") {
               if (kinds.get(index) === "text") {
-                const rest = decoderFor(index).flush();
+                const rest = decoderFor(index).flush() + noteNow();
                 if (rest) send("content_block_delta", { type: "content_block_delta", index, delta: { type: "text_delta", text: rest } });
               } else if (toolJson.has(index)) {
                 send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: decodeJsonText(toolJson.get(index)!, state) } });
@@ -596,7 +613,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
           let usage = { input_tokens: 0, output_tokens: 0 };
           const closeText = () => {
             if (textIndex < 0) return;
-            const rest = decoderFor(textIndex).flush();
+            const rest = decoderFor(textIndex).flush() + noteNow();
             if (rest) send("content_block_delta", { type: "content_block_delta", index: textIndex, delta: { type: "text_delta", text: rest } });
             send("content_block_stop", { type: "content_block_stop", index: textIndex });
             textIndex = -1;
