@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import { valueTokens, type SwaparangState, type Vault } from "./cache.js";
 import { activeProfiles } from "./compliance.js";
+import { healthRulesKey } from "./health.js";
 import { encodeWithTables, generalisedValues } from "./text-tables.js";
 
 interface Entry {
@@ -65,7 +66,7 @@ export async function encodeRepeated(text: string, state: SwaparangState, opts?:
   const store = storeOf(state.vault);
   const id = crypto
     .createHmac("sha256", store.key)
-    .update(`${opts?.maxRows ?? ""}|${activeProfiles().join()}|`)
+    .update(`${opts?.maxRows ?? ""}|${activeProfiles().join()}|${healthRulesKey()}|`)
     .update(text)
     .digest("base64");
   const hit = store.entries.get(id);

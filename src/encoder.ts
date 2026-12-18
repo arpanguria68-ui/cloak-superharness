@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { detectHealth, HEALTH, type HealthOpts } from "./health.js";
 import { codeAfterLabels, isCodeValue, isTypeWord } from "./code-values.js";
 import { casedNames, openEscapes } from "./escapes.js";
 import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
@@ -353,7 +354,20 @@ type TextOpts = {
   identitySeed?: string;
   /** stand-ins of the people named in full anywhere in the text this is a section of */
   namedInText?: Set<string>;
+  health?: HealthOpts;
 };
+
+/** Where people are named: by the detectors, or known already (from a table, a label or the model) */
+function peopleIn(text: string, state: SwaparangState): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [...detectPersonNames(text), ...detectLoneNames(text), ...detectHindiNames(text)];
+  for (const r of state.vault.findCandidateRealsForText(text)) {
+    if (r.concept !== "PersonName" && r.concept !== NAME_PART) continue;
+    for (const v of [r.real, r.fake]) for (let at = text.indexOf(v); v.length > 3 && at >= 0; at = text.indexOf(v, at + v.length)) out.push({ start: at, end: at + v.length });
+  }
+  return out;
+}
+
+const healthIn = (text: string, state: SwaparangState, opts?: HealthOpts) => detectHealth(text, () => peopleIn(text, state), opts);
 
 function prepareText(text: string, state: SwaparangState, opts?: TextOpts): PreparedText {
   let working = text;
@@ -382,6 +396,14 @@ function prepareText(text: string, state: SwaparangState, opts?: TextOpts): Prep
   for (const a of detectPaymentAddresses(working)) {
     if (state.vault.hasFake(a.match) || claimed.some((c) => a.start < c.end && a.end > c.start)) continue;
     claimed.push({ start: a.start, end: a.end, fake: encodeValue(a.match, "UPI", state, { identitySeed: opts?.identitySeed }) });
+    matches++;
+  }
+  // Somebody's illness or medicine, whole, before a name in one ("Parkinson's disease") is taken for a person
+  for (const h of healthIn(working, state, opts?.health)) {
+    if (claimed.some((c) => h.start < c.end && h.end > c.start)) continue;
+    const fake = encodeValue(h.match, HEALTH, state);
+    if (!fake || fake === h.match) continue;
+    claimed.push({ start: h.start, end: h.end, fake });
     matches++;
   }
   const emails = [...working.matchAll(EMAIL_SPAN)]
@@ -718,7 +740,7 @@ async function runOpenMasqRaw(
   for (const rec of state.vault.findCandidateFakesForText(text)) {
     // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these.
     // It replaces what it knows inside a decimal too ("0.411001")
-    if (!hasHindi(rec.real) && !isCodeValue(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
+    if (rec.handling !== "in-place" && !hasHindi(rec.real) && !isCodeValue(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
   }
   try {
     const res = await pseudonymize(text, {
@@ -796,7 +818,7 @@ function unshieldMarkers(text: string, markers: string[]): string {
 export async function encodeText(
   text: string,
   state: SwaparangState,
-  opts?: { identitySeed?: string }
+  opts?: { identitySeed?: string; health?: HealthOpts }
 ): Promise<{ cloaked: string; matchCount: number }> {
   const escapes = openEscapes(text);
   const shield = shieldMarkers(escapes.text);
@@ -853,8 +875,11 @@ async function sectionsOf(text: string, state: SwaparangState): Promise<string[]
  * The result is as for the whole text: names and addresses of all sections are known before the first one is
  * cloaked ("Fatima" early on, "Fatima Khan" later), and a value found later is also replaced in what came before.
  */
-async function encodeLongText(text: string, state: SwaparangState, opts?: { identitySeed?: string }): Promise<{ cloaked: string; matchCount: number }> {
+async function encodeLongText(text: string, state: SwaparangState, opts?: TextOpts): Promise<{ cloaked: string; matchCount: number }> {
   const sections = await sectionsOf(text, state);
+  // an illness named once as somebody's is hidden in every section
+  const terms = new Set<string>();
+  for (const s of sections) for (const h of healthIn(s, state, opts?.health)) if (h.match.length >= 4) terms.add(h.match.toLowerCase());
   const namedInText = new Set<string>();
   for (const s of sections) {
     const names = [...detectHindiNames(s).filter((d) => /\s/.test(d.match)), ...detectPersonNames(s), ...detectLoneNames(s).filter((d) => !personNameParts(state).map.has(d.match.toLowerCase()))];
@@ -870,7 +895,7 @@ async function encodeLongText(text: string, state: SwaparangState, opts?: { iden
   const knownAfter: number[] = [];
   let matchCount = 0;
   for (const s of sections) {
-    const r = await encodeTextUnshielded(s, state, { ...opts, namedInText });
+    const r = await encodeTextUnshielded(s, state, { ...opts, namedInText, health: { ...opts?.health, terms } });
     out.push(r.cloaked);
     matchCount += r.matchCount;
     knownAfter.push(state.vault.size());
@@ -934,7 +959,7 @@ const MAX_BATCH_CHARS = 200_000;
  * openmasq pass (≈2ms fixed cost per call) runs once per ~200KB of text instead of once per cell.
  */
 export async function encodeTexts(
-  items: Array<{ text: string; identitySeed?: string }>,
+  items: Array<{ text: string; identitySeed?: string; health?: HealthOpts }>,
   state: SwaparangState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const escapes = items.map((it) => openEscapes(it.text));
@@ -970,7 +995,7 @@ export async function nameFirst(texts: Iterable<string>, state: SwaparangState):
 }
 
 async function encodeTextsUnshielded(
-  items: Array<{ text: string; identitySeed?: string }>,
+  items: Array<{ text: string; identitySeed?: string; health?: HealthOpts }>,
   state: SwaparangState
 ): Promise<Array<{ cloaked: string; matchCount: number }>> {
   const results: Array<{ cloaked: string; matchCount: number }> = new Array(items.length);
@@ -978,8 +1003,8 @@ async function encodeTextsUnshielded(
   let since = 0;
   for (const [i, it] of items.entries()) {
     const long = it.text && it.text.length > SECTION * 1.5;
-    if (long) results[i] = await encodeLongText(it.text, state, { identitySeed: it.identitySeed });
-    preps.push(long || !it.text || !it.text.trim() ? null : prepareText(it.text, state, { identitySeed: it.identitySeed }));
+    if (long) results[i] = await encodeLongText(it.text, state, { identitySeed: it.identitySeed, health: it.health });
+    preps.push(long || !it.text || !it.text.trim() ? null : prepareText(it.text, state, { identitySeed: it.identitySeed, health: it.health }));
     since += it.text?.length ?? 0;
     if (since > SECTION) {
       since = 0;

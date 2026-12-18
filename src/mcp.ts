@@ -18,6 +18,8 @@ import { currentToolName, toolNames } from "./legacy-names.js";
 import { decodeText } from "./decoder.js";
 import { encodeText } from "./encoder.js";
 import type { TextModelSeeder } from "./text-model.js";
+import { PdfError } from "./pdf.js";
+import { isWord, readWord } from "./word.js";
 import { activeProfiles, effectiveHandling, labelFor, summarise } from "./compliance.js";
 import { type ColumnClassifier, shapeOf, uncertainEvidence, verdictsToRules } from "./column-model.js";
 import { classifyColumns, ontology } from "./context.js";
@@ -738,12 +740,18 @@ export function createSwaparangMcpServer(opts: SwaparangMcpOptions): Server {
     const maxRows = Math.min(MAX_ROWS, Math.max(1, Number.isInteger(args.max_rows) ? (args.max_rows as number) : DEFAULT_ROWS));
     stats.files++;
 
-    if (TEXT_EXT.test(name)) {
-      const body = await cloakData(fs.readFileSync(real, "utf8"));
+    if (TEXT_EXT.test(name) || isWord(name)) {
+      let plain: string;
+      try {
+        plain = isWord(name) ? readWord(fs.readFileSync(real)).text : fs.readFileSync(real, "utf8");
+      } catch (e) {
+        throw e instanceof PdfError ? new ToolError(e.message) : e;
+      }
+      const body = await cloakData(plain);
       const shown = body.length > MAX_CHARS ? body.slice(0, MAX_CHARS) : body;
       return text(`[File: ${name} (${shown.length < body.length ? `first ${MAX_CHARS} of ` : ""}${body.length} characters)]\n${shown}`);
     }
-    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Swaparang reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, txt and md.");
+    if (!TABLE_EXT.test(name)) throw new ToolError("Unsupported file type. Swaparang reads xlsx, xlsm, csv, tsv, json, jsonl, xml, sql, docx, txt and md.");
 
     const tables = await ingestAnyInput(fs.readFileSync(real), name);
     const wanted = pickSheets(tables, args.sheet);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isWord, readWord } from "./word.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -317,6 +318,11 @@ export async function ingestAnyInput(
   if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
     const buf = Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8");
     return parseXlsxBuffer(buf);
+  }
+
+  if (isWord(lower)) {
+    const read = readWord(Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8"));
+    return [parsePlainTextData(read.text, filename.replace(/\.[^.]+$/, "") || "Document")];
   }
 
   const text = Buffer.isBuffer(input) ? input.toString("utf8") : input;

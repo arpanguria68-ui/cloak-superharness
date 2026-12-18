@@ -8194,7 +8194,7 @@ test("156. A file that holds charts or pictures: the client is told once to upda
         : JSON.parse(body).choices[0].message.content;
       return { text: text as string, header: r.headers.get("x-swaparang-notice") };
     };
-    const notice = "\n\n[Swaparang: only prompt text, spreadsheet data and PDF text were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
+    const notice = "\n\n[Swaparang: only prompt text, spreadsheet data, PDF and Word text were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
     for (const stream of [false, true]) {
       reply = "Pune sold the most.";
       assert.deepEqual(await ask([file(charted)], stream), { text: reply + notice, header: "charts-images-not-handled" });
@@ -8696,4 +8696,161 @@ test("167. Code and type names after a label are never learned as values, and on
   const out = (await encodeWithTables(mixed, new SwaparangState({ salt: "code" }))).cloaked;
   for (const v of ["9845012377", "hunter2xK9", "priya.sharma", "meera.das", "Tr0ub4dor"]) assert.ok(!out.includes(v), v);
   assert.ok(out.includes("email: row.email,") && out.includes('= row["Email"]'), out);
+});
+
+/** A zip of these files, as Word writes one; `pack: false` stores them unpacked */
+async function zipOf(files: Record<string, string | Buffer>, pack = true): Promise<Buffer> {
+  const { deflateRawSync } = await import("node:zlib");
+  const parts: Buffer[] = [];
+  const list: Buffer[] = [];
+  let at = 0;
+  for (const [name, body] of Object.entries(files)) {
+    const raw = Buffer.from(body as string);
+    const data = pack ? deflateRawSync(raw) : raw;
+    const head = Buffer.alloc(30);
+    head.writeUInt32LE(0x04034b50, 0);
+    head.writeUInt16LE(pack ? 8 : 0, 8);
+    head.writeUInt32LE(data.length, 18);
+    head.writeUInt32LE(raw.length, 22);
+    head.writeUInt16LE(name.length, 26);
+    const dir = Buffer.alloc(46);
+    dir.writeUInt32LE(0x02014b50, 0);
+    dir.writeUInt16LE(pack ? 8 : 0, 10);
+    dir.writeUInt32LE(data.length, 20);
+    dir.writeUInt32LE(raw.length, 24);
+    dir.writeUInt16LE(name.length, 28);
+    dir.writeUInt32LE(at, 42);
+    parts.push(head, Buffer.from(name), data);
+    list.push(dir, Buffer.from(name));
+    at += 30 + name.length + data.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(Object.keys(files).length, 10);
+  end.writeUInt32LE(Buffer.concat(list).length, 12);
+  end.writeUInt32LE(at, 16);
+  return Buffer.concat([...parts, ...list, end]);
+}
+
+const wordRun = (t: string, props = "") => `<w:r>${props && `<w:rPr>${props}</w:rPr>`}<w:t xml:space="preserve">${t}</w:t></w:r>`;
+const wordPara = (...runs: string[]) => `<w:p>${runs.map((r) => (r.startsWith("<") ? r : wordRun(r))).join("")}</w:p>`;
+const wordTable = (rows: string[][]) => `<w:tbl><w:tblPr/>${rows.map((r) => `<w:tr>${r.map((c) => `<w:tc>${c.startsWith("<") ? c : wordPara(c)}</w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;
+const wordFile = (body: string, more: Record<string, string> = {}, links = "") =>
+  zipOf({
+    "_rels/.rels": `<Relationships><Relationship Id="r1" Type="http://x/officeDocument" Target="word/document2.xml"/></Relationships>`,
+    "word/document2.xml": `<?xml version="1.0"?><w:document xmlns:w="w"><w:body>${body}</w:body></w:document>`,
+    "word/_rels/document2.xml.rels": `<Relationships>${links}</Relationships>`,
+    ...more
+  });
+
+test("168. Word files: text, tables, headers, notes and comments are read; hidden and deleted text, pictures and properties are not; only masked text is sent", async () => {
+  const { readWord } = await import("../src/word.js");
+  const note = (kind: string, t: string) => `<w:${kind} xmlns:w="w">${wordPara(t)}</w:${kind}>`;
+  const file = await wordFile(
+    [
+      `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${wordRun("Staff &amp; leave")}</w:p>`,
+      wordPara("Mee", wordRun("ra Das", "<w:b/>"), " (9845012377) was diagnosed with lupus."),
+      wordPara(wordRun("Hidden Harish 9812345670", "<w:vanish/>"), `<w:del w:id="1"><w:r><w:delText>Deleted Dinesh</w:delText></w:r></w:del>`, `<w:r><w:instrText>HYPERLINK "mailto:link.leela@corp-mail.in"</w:instrText></w:r>`, "Visible"),
+      wordTable([["Name", "Meera Das"], ["Mobile", "9845012377"], ["Address", "14 Lake View Road, Pune 411001"]]),
+      wordTable([["Employee", "Email", "City"], ["Rohan Bose", "rohan.bose@corp-mail.in", "Surat"], ["Asha Iyer", "asha.iyer@corp-mail.in", "Kochi"]]),
+      `<w:p><w:r><w:drawing><a:blip r:embed="r9"/></w:drawing></w:r><mc:AlternateContent><mc:Choice>${wordRun("Box text")}</mc:Choice><mc:Fallback>${wordRun("Box text")}</mc:Fallback></mc:AlternateContent></w:p>`
+    ].join(""),
+    { "word/header1.xml": note("hdr", "Acme HR"), "word/footnotes.xml": note("footnotes", "Seen by Kavita Menon"), "word/comments.xml": note("comments", "Ask Sunita Nair"), "docProps/core.xml": "<x>Secret Author</x>" },
+    ["header:header1.xml", "footnotes:footnotes.xml", "comments:/word/comments.xml"].map((l) => `<Relationship Type="http://x/${l.split(":")[0]}" Target="${l.split(":")[1]}"/>`).join("") + `<Relationship Type="http://x/hyperlink" Target="http://elsewhere" TargetMode="External"/>`
+  );
+  const read = readWord(file);
+  assert.equal(read.visuals, true);
+  assert.equal(read.hidden, true);
+  for (const s of ["[Header]\nAcme HR", "# Staff & leave", "Meera Das (9845012377) was", "Name: Meera Das\nMobile: 9845012377", "| Employee | Email | City |\n| --- | --- | --- |\n| Rohan Bose |", "[Footnotes]\nSeen by Kavita Menon", "[Comments]\nAsk Sunita Nair"]) assert.ok(read.text.includes(s), `${s}\n---\n${read.text}`);
+  assert.equal(read.text.split("Box text").length, 2);
+  assert.ok(!/Harish|Dinesh|leela|Secret/.test(read.text), read.text);
+
+  // through the gateway: the AI gets the text, masked, and the reply comes back with the real values
+  const type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  await echoGateway(async (call, ai) => {
+    ai.make = (seen) => ({ role: "assistant", content: /^(.+) \(\S+\) was diagnosed with (\S+)\./m.exec(JSON.stringify(seen.messages).replace(/\\n/g, "\n"))!.slice(1).join(" has ") });
+    const reply = await call([{ role: "user", content: [{ type: "text", text: "Who is this about?" }, { type: "file", file: { filename: "Meera Das file.docx", file_data: `data:${type};base64,${file.toString("base64")}` } }] }]);
+    const sent = JSON.stringify(ai.seen.messages);
+    assert.ok(!/Meera|Rohan|Bose|Asha|Iyer|Kavita|Menon|Sunita|Nair|9845012377|corp-mail|lupus|Lake View|base64|file_data/.test(sent), sent);
+    assert.ok(sent.includes("Only its text was shared, not pictures, charts or embedded files or hidden text"), sent);
+    assert.ok(reply.content.startsWith("Meera Das has lupus\n\n[Swaparang: only prompt text, spreadsheet data, PDF and Word text were handled"), reply.content);
+  });
+
+  // what can't be read is refused, with the reason in plain words
+  const refused = async (f: Buffer | Promise<Buffer>, why: RegExp) => {
+    const buf = await f;
+    assert.throws(() => readWord(buf), (e: Error & { status?: number }) => e.status === 400 && why.test(e.message));
+  };
+  await refused(Buffer.from("d0cf11e0a1b11ae1", "hex"), /old \.doc file or protected with a password/);
+  await refused(Buffer.from("hello"), /damaged/);
+  await refused(file.subarray(0, file.length >> 1), /damaged/);
+  await refused(zipOf({ "xl/workbook.xml": "<workbook/>" }), /isn't a Word document/);
+  await refused(zipOf({ "word/document.xml": Buffer.alloc(60 * 1024 * 1024, 32) }), /too large once unpacked/);
+  await refused(zipOf({ "word/document.xml": `<!DOCTYPE x [<!ENTITY a "b">]><w:document>&a;</w:document>` }, false), /damaged/);
+  // the playground takes it as lines of text
+  assert.ok((await ingestAnyInput(file, "a.docx"))[0].rows.some((r) => r.Notes === "Name: Meera Das"));
+});
+
+test("169. Somebody's health is hidden in ordinary text and comes back in the reply; general questions, code and the admin's Keep are left as they are", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const { setHealthRules } = await import("../src/health.js");
+  const seen = async (text: string) => (await encodeWithTables(text, new SwaparangState({ salt: "health" }))).cloaked;
+  const theirs: Array<[string, RegExp]> = [
+    ["Meera Das was diagnosed with breast cancer in March and started chemotherapy.", /cancer|chemo/i],
+    ["Patient Name: Meera Das\nDiagnosis: Hypothyroidism\nMedication: Thyronorm 50 mcg, Ecosprin 75 mg", /thyro|ecosprin/i],
+    ["The employee disclosed that she is HIV positive.", /hiv/i],
+    ["I was diagnosed with Ehlers-Danlos last year.", /ehlers/i],
+    ["My father has Parkinson's disease and takes Syndopa twice daily.", /parkinson|syndopa/i],
+    ["Rohan Bose had a stroke in 2021.", /stroke/i],
+    ["Ravi Kumar is allergic to peanuts.", /peanut/i],
+    ["Is Meera's migraine covered?", /migraine/i],
+    ["मेरे पिता को मधुमेह है।", /मधुमेह/],
+    ['{"name":"Asha Iyer","diagnosis":"Asthma","allergies":"none"}', /asthma/i],
+    ["| Name | Remarks |\n|---|---|\n| Asha Iyer | has epilepsy |\n| Neel Shah | call after 5 |", /epilepsy/i]
+  ];
+  // twice: the first text must not change how the next one is read
+  for (const round of [1, 2]) for (const [text, gone] of theirs) {
+    const out = await seen(text);
+    assert.ok(!gone.test(out) && /TOK-HEALTH-\d{5}/.test(out), `${round}: ${out}`);
+  }
+  for (const text of [
+    "What is type 2 diabetes?",
+    "Write a blog post about breast cancer awareness month.",
+    "The server was diagnosed with a memory leak.",
+    "**Diagnosis:** build fails since tsc can't find types",
+    "Symptoms: page crashes on load. Treatment: restart.",
+    "ctx.strokeStyle = 'red'; stroke: 2px",
+    "The economy fell into depression after the war.",
+    "diagnosis: string; allergies: string[]",
+    "SELECT name, diagnosis FROM patients WHERE age > 40",
+    "She works at Tata Cancer Hospital as an accountant.",
+    "| Product | Use |\n|---|---|\n| Metformin | diabetes |\n| Aspirin | pain |\n| Insulin | diabetes |"
+  ]) assert.ok(!(await seen(text)).includes("TOK-HEALTH"), text);
+
+  // remembered for the reply only: a later general question is sent as written
+  await echoGateway(async (call, ai) => {
+    ai.make = (s) => ({ role: "assistant", content: `Noted: ${/TOK-HEALTH-\d{5}/.exec(JSON.stringify(s.messages))?.[0] ?? "nothing"}` });
+    assert.equal((await call([{ role: "user", content: "Meera Das has epilepsy." }])).content, "Noted: epilepsy");
+    assert.equal((await call([{ role: "user", content: "What is epilepsy?" }])).content, "Noted: nothing");
+    assert.ok(JSON.stringify(ai.seen.messages).includes("What is epilepsy?"));
+  });
+
+  // a long text: named as hers once, hidden in every part of it
+  const long = await seen(`Meera Das has epilepsy.\n${"The report goes on with ordinary sentences about the office.\n".repeat(900)}Epilepsy was discussed.`);
+  assert.ok(!/epilepsy/i.test(long), long.slice(-80));
+
+  // the admin's choice, and words never to hide
+  const { parseUserRules, toMarkdown, rulesFromFields } = await import("../src/user-rules.js");
+  try {
+    setHealthRules(parseUserRules(toMarkdown(rulesFromFields({ health: "keep" }))));
+    assert.equal(await seen("The employee disclosed that she is HIV positive."), "The employee disclosed that she is HIV positive.");
+    assert.ok(!/Meera/.test(await seen("Meera Das has epilepsy.")));
+    const row = (await new SwaparangEngine(new SwaparangState({ salt: "h" })).cloakTable({ sheetName: "P", headers: ["PatientName", "Diagnosis"], rows: [{ PatientName: "Meera Das", Diagnosis: "Asthma" }] })).cloakedRows[0];
+    assert.ok(row.Diagnosis === "Asthma" && row.PatientName !== "Meera Das");
+    setHealthRules(rulesFromFields({ keep: "epilepsy" }));
+    assert.ok((await seen("Meera Das has epilepsy.")).endsWith(" has epilepsy."));
+  } finally {
+    setHealthRules();
+  }
+  assert.throws(() => rulesFromFields({ health: "maybe" }), /use "hide" or "keep"/);
 });

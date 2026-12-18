@@ -19,7 +19,7 @@ export type Regime =
   | "HIPAA" | "GDPR" | "UK_GDPR" | "CCPA" | "PCI_DSS" | "DPDP" | "LGPD" | "PIPEDA"
   | "APPI" | "PIPL" | "PIPA" | "PDPA_SG" | "POPIA" | "AU_PRIVACY" | "UAE_PDPL";
 
-export type Handling = "replace" | "generalise" | "suppress" | "passthrough";
+export type Handling = "replace" | "generalise" | "suppress" | "passthrough" | "in-place";
 
 export interface IdentifierConcept {
   concept: string;

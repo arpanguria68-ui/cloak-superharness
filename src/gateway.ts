@@ -29,6 +29,7 @@ import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, parseImageDataUrl, UNCHECKABLE_IMAGE, UNCHECKABLE_MEDIA, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 import { isPdf, PdfError, pdfText } from "./pdf.js";
+import { isWord, wordText } from "./word.js";
 import { addFile, addText, emptyMix } from "./content-profile.js";
 import type { OwnerGate } from "./owner-gate.js";
 import { runFor } from "./fair-turn.js";
@@ -189,8 +190,10 @@ async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: 
           const filename = String(f.filename || "attachment.csv");
           fileNames.push(filename);
           const buf = decodeDataUrl(f.file_data);
-          if (isPdf(buf, f.filename, /^data:([^;,]+)/.exec(f.file_data)?.[1])) {
-            const pdf = await pdfText(buf, String(f.filename ?? ""), { ...deps, allowScans: key.allowImages }).catch((e) => {
+          const mime = /^data:([^;,]+)/.exec(f.file_data)?.[1];
+          const word = isWord(f.filename, mime);
+          if (word || isPdf(buf, f.filename, mime)) {
+            const pdf = await (word ? wordText(buf, String(f.filename ?? ""), deps) : pdfText(buf, String(f.filename ?? ""), { ...deps, allowScans: key.allowImages })).catch((e) => {
               throw e instanceof PdfError ? new GatewayError(e.status, e.message, "invalid_request_error", e.code) : e;
             });
             if (i === lastUser && pdf.visuals) visuals = true;
@@ -216,7 +219,7 @@ async function collect(messages: ChatMessage[], key: InternalKey, deps: { ocr?: 
             parts[p] = holder;
             slots.push({ role, scope: "data", get: () => String(holder.text ?? ""), set: (v) => (holder.text = v) });
           } else {
-            throw new GatewayError(415, `"${filename}": only spreadsheets and data files (.xlsx .csv .tsv .json .xml .sql), PDFs and text files (.txt .md) can be attached through the gateway.`, "invalid_request_error", "unsupported_file_type");
+            throw new GatewayError(415, `"${filename}": only spreadsheets and data files (.xlsx .csv .tsv .json .xml .sql), Word documents (.docx), PDFs and text files (.txt .md) can be attached through the gateway.`, "invalid_request_error", "unsupported_file_type");
           }
         } else if (t === "image_url" || t === "input_image") {
           if (!key.allowImages) throw new GatewayError(400, "This key doesn't accept images. An admin can create a key that allows them.", "invalid_request_error", "media_not_allowed");

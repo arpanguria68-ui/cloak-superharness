@@ -476,6 +476,14 @@
                 <textarea id="wordsNotes" rows="4" placeholder="Village names in our data are home addresses."></textarea>
               </div>
             </div>
+            <div class="words-box words-health">
+              <label for="wordsHealth">Medical conditions, medicines and allergies of people</label>
+              <p>When hidden, the AI sees a code and the real words come back in its answer, so it can't give advice about the illness. General questions such as “What is diabetes?” are sent as written.</p>
+              <select id="wordsHealth">
+                <option value="hide">Hide them (recommended)</option>
+                <option value="keep">Send them as written</option>
+              </select>
+            </div>
             <details class="words-tips">
               <summary>Tips</summary>
               <ul>
@@ -521,8 +529,8 @@
                 <button id="loadInventoryBtn" class="btn small">Inventory + Medical Sample</button>
               </div>
             </div>
-            <label class="field-label">Upload File (.xlsx, .xlsm, .csv, .tsv, .json, .xml, .sql, .txt)</label>
-            <input type="file" id="fileInput" accept=".xlsx,.xlsm,.csv,.tsv,.json,.jsonl,.ndjson,.xml,.sql,.txt,.md,.markdown,.log" />
+            <label class="field-label">Upload File (.xlsx, .xlsm, .csv, .tsv, .json, .xml, .sql, .docx, .txt)</label>
+            <input type="file" id="fileInput" accept=".xlsx,.xlsm,.csv,.tsv,.json,.jsonl,.ndjson,.xml,.sql,.docx,.docm,.txt,.md,.markdown,.log" />
             <div id="uploadStatusLabel" class="subtitle" style="margin: 4px 0 6px;"></div>
 
             <label class="field-label">Primary Sheet / Table Data</label>

@@ -1811,7 +1811,8 @@ const wordsFields = () => ({
   hide: wordsEl("wordsHide").value,
   keep: wordsEl("wordsKeep").value,
   block: wordsEl("wordsBlock").value,
-  guidance: wordsEl("wordsNotes").value
+  guidance: wordsEl("wordsNotes").value,
+  health: wordsEl("wordsHealth").value
 });
 const wordsSnapshot = () => JSON.stringify(wordsFields());
 
@@ -1827,9 +1828,12 @@ function renderWords(data) {
   wordsEl("wordsKeep").value = (data.keep || []).join("\n");
   wordsEl("wordsBlock").value = (data.block || []).join("\n");
   wordsEl("wordsNotes").value = data.guidance || "";
+  wordsEl("wordsHealth").value = data.health || "hide";
   words.canEdit = !!data.canEdit;
   words.savedText = wordsSnapshot();
   for (const id of ["wordsHide", "wordsKeep", "wordsBlock", "wordsNotes"]) wordsEl(id).readOnly = !words.canEdit;
+  // one choice for everyone on this server, so a guest can only see it
+  wordsEl("wordsHealth").disabled = !words.canEdit || !!data.guest;
   wordsEl("wordsSaveBtn").hidden = !words.canEdit;
   wordsEl("wordsUploadLabel").hidden = !words.canEdit;
   wordsEl("wordsLocked").hidden = words.canEdit;

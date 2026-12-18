@@ -514,6 +514,13 @@
         "on hand"
       ]
     },
+    "HealthDetail": {
+      "tier": 4,
+      "handling": "in-place",
+      "coherenceGroup": "none",
+      "description": "Condition, medicine or allergy of a person, found in ordinary text",
+      "aliases": []
+    },
     "Diagnosis": {
       "tier": 4,
       "handling": "suppress",

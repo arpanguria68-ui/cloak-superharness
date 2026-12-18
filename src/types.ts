@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-export type HandlingMode = "replace" | "generalise" | "suppress" | "passthrough";
+/** "in-place": a stand-in put only where its own detector finds the value, never wherever the word appears */
+export type HandlingMode = "replace" | "generalise" | "suppress" | "passthrough" | "in-place";
 export type SensitivityTier = 1 | 2 | 3 | 4;
 export type CoherenceGroup = "identity" | "address" | "financial" | "none";
 export type ReviewAction = "auto" | "review" | "ignore";

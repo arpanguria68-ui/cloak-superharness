@@ -11,12 +11,14 @@
  *   - Swaparang
  *   ## Block           requests holding these are refused
  *   - internal only
+ *   ## Health          "keep" lets people's medical conditions, medicines and allergies through (default: hide)
+ *   - keep
  *   ## Guidance        told to the local text / decision model with every check
  *   Village names in our data are home addresses.
  *
  * Markdown (swaparang-rules.md) or the same in JSON (swaparang-rules.json):
  *   {"hide": ["Project Falcon", {"term": "Acme Holdings", "type": "company"}, "/EMP-\\d{5}/"],
- *    "keep": ["Swaparang"], "block": ["internal only"], "guidance": "Village names ... addresses."}
+ *    "health": "hide", "keep": ["Swaparang"], "block": ["internal only"], "guidance": "Village names ... addresses."}
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -38,11 +40,14 @@ export interface UserRules {
   keep: string[];
   block: Array<{ term?: string; pattern?: string }>;
   guidance: string;
+  /** medical conditions, medicines and allergies of people: hidden unless this says "keep" */
+  health?: "hide" | "keep";
   /** file it came from, for messages */
   source: string;
 }
 
 const SECTION: Array<[RegExp, keyof Omit<UserRules, "source">]> = [
+  [/^(health|medical)\b/i, "health"],
   [/^(always\s+)?(hide|cloak|mask|protect|sensitive|secret|private)\b/i, "hide"],
   [/^(keep|never\s+hide|don'?t\s+hide|do\s+not\s+hide|allow|public|safe|ignore)\b/i, "keep"],
   [/^(block|refuse|stop|forbid|deny)\b/i, "block"],
@@ -93,10 +98,16 @@ function finish(r: UserRules, allowEmpty = false): UserRules {
   if (r.hide.length + r.keep.length + r.block.length > MAX_TERMS) throw new Error(`${r.source}: more than ${MAX_TERMS} terms`);
   r.guidance = r.guidance.trim();
   if (r.guidance.length > MAX_GUIDANCE) throw new Error(`${r.source}: guidance is longer than ${MAX_GUIDANCE} characters; keep it to a few sentences`);
-  if (!allowEmpty && !r.hide.length && !r.keep.length && !r.block.length && !r.guidance) {
+  if (!allowEmpty && !r.hide.length && !r.keep.length && !r.block.length && !r.guidance && !r.health) {
     throw new Error(`${r.source}: no rules found. Use the headings "## Hide", "## Keep", "## Block" and "## Guidance" (or the JSON keys hide, keep, block, guidance).`);
   }
   return r;
+}
+
+function healthChoice(raw: string, where: string): "hide" | "keep" {
+  const v = raw.trim().toLowerCase();
+  if (v !== "hide" && v !== "keep") throw new Error(`${where}: use "hide" or "keep"`);
+  return v;
 }
 
 /** Reads rules from markdown or JSON text */
@@ -139,6 +150,7 @@ export function parseUserRules(text: string, source = "rules", opts?: { allowEmp
       if (!item) throw new Error(`${source} block[${i}]: use a string`);
       rules.block.push(item);
     });
+    if (j.health !== undefined) rules.health = healthChoice(String(j.health), `${source} health`);
     const g = j.guidance;
     rules.guidance = Array.isArray(g) ? g.map(String).join("\n") : typeof g === "string" ? g : "";
     return finish(rules, opts?.allowEmpty);
@@ -173,7 +185,8 @@ export function parseUserRules(text: string, source = "rules", opts?: { allowEmp
     if (section === "hide") {
       const h = hideItem(value, where);
       if (h) rules.hide.push(h);
-    } else if (section === "keep") rules.keep.push(value);
+    } else if (section === "health") rules.health = healthChoice(value, where);
+    else if (section === "keep") rules.keep.push(value);
     else {
       const b = blockItem(value, where);
       if (b) rules.block.push(b);
@@ -276,6 +289,7 @@ export interface RuleFields {
   keep?: string | string[];
   block?: string | string[];
   guidance?: string;
+  health?: string;
 }
 
 const BOX = { hide: "Always hide", keep: "Never hide", block: "Stop if a message contains", guidance: "Notes for the checker" } as const;
@@ -295,6 +309,7 @@ const lines = (v: string | string[] | undefined): string[] => {
  */
 export function rulesFromFields(f: RuleFields, source = "Rules page"): UserRules {
   const r: UserRules = { hide: [], keep: [], block: [], guidance: String(f.guidance ?? ""), source };
+  if (f.health) r.health = healthChoice(String(f.health), "Medical conditions");
   lines(f.hide).forEach((l, i) => {
     if (!l) return;
     const h = hideItem(l, `${BOX.hide}, line ${i + 1}`);
@@ -343,6 +358,12 @@ export function toMarkdown(r: UserRules | undefined): string {
     "<!-- A message that contains any of these is not sent. -->",
     "",
     list(blockLines(r)),
+    "",
+    "## Health",
+    "",
+    "<!-- hide: people's medical conditions, medicines and allergies are replaced with codes. keep: they are sent as written. -->",
+    "",
+    `- ${r?.health ?? "hide"}`,
     "",
     "## Guidance",
     "",

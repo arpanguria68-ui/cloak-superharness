@@ -30,6 +30,7 @@ import { GatewayStore, validateBaseUrl, type ConnectionKind, type PublicConnecti
 import { modelKey } from "./model-names.js";
 import { classifyInjectionWithLmStudio } from "./guard-model.js";
 import { DEFAULT_RULES } from "./guardrails.js";
+import { setHealthRules } from "./health.js";
 import { decisionModelFromEnv, promptSeederFromEnv } from "./prompt-models.js";
 import { systemNoteFromEnv } from "./system-note.js";
 import type { TextDetector } from "./text-model.js";
@@ -421,6 +422,7 @@ export function forgetWord(home: GatewayHome, word: string): number {
 export function createTerminalGateway(home: GatewayHome, opts: TerminalGatewayOpts = {}) {
   const env = opts.env ?? process.env;
   const rules = loadRules(home, opts.rulesFile, env);
+  setHealthRules(rules);
   if (rules) opts.log?.(describeUserRules(rules));
   const guard = [...DEFAULT_RULES, ...blockGuardRules(rules)];
   const vaults = new Map<string, SwaparangState>();

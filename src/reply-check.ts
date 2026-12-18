@@ -121,7 +121,7 @@ export const holdsVisuals = (file: Buffer): boolean => file.includes("xl/charts/
  */
 export function visualsNotice(reply: string, env: NodeJS.ProcessEnv = process.env): string {
   if (/^\s*(?:$|[{[]|```json)/i.test(reply) || /^(?:0|off|false|no)$/i.test(env.SWAPARANG_REPLY_NOTE ?? "")) return "";
-  return "\n\n[Swaparang: only prompt text, spreadsheet data and PDF text were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
+  return "\n\n[Swaparang: only prompt text, spreadsheet data, PDF and Word text were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
 }
 
 /** For the x-swaparang-reply-check header and the traffic log */

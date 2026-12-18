@@ -391,7 +391,7 @@ export async function cloakImage(image: Buffer, state: SwaparangState, ocr: OcrC
 
 /** Told to the sender when a picture, sound or video can't be opened here, so it isn't sent, whatever the key allows */
 export const UNCHECKABLE_IMAGE = "This image is a link or a file ID, so it can't be checked for personal data and wasn't sent. Attach the image itself (PNG or JPEG).";
-export const UNCHECKABLE_DOCUMENT = "Only a PDF attached as a file, or plain text, can be checked for personal data. A document sent as a link or a file ID wasn't sent.";
+export const UNCHECKABLE_DOCUMENT = "Only a PDF or Word document attached as a file, or plain text, can be checked for personal data. A document sent as a link or a file ID wasn't sent.";
 export const UNCHECKABLE_MEDIA = "Audio, video and other media can't be checked for personal data, so the request wasn't sent. Remove it and try again.";
 
 /** data:image/png;base64,... -> bytes and media type; null for remote URLs and non-images */

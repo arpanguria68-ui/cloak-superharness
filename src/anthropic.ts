@@ -25,6 +25,7 @@ import type { SheetTable } from "./types.js";
 import { cloakImage, DocumentBlockedError, UNCHECKABLE_DOCUMENT, UNCHECKABLE_IMAGE, type OcrClient } from "./image-cloak.js";
 import { textOnlyNote, type DocumentGate } from "./documents.js";
 import { isPdf, PdfError, pdfText } from "./pdf.js";
+import { isWord, wordText } from "./word.js";
 
 /**
  * Anthropic Messages API (/v1/messages) through Swaparang, so Claude Code (ANTHROPIC_BASE_URL), the
@@ -32,7 +33,7 @@ import { isPdf, PdfError, pdfText } from "./pdf.js";
  *
  * Request: system prompt, text blocks, tool results and tool inputs are guarded and cloaked; signed
  * thinking blocks pass through untouched (changing them would break their signatures); images and
- * A PDF is replaced by its masked text (pdf.ts).
+ * A PDF or Word document is replaced by its masked text (pdf.ts, word.ts).
  * Response: text is decoded as it streams (holding back half-received fakes); tool inputs are
  * buffered and decoded whole, so the harness runs its tools with real values.
  * Upstream: native passthrough for Anthropic connections; translated to and from Chat Completions
@@ -121,7 +122,7 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
   const slots: Slot[] = [];
   const toolInputs: Block[] = [];
   const images: Block[] = [];
-  const pdfs: Array<{ block: Block; file: Buffer; name: string }> = [];
+  const pdfs: Array<{ block: Block; file: Buffer; name: string; word: boolean }> = [];
   const sys = body.system;
   if (typeof sys === "string") slots.push({ scope: "trusted", get: () => body.system as string, set: (v) => (body.system = v) });
   else if (Array.isArray(sys)) for (const b of sys as Block[]) if (b?.type === "text") slots.push({ scope: "trusted", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
@@ -149,8 +150,9 @@ function collectAnthropic(body: Record<string, unknown>, key: InternalKey, err: 
       else if (b.type === "document") {
         const file = b.source?.type === "base64" && typeof b.source.data === "string" ? Buffer.from(b.source.data, "base64") : undefined;
         // a link or a file ID is never opened here
-        if (!file || !isPdf(file, "", b.source?.media_type)) throw err(400, UNCHECKABLE_DOCUMENT, "invalid_request_error", "media_not_checkable");
-        pdfs.push({ block: b, file, name: typeof b.title === "string" ? b.title : "" });
+        const word = isWord("", b.source?.media_type);
+        if (!file || !(word || isPdf(file, "", b.source?.media_type))) throw err(400, UNCHECKABLE_DOCUMENT, "invalid_request_error", "media_not_checkable");
+        pdfs.push({ block: b, file, name: typeof b.title === "string" ? b.title : "", word });
         slots.push({ scope: "data", get: () => String(b.text ?? ""), set: (v) => (b.text = v) });
       } else if (b.type === "image") {
         media(b);
@@ -344,8 +346,8 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     const loops = watchLoops(body.messages);
     const rules = ctx.rulesFor(key.owner);
     const { slots, toolInputs, images, pdfs } = collectAnthropic(body, key, makeError);
-    for (const { block, file, name } of pdfs) {
-      const pdf = await pdfText(file, name, { ...ctx, allowScans: key.allowImages }).catch((e) => {
+    for (const { block, file, name, word } of pdfs) {
+      const pdf = await (word ? wordText(file, name, ctx) : pdfText(file, name, { ...ctx, allowScans: key.allowImages })).catch((e) => {
         throw e instanceof PdfError ? makeError(e.status, e.message, e.status === 503 ? "api_error" : "invalid_request_error", e.code) : e;
       });
       for (const f of ["source", "title", "context", "citations"]) delete block[f];
@@ -357,7 +359,7 @@ export function mountAnthropic(app: Express, ctx: AnthropicCtx): void {
     const mix = emptyMix();
     for (const sl of slots) addText(mix, sl.get());
     mix.images = images.length;
-    for (const p of pdfs) addFile(mix, p.name || "document.pdf");
+    for (const p of pdfs) addFile(mix, p.name || (p.word ? "document.docx" : "document.pdf"));
     const stages: { modelsMs?: number; imagesMs?: number } = {};
     const rec0 = callContext(req);
     if (rec0) {
