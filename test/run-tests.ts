@@ -8138,3 +8138,65 @@ test("155. Eleven very different made-up datasets: private columns hidden, numbe
     }
   }
 });
+
+test("156. A file that holds charts or pictures: the client is told once to update them; JSON replies and other files get no added line", async () => {
+  const { default: ExcelJS } = await import("exceljs");
+  const { default: JSZip } = (await import("jszip" as string)) as { default: any };
+  const wb = new ExcelJS.Workbook();
+  wb.addWorksheet("Sales").addRows([["Branch", "Total"], ["Pune", 120500], ["Delhi", 98000]]);
+  const plain = Buffer.from(await wb.xlsx.writeBuffer());
+  const zip = await JSZip.loadAsync(plain);
+  zip.file("xl/charts/chart1.xml", "<chartSpace/>");
+  const charted: Buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  const photo = await JSZip.loadAsync(plain);
+  photo.file("xl/media/image1.png", "PICTURE");
+  const pictured: Buffer = await photo.generateAsync({ type: "nodebuffer" });
+  let reply = "Pune sold the most.";
+  let sent = "";
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      sent = raw;
+      if (!JSON.parse(raw).stream) return void res.setHeader("content-type", "application/json").end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: reply } }] }));
+      res.setHeader("content-type", "text/event-stream");
+      for (const c of reply.match(/.{1,4}/gs)!) res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: c } }] })}\n\n`);
+      res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+  const { app } = createApp({ auth: "off", salt: "charts", usersPath: null, gatewayPath: null, guardrailsPath: null, rulesPath: null });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((r) => server.once("listening", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const post = (url: string, body: unknown, key?: string) => fetch(base + url, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) }, body: JSON.stringify(body) });
+  try {
+    const con = await (await post("/api/gateway/connections", { kind: "custom", name: "Mock", baseUrl: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1`, defaultModel: "m" })).json();
+    const key = (await (await post("/api/gateway/keys", { name: "charts", connectionId: con.connection.id })).json()).secret;
+    const file = (b: Buffer) => ({ role: "user", content: [{ type: "text", text: "Which branch sold most?" }, { type: "file", file: { filename: "sales.xlsx", file_data: `data:application/octet-stream;base64,${b.toString("base64")}` } }] });
+    const ask = async (messages: unknown[], stream = false) => {
+      const r = await post("/v1/chat/completions", { messages, stream }, key);
+      assert.equal(r.status, 200);
+      const body = await r.text();
+      const text = stream
+        ? body.split("\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content ?? "").join("")
+        : JSON.parse(body).choices[0].message.content;
+      return { text: text as string, header: r.headers.get("x-swaparang-notice") };
+    };
+    const notice = "\n\n[Swaparang: only prompt text and spreadsheet data were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
+    for (const stream of [false, true]) {
+      reply = "Pune sold the most.";
+      assert.deepEqual(await ask([file(charted)], stream), { text: reply + notice, header: "charts-images-not-handled" });
+      assert.ok(!/chartSpace|please update/.test(sent));
+      assert.deepEqual(await ask([file(pictured)], stream), { text: reply + notice, header: "charts-images-not-handled" });
+      assert.ok(!sent.includes("PICTURE"));
+      assert.deepEqual(await ask([file(plain)], stream), { text: reply, header: null });
+      // a later question about the same file: already said
+      assert.deepEqual(await ask([file(charted), { role: "assistant", content: reply }, { role: "user", content: "And the least?" }], stream), { text: reply, header: null });
+      for (reply of ['{"top": "Pune"}', '```json\n{"top": "Pune"}\n```']) assert.deepEqual(await ask([file(charted)], stream), { text: reply, header: "charts-images-not-handled" });
+    }
+  } finally {
+    server.close();
+    upstream.close();
+  }
+});

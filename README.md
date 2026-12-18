@@ -172,7 +172,10 @@ NVIDIA  (model: thinkingmachines/inkling-2-small)
   number that is in neither the data you sent nor the vault was made up by the AI: the reply says so
   at the end ("[Swaparang check: ... is not in the data you sent. The AI may have made it up.]") so
   nobody acts on it. Amounts, dates, times and example addresses are not flagged. Every non-streamed
-  reply has an `x-swaparang-reply-check` header (`ok`, or what was fixed and flagged).
+  reply has an `x-swaparang-reply-check` header (`ok`, or what was fixed and flagged). Only
+  prompt text and spreadsheet data are handled in an attached workbook. Its charts and pictures are not
+  read, sent or changed: the reply ends with a line asking you to update them in your system, and has an
+  `x-swaparang-notice: charts-images-not-handled` header.
   `SWAPARANG_REPLY_NOTE=off` keeps the check but leaves the note out (`REPLY_NOTE` in the Oracle
   bundle's `.env`).
 - **Stuck agents:** when a tool call fails in a known way (a quoted program path in PowerShell without

@@ -111,6 +111,19 @@ export function inventedNote(check: ReplyCheck, env: NodeJS.ProcessEnv = process
   return `\n\n[Swaparang check: ${list}${more} ${check.invented.length === 1 ? "is" : "are"} not in the data you sent. The AI may have made ${check.invented.length === 1 ? "it" : "them"} up.]`;
 }
 
+/** A workbook that holds charts or pictures: the zip lists its parts by name, uncompressed */
+export const holdsVisuals = (file: Buffer): boolean => file.includes("xl/charts/") || file.includes("xl/media/") || file.includes("xl/chartsheets/");
+
+/**
+ * The line that tells the client what was not handled: charts and pictures in a workbook are not read, sent
+ * or changed here, so its own system updates them.
+ * Not added to a reply that is JSON (a program reads it): the x-swaparang-notice header says it there.
+ */
+export function visualsNotice(reply: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (/^\s*(?:$|[{[]|```json)/i.test(reply) || /^(?:0|off|false|no)$/i.test(env.SWAPARANG_REPLY_NOTE ?? "")) return "";
+  return "\n\n[Swaparang: only prompt text and spreadsheet data were handled, not charts or image files. The charts or images in the attached file were not sent or changed: please update them in your system.]";
+}
+
 /** For the x-swaparang-reply-check header and the traffic log */
 export function checkSummary(checks: ReplyCheck[]): string {
   const fixed = checks.reduce((s, c) => s + c.fixed, 0);

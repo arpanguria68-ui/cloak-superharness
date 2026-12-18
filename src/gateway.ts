@@ -7,7 +7,7 @@ import { columnTotals } from "./column-totals.js";
 import { noteOpenLabels } from "./open-labels.js";
 import { SwaparangEngine } from "./engine.js";
 import { decodeText } from "./decoder.js";
-import { checkReply, checkSummary, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
+import { visualsNotice, checkReply, checkSummary, holdsVisuals, inventedNote, knownValues, type ReplyCheck } from "./reply-check.js";
 import { encodeText } from "./encoder.js";
 import { ingestAnyInput, serializeToCsv } from "./formats.js";
 import { tooMuchText } from "./limits.js";
@@ -156,7 +156,8 @@ function decodeDataUrl(data: string): Buffer {
 }
 
 /** Walk the messages: text slots in place, file parts expanded, images refused unless allowed */
-async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[] }> {
+async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slots: Slot[]; files: AttachedTable[]; images: ImageSlot[]; fileNames: string[]; visuals: boolean }> {
+  let visuals = false;
   const slots: Slot[] = [];
   const fileNames: string[] = [];
   const images: ImageSlot[] = [];
@@ -186,6 +187,8 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
           const filename = String(f.filename || "attachment.csv");
           fileNames.push(filename);
           const buf = decodeDataUrl(f.file_data);
+          // said once, with the message that brings the file
+          if (i === lastUser && /\.xls[xm]$/i.test(filename) && holdsVisuals(buf)) visuals = true;
           const parts = m.content;
           if (TABLE_EXT.test(filename)) {
             const tables = await ingestAnyInput(/\.xls[xm]$/i.test(filename) ? buf : buf.toString("utf8"), filename);
@@ -233,7 +236,7 @@ async function collect(messages: ChatMessage[], key: InternalKey): Promise<{ slo
       }
     }
   }
-  return { slots, files, images, fileNames };
+  return { slots, files, images, fileNames, visuals };
 }
 
 /** Render a cloaked sheet as CSV text the model can read */
@@ -483,7 +486,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const rules = deps.rulesFor(key.owner);
 
       // 1. Find every piece of text and attached sheet
-      const { slots, files, images, fileNames } = await collect(messages, key);
+      const { slots, files, images, fileNames, visuals } = await collect(messages, key);
       const tooMuch = tooMuchText(slots.reduce((n, s) => n + s.get().length, 0));
       if (tooMuch) throw new GatewayError(413, tooMuch, "invalid_request_error", "text_too_long");
       // what this request holds (counts only, for the dashboard): text kinds, images, files
@@ -662,6 +665,8 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       res.setHeader("x-swaparang-values-replaced", String(replaced));
       res.setHeader("x-cloak-values-replaced", String(replaced)); // the old name, for apps that read it
 
+      if (visuals) res.setHeader("x-swaparang-notice", "charts-images-not-handled");
+
       if (!stream) {
         clearTimeout(timeout);
         const json = (await up.json()) as { choices?: Array<{ message?: ChatMessage }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
@@ -678,7 +683,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
           if (typeof msg.content === "string") {
             const before = checks.length;
             const text = guardResponse(decodeChecked(msg.content), rules).text;
-            msg.content = text + inventedNote({ fixed: 0, invented: checks.slice(before).flatMap((c) => c.invented) });
+            msg.content = text + inventedNote({ fixed: 0, invented: checks.slice(before).flatMap((c) => c.invented) }) + (visuals ? visualsNotice(text) : "");
           }
           // Thinking models return their reasoning separately; it carries fake values too
           for (const f of REASONING_FIELDS) if (typeof msg[f] === "string") msg[f] = decodeOut(msg[f] as string);
@@ -703,6 +708,7 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
       const holdback = Math.min(longest, 160) + 8;
       const decoders = new Map<number, StreamDecoder>();
       const toolBuf = new Map<number, Map<number, ToolCall>>();
+      let opening = ""; // how the reply starts: JSON gets no added line
       let withheld = false;
       const segmentWith = (decode: (s: string) => string) => (s: string) => {
         const g = guardResponse(decode(s), rules);
@@ -764,9 +770,10 @@ export function mountGateway(app: express.Express, deps: GatewayDeps) {
             }
             delete delta.tool_calls;
           }
+          if (ch.finish_reason) content += d.flush();
+          if (idx === 0 && opening.length < 20) opening = (opening + content).trimStart().slice(0, 20);
           if (ch.finish_reason) {
-            content += d.flush();
-            if (idx === 0) content += inventedNote(invented());
+            if (idx === 0) content += inventedNote(invented()) + (visuals ? visualsNotice(opening) : "");
             const calls = toolBuf.get(idx);
             if (calls?.size) {
               delta.tool_calls = [...calls.values()].map((tc) => ({ ...tc, function: { name: tc.function?.name, arguments: fixCommand(tc.function?.name, mapJsonStrings(tc.function?.arguments ?? "", decodeOut)) } }));
