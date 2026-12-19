@@ -738,7 +738,7 @@ From a laptop with Node 20+ and this repository: `SWAPARANG_CHECK_KEY=swp_... no
 - The decision model asks about each word the rules didn't catch: yes/no, then the kind for a yes. Answers are remembered, so a system prompt that comes back with every request is judged once. Words not answered within `DECISION_BUDGET_MS` (15 s) are cloaked. If ordinary words get cloaked, raise `DECISION_THRESHOLD` (default 0.3; for example 0.6) in `.env` and run `docker compose up -d`. Measured on the A1 VM with `qwen2.5:3b`: about 1 s per ordinary word and 2.3 s per personal word (`eval/decision/`). After a reboot, the first prompt also waits for the model to load.
 - Only `SWAPARANG_DOMAIN` is accepted as a host name. The app, Ollama and the vault are never exposed directly.
 - Data lives in `deploy/oracle/data/vault`: encrypted vaults, keys, usage, workspaces and the audit log. Back it up with `.env`; without `SWAPARANG_VAULT_PASSPHRASE` the vaults cannot be opened.
-- Updating: `git pull && docker compose up -d --build`.
+- Updating: `./deploy.sh <full commit id>` in `deploy/oracle` backs up, builds, starts and checks the app, goes back by itself if the new version isn't healthy, and clears old build data. `./deploy.sh rollback` returns to the previous version.
 
 ### Behind Cloudflare (optional)
 
