@@ -8957,3 +8957,23 @@ test("173. Health beside an abbreviation, across a broken line or in other capit
     assert.equal(got, "Same: Epilepsy, epilepsy.");
   });
 });
+
+test("174. Column headings a helper model takes for people stay as written; people in a heading don't", async () => {
+  const { promptSeederFromEnv } = await import("../src/prompt-models.js");
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const seen = async (text: string, found: string[]) => {
+    const state = new SwaparangState({ salt: "headings" });
+    await promptSeederFromEnv({}, { textDetector: async () => found.map((t) => ({ text: t, label: "PERSON" })) })!([text], state);
+    return (await encodeWithTables(text, state)).cloaked;
+  };
+  const rows = "B1,Zorvane Mukta,9822011111\nB2,Mateo Sandhu,9822022222\nB3,Priya Okafor,9822033333";
+  for (const [head, found] of [["Roll,Learner,Phone", ["Learner"]], ["Ref,Attendee,Mobile", ["Attendee", "Mobile"]], ["Sl,Volunteer,Contact", ["Sl,Volunteer,Contact"]], ["No,Guardian,Home address", ["Guardian", "Home address"]]] as const) {
+    const out = await seen(`${head}\n${rows}`, [...found, "Zorvane Mukta"]);
+    assert.equal(out.split("\n")[0], head);
+    assert.ok(!/Zorvane|Mukta|98220/.test(out), out);
+  }
+  const people = await seen("Month,Ilkay,Zorvane\nMay,4,9\nJune,6,2", ["Ilkay", "Zorvane"]);
+  assert.ok(!/Ilkay|Zorvane/.test(people), people);
+  // the same word somewhere else than over a table is still the model's to judge
+  assert.ok(!(await seen("Please call Learner tomorrow.", ["Learner"])).includes("Learner"));
+});
