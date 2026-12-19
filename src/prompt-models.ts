@@ -16,6 +16,8 @@ import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTr
 import { contentRoutingFromEnv, modelView, textKind } from "./content-profile.js";
 import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
 import { isFieldName } from "./header-words.js";
+import { isPartyHeader } from "./column-values.js";
+import { findTables } from "./text-tables.js";
 import { turnsAt } from "./fair-turn.js";
 import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
 
@@ -142,7 +144,12 @@ function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextD
   return async (text, info) => {
     const spans = await detect(text, info);
     const found = new Set(spans.flatMap((s) => (/^\S*[_,;|]\S*$/.test(s.text.trim()) ? [] : s.text.toLowerCase().split(/[^\p{L}]+/u))));
-    return spans.filter((s) => !isKept(s.text) && !isFieldName(s.text, text, found));
+    // "Learner" or "Sl,Volunteer,Contact" over a table here. The words must read as headings too: people's names can head columns
+    let headings: Set<string> | undefined;
+    const isHeading = (span: string) =>
+      span.toLowerCase().split(/[,;|\t]/).map((c) => c.trim())
+        .every((c) => (isFieldName(c) || isPartyHeader(c)) && (headings ??= new Set(findTables(text).flatMap((t) => t.headers.map((h) => h.trim().toLowerCase())))).has(c));
+    return spans.filter((s) => !isKept(s.text) && !isFieldName(s.text, text, found) && !isHeading(s.text));
   };
 }
 
