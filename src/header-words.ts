@@ -4,6 +4,8 @@
  * "E.Code" and "Staff #" are all <person> + <identifier word>. An alias list only knows the
  * spellings someone wrote down; every other one used to go out in clear.
  */
+import { isKnownName, isNameStopword } from "./names.js";
+import { DOCUMENT_WORDS, FOLDER_WORDS } from "./plain-words.js";
 
 /** Words that make the header an identifier when they end it */
 const ID_WORDS = new Set(["no", "nos", "nr", "num", "number", "numbers", "id", "ids", "identifier", "code", "ref", "reference", "key"]);
@@ -54,6 +56,53 @@ function unglue(word: string): string[] {
   const m = /^(.{3,}?)(no|num|number|id|code)$/.exec(word);
   return m && (EMPLOYEE.has(m[1]) || CUSTOMER.has(m[1]) || ACCOUNT.has(m[1])) ? [m[1], m[2]] : [word];
 }
+
+/** What a field holds. With the sets above, the words a question or a script names its fields by */
+const FIELD_NOUNS = new Set(
+  ("name names fullname firstname lastname surname email emails mail phone phones mobile cell telephone tel fax address addresses street landmark country postcode pincode zip date dates dob age gender sex " +
+    "contact contacts amount amounts amt total totals sum average avg balance price fee fees paid due pending value qty quantity percent percentage share rate score rank description notes note remarks remark comment comments " +
+    "title role designation manager owner guardian guarantor landlord patient employer occupation username login url link website nationality relationship count counts start end from until expiry url").split(" ")
+);
+const isFieldNoun = (w: string) => FIELD_NOUNS.has(w) || ID_WORDS.has(w) || EMPLOYEE.has(w) || CUSTOMER.has(w) || ACCOUNT.has(w) || THINGS.has(w) || HEALTH_WORDS.has(w) || PAY_WORDS.has(w);
+/** Words beside them: which one, how many, in what state */
+const FIELD_OTHERS = new Set(
+  ("largest smallest highest lowest biggest most least max min best worst top gross days hours minutes weeks months years late early absent present outstanding opening closing arrival departure visit booking " +
+    "adm fully partly returning repeat active inactive left right home work office full middle given permanent main primary alternate emergency is has was by in of to per and or not on at for with").split(" ")
+);
+/** "YYYY-MM-DD", "DD/MM/YYYY", "HH:MM:SS", "MMM" */
+const DATE_PATTERN = /^(?:Y{2,4}|M{1,4}|D{1,4}|H{1,2}|S{1,3})(?:[-/:. T]{1,2}(?:Y{2,4}|M{1,4}|D{1,4}|H{1,2}|S{1,3})){0,6}$/;
+const JOINED = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$|^[a-z]+(?:[A-Z][a-z0-9]+)+$/;
+
+const asked = new Set<string>();
+/** A word the rules file says to hide: hidden, also when it reads like a field's name */
+export function noteHidden(term: string): void {
+  if (asked.size > 20_000) asked.clear();
+  asked.add(term.trim().toLowerCase());
+}
+
+/**
+ * The name of a field, not what is in it: "largest_claim_contact", "managerEmail", "YYYY-MM-DD", a heading line
+ * ("Adm No,Pupil,Phone"). A model asked for personal data takes such words for it, and an app that asks for JSON
+ * with those keys then gets an answer with somebody's name as the key. Every part has to be an ordinary word, by the
+ * lists or because `text` uses it in lower case by itself: "asha_phone" or "rahul_99" may be a person, and stays hidden.
+ */
+export function isFieldName(value: string, text = "", found: ReadonlySet<string> = new Set()): boolean {
+  const v = value.trim().replace(/^["'`]+|["'`:]+$/g, "");
+  if (!v || v.length > 300 || /@|\d{5}/.test(v)) return false;
+  if (DATE_PATTERN.test(v) || DATE_PATTERN.test(v.toUpperCase())) return v.length >= 2 && !/^(?:my|sd|dd|md)$/i.test(v);
+  const pieces = v.split(/[,;|\t]/).map((p) => p.trim()).filter(Boolean);
+  const ordinary = (w: string) =>
+    isFieldNoun(w) || FIELD_OTHERS.has(w) || isNameStopword(w) ||
+    (!isKnownName(w) && (/^(?:\d{1,2}|(?:19|20)\d\d)$/.test(w) || DOCUMENT_WORDS.has(w) || FOLDER_WORDS.has(w) || (!found.has(w) && /^\p{Ll}{3,}$/u.test(w) && new RegExp(`(?<![\\p{L}\\p{N}@._/\\\\-])${w}(?![\\p{L}\\p{N}@_/\\\\-])`, "u").test(text))));
+  return pieces.length > 0 && pieces.every((p) => {
+    const ws = headerWords(p);
+    if (!ws.length || ws.length > 8 || !ws.every(ordinary) || !(JOINED.test(p) || ws.some(isFieldNoun))) return false;
+    // words with spaces say less than a joined name: each must be a field's, or they stand in a list of headings
+    return JOINED.test(p) || pieces.length >= 3 || (/^\p{Ll}/u.test(p) && isFieldNoun(ws[ws.length - 1]));
+  });
+}
+/** Learned from a model before it was told apart, and not asked for in the rules file */
+export const isLearnedFieldName = (v: string): boolean => v.length <= 80 && !/\s/.test(v) && (JOINED.test(v) || DATE_PATTERN.test(v)) && !asked.has(v.toLowerCase()) && isFieldName(v);
 
 export interface HeaderReading {
   /** the type the words name, when they name one */

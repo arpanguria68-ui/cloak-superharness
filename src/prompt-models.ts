@@ -15,6 +15,7 @@ import { GUARD_MARKER_RX } from "./guardrails.js";
 import { decisionTextDetector, makeDecider, type DecisionMethod, type DecisionTrace } from "./decision.js";
 import { contentRoutingFromEnv, modelView, textKind } from "./content-profile.js";
 import { hideDetector, keepFilter, userRulesFromEnv, type UserRules } from "./user-rules.js";
+import { isFieldName } from "./header-words.js";
 import { turnsAt } from "./fair-turn.js";
 import { isPrivateEndpoint, makeTextDetector, textModelFromEnv, textModelSeeder, type TextDetector, type TextModelSeeder, type TextSpan } from "./text-model.js";
 
@@ -136,9 +137,13 @@ export function outsideGuardMarkers(detect: TextDetector): TextDetector {
   };
 }
 
-/** A model's findings minus the words on the Keep list */
+/** A model's findings minus the words on the Keep list and the names of fields */
 function keeping(detect: TextDetector, isKept: (span: string) => boolean): TextDetector {
-  return async (text, info) => (await detect(text, info)).filter((s) => !isKept(s.text));
+  return async (text, info) => {
+    const spans = await detect(text, info);
+    const found = new Set(spans.flatMap((s) => (/^\S*[_,;|]\S*$/.test(s.text.trim()) ? [] : s.text.toLowerCase().split(/[^\p{L}]+/u))));
+    return spans.filter((s) => !isKept(s.text) && !isFieldName(s.text, text, found));
+  };
 }
 
 /**

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { detectHealth, HEALTH, type HealthOpts } from "./health.js";
+import { isLearnedFieldName } from "./header-words.js";
 import { codeAfterLabels, isCodeValue, isTypeWord } from "./code-values.js";
 import { casedNames, openEscapes } from "./escapes.js";
 import { hideKnownFileNames, keepOrdinaryParts } from "./path-names.js";
@@ -193,6 +194,12 @@ export function encodeValue(
   const existing = state.vault.getByReal(concept, real);
   if (concept === "QuasiIdentifier") noteGuess(state.vault, real, !!opts?.guess, !existing);
   if (existing) return existing.fake;
+  // A pupil named in the question and listed in a column read as codes is one pupil: one stand-in, whatever each place
+  // took the value for. Only for values that mean the same thing everywhere: a full name, an address, a long number
+  if (handling === "replace" && concept !== HEALTH && (/\S\s+\S|@/.test(real) || real.replace(/\D/g, "").length >= 7)) {
+    const same = state.vault.knownAs(real);
+    if (same && same.concept !== NAME_PART && !guessGivesWay(state.vault, same)) return same.fake;
+  }
 
   if (handling === "generalise") {
     const gen = generateFakeForConcept(concept, `${state.vault.salt}::${concept}::${real}`, {
@@ -226,6 +233,11 @@ export function encodeValue(
     if (fromName && candidate.includes("@")) candidate = `${fromName}${attempt ? attempt + 1 : ""}${candidate.slice(candidate.lastIndexOf("@"))}`;
     if (fromEmail && attempt === 0) candidate = fromEmail;
     if (!candidate || candidate === "[SUPPRESSED]") continue;
+    // "Epilepsy" and "epilepsy": one number, a letter more, and each comes back as it was written
+    if (concept === HEALTH && state.vault.getByFake(candidate)?.real.toLowerCase() === real.toLowerCase()) {
+      const letter = [..."BCDEFGHJK"].find((l) => !state.vault.hasFake(candidate + l));
+      if (letter) candidate += letter;
+    }
     // 1. No-leak guard
     if (leaksReal(real, candidate, concept)) continue;
     // 2. No-collision guard
@@ -323,7 +335,7 @@ interface PreparedText {
  * ("Salt Lake       Arjun Sen"), left by a table once read as plain text. Nor code, learned before it was told apart.
  */
 export function replayable(real: string): boolean {
-  if (/\s{3,}|[\t\n]/.test(real) || isCodeValue(real)) return false;
+  if (/\s{3,}|[\t\n]/.test(real) || isCodeValue(real) || isLearnedFieldName(real)) return false;
   if (/^[\d\s,.+\-/]+$/.test(real)) return real.replace(/\D/g, "").length >= 9;
   return true;
 }
@@ -740,7 +752,7 @@ async function runOpenMasqRaw(
   for (const rec of state.vault.findCandidateFakesForText(text)) {
     // it knows only Latin word ends and would replace "राम" in "रामपुर"; prepareText has done these.
     // It replaces what it knows inside a decimal too ("0.411001")
-    if (rec.handling !== "in-place" && !hasHindi(rec.real) && !isCodeValue(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
+    if (rec.handling !== "in-place" && !hasHindi(rec.real) && !isCodeValue(rec.real) && !isLearnedFieldName(rec.real) && !onlyDecimals(text, rec.real)) omVault[rec.fake] = rec.real;
   }
   try {
     const res = await pseudonymize(text, {
