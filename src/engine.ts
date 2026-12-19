@@ -104,10 +104,10 @@ export class SwaparangEngine {
       enableHybridSemantic: opts?.enableHybridSemantic ?? false
     });
     // plain numbers under a header nobody placed (counts, amounts) stay numbers, not PIN-code stand-ins.
-    // Names under "Customer" or "Paid To" are people even in a sheet of two rows. No other type: the engine
+    // Names under "Customer" or "Paid To" are people even in a sheet of two rows, and so is a column full of names under any header. No other type: the engine
     // works out identifier types itself further on. A person's or the policy's rule wins.
     const byValue = Object.fromEntries(
-      Object.entries(valueRules(table.headers, table.headers.map((h) => sample.map((r) => r[h])), columns)).filter(([h, r]) => r.action === "keep" || (r.concept === "PersonName" && isPartyHeader(h)))
+      Object.entries(valueRules(table.headers, table.headers.map((h) => sample.map((r) => r[h])), columns)).filter(([, r]) => r.action === "keep" || r.concept === "PersonName")
     );
     const rules = new Map(Object.entries({ ...byValue, ...(opts?.columnRules ?? {}) })); // a Map: a column may be called "constructor"
     for (const c of columns) {

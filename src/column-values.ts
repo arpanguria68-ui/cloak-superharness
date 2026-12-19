@@ -5,7 +5,7 @@
  * names is names, and a column of nothing but ordinary numbers is numbers.
  */
 import { detectHindiNames } from "./hindi.js";
-import { detectPersonNames, isNameStopword } from "./names.js";
+import { detectPersonNames, isKnownName, isNameStopword } from "./names.js";
 import { detectLoneNames } from "./plain-words.js";
 import type { ColumnProfile, ColumnRule } from "./types.js";
 
@@ -39,7 +39,7 @@ export function valueRules(headers: string[], columns: unknown[][], profiles: Co
     }
     if ((p.action !== "ignore" && p.concept !== "QuasiIdentifier") || notNames.has(k)) return;
     if (share(idLike) >= 0.9 && new Set(vals).size >= vals.length * 0.9) rules.set(headers[k], { action: "cloak", concept: "RecordId", source: "model" });
-    else if (share(wholeName) >= 0.6) rules.set(headers[k], { action: "cloak", concept: "PersonName", source: "model" });
+    else if (share(wholeName) >= 0.6 || (p.concept !== "CompanyName" && manyNames(vals))) rules.set(headers[k], { action: "cloak", concept: "PersonName", source: "model" });
     // nothing but ordinary numbers (counts, minutes, amounts) under a header nobody recognised: a number
     // alone names no one, and scanned as text a 6-digit one would be taken for a PIN code
     else if (p.action === "ignore" && vals.every((v) => PLAIN_NUMBER.test(v))) rules.set(headers[k], { action: "keep", source: "model" });
@@ -49,11 +49,18 @@ export function valueRules(headers: string[], columns: unknown[][], profiles: Co
 
 // Headers that say who the row is about, without the word "name"
 const PARTY =
-  /^(?:(?:the|our|key|primary|joint|co)[\s_-]*)?(?:customers?|clients?|borrowers?|co-?borrowers?|patients?|payees?|payers?|beneficiar(?:y|ies)|paid (?:to|by)|received from|members?|employees?|staff|students?|tenants?|guests?|nominees?|guarantors?|applicants?|policy ?holders?|account ?holders?|card ?holders?|depositors?|contact(?: person)?|owners?|debtors?|creditors?|passengers?|insured|relationship managers?|assigned to|approved by|handled by)$/i;
+  /^(?:(?:the|our|key|primary|joint|co)[\s_-]*)?(?:customers?|clients?|borrowers?|co-?borrowers?|patients?|payees?|payers?|beneficiar(?:y|ies)|paid (?:to|by)|received from|members?|employees?|staff|students?|pupils?|learners?|trainees?|residents?|attendees?|participants?|donors?|subscribers?|volunteers?|tenants?|guests?|nominees?|guarantors?|applicants?|policy ?holders?|account ?holders?|card ?holders?|depositors?|contact(?: person)?|owners?|debtors?|creditors?|passengers?|insured|relationship managers?|assigned to|approved by|handled by)$/i;
 const NAME_SHAPE = /^\p{Lu}[\p{L}\p{M}'’.-]*(?:\s+\p{Lu}[\p{L}\p{M}'’.-]*){1,3}$/u;
 
 /** Of those, the ones that hold a person rather than a company, a plan or a count: one word is enough */
-const PERSON_HEADER = /^(?:(?:key|primary|main)[\s_-]*)?(?:contact(?: person)?|assigned to|approved by|handled by|relationship manager|patient|nominee|guarantor|student|employee|guest|passenger)$/i;
+const PERSON_HEADER = /^(?:(?:key|primary|main)[\s_-]*)?(?:contact(?: person)?|assigned to|approved by|handled by|relationship manager|patient|nominee|guarantor|student|pupil|learner|trainee|attendee|employee|guest|passenger)$/i;
+/** Nearly every value is written like a full name, hardly any comes back, and a good part are known names: the rest are people too */
+function manyNames(vals: string[]): boolean {
+  if (vals.length < 5 || new Set(vals).size < vals.length * 0.7) return false;
+  if (vals.filter((v) => NAME_SHAPE.test(v) && !v.split(/\s+/).some((w) => isNameStopword(w))).length < vals.length * 0.9) return false;
+  const known = vals.filter((v) => wholeName(v) || isKnownName(v.split(/\s+/)[0])).length;
+  return known >= vals.length * 0.4;
+}
 const loneName = (v: string) => /^\p{Lu}[\p{L}\p{M}'’-]{2,}$/u.test(v) && detectLoneNames(`Dear ${v},`).length > 0;
 
 export const isPartyHeader = (header: string) => PARTY.test(header.trim().replace(/[\s_]+/g, " "));

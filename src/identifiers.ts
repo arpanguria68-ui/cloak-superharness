@@ -382,7 +382,7 @@ export const IDENTIFIER_CONCEPTS: IdentifierConcept[] = [
 /** Extra header aliases for concepts that already exist in the base ontology */
 export const EXTRA_ALIASES: Record<string, string[]> = {
   // single-word headers that name the person a row is about (exact match only; see context.ts)
-  PersonName: ["patient", "patient name", "client", "policyholder", "policy holder", "insured", "insured name", "account holder", "borrower", "guarantor", "nominee", "payee", "recipient", "tenant", "student", "student name", "candidate", "passenger", "guest name", "given name", "surname", "forename", "middle name", "maiden name", "family name", "father name", "mother name", "spouse name", "guardian name", "guardian", "contact person", "next of kin", "emergency contact", "supervisor"],
+  PersonName: ["patient", "patient name", "client", "policyholder", "policy holder", "insured", "insured name", "account holder", "borrower", "guarantor", "nominee", "payee", "recipient", "tenant", "student", "pupil", "pupil name", "learner", "trainee", "attendee", "student name", "candidate", "passenger", "guest name", "given name", "surname", "forename", "middle name", "maiden name", "family name", "father name", "mother name", "spouse name", "guardian name", "guardian", "contact person", "next of kin", "emergency contact", "supervisor"],
   EmployeeId: ["uan", "uan no", "pf no", "esi no"],
   Phone: ["fax", "fax number", "home phone", "work phone", "telefon", "telefono", "telephone number"],
   Postcode: ["postleitzahl", "plz", "code postal", "cap", "cep", "eircode"],

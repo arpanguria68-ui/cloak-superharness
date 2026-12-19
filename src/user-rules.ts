@@ -20,6 +20,7 @@
  *   {"hide": ["Project Falcon", {"term": "Acme Holdings", "type": "company"}, "/EMP-\\d{5}/"],
  *    "health": "hide", "keep": ["Swaparang"], "block": ["internal only"], "guidance": "Village names ... addresses."}
  */
+import { noteHidden } from "./header-words.js";
 import fs from "node:fs";
 import path from "node:path";
 import { looksCatastrophic, type GuardRule } from "./guardrails.js";
@@ -226,7 +227,11 @@ export function hideDetector(rules: UserRules): TextDetector {
     const out: TextSpan[] = [];
     for (const { rx, label } of compiled) {
       rx.lastIndex = 0;
-      for (const m of text.matchAll(rx)) if (m[0].trim()) out.push({ text: m[0], label });
+      for (const m of text.matchAll(rx)) {
+        if (!m[0].trim()) continue;
+        noteHidden(m[0]);
+        out.push({ text: m[0], label });
+      }
     }
     return out;
   };

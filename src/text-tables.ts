@@ -7,6 +7,8 @@
  * assumed), its columns are classified and cloaked like an attached sheet, and it is written back in
  * the same layout. The rest of the text is cloaked as before.
  */
+import { detectStreetAddresses } from "./addresses.js";
+import { isKnownName } from "./names.js";
 import { isDecimalPart } from "./regex.js";
 import type { SwaparangState } from "./cache.js";
 import { NAME_PART } from "./cache.js";
@@ -176,6 +178,28 @@ function runningWords(rows: string[][], lines: string[], d: string): boolean {
   return !classifyColumns(uniqueHeaders(rows[0]), []).some((p) => p.action !== "ignore" && p.concept !== "FreeText" && (headerWords(p.name).length === 1 || /\bname\b/i.test(p.name)));
 }
 
+/**
+ * Lines of a form or a letter with a comma each ("Address: 27 Orchard Lane, Nashik 422005" over "Guarantor: Noor
+ * Vaidya, phone 98…"). A heading is sent as it is, so a line that holds a value is never taken for one.
+ */
+function privateHeading(rows: string[][], line: string): boolean {
+  if (/@|\d{6}/.test(line) || detectStreetAddresses(line).length) return true;
+  const labelled = (r: string[]) => /^\s*\p{L}[\p{L} .\/'’-]{0,30}:\s*\S/u.test(r[0] ?? "");
+  return labelled(rows[0]) && (/\d/.test(line) || rows.slice(1).some(labelled));
+}
+
+/**
+ * Paragraphs of a report that hold as many commas each, often under a heading with a date ("# Review, November 2026").
+ * Cut at the comma, a name and what is said about it end up in two cells, and neither says enough to be hidden.
+ */
+function paragraphs(lines: string[], d: string): boolean {
+  if (d === "\t") return false;
+  // a separator between columns is also written without a space; in prose only a number has that ("1,450")
+  if (lines.some((l) => [...l.matchAll(new RegExp(`\\${d}(?=\\S)`, "g"))].some((m) => !/^\d$/.test(l[m.index! - 1] ?? "") || !/^\d{2,3}(?!\d)/.test(l.slice(m.index! + 1))))) return false;
+  const rows = lines.slice(1);
+  return rows.filter((l) => /[.!?]["')\]]*\s*$/.test(l) && l.slice(0, l.indexOf(d)).trim().split(/\s+/).length >= 4).length >= rows.length * 0.5;
+}
+
 /** A comma inside a list ("columns: ['Name', 'City']") separates no columns */
 function cutsList(p: { cells: string[]; quoted: boolean[] }): boolean {
   let depth = 0;
@@ -201,6 +225,8 @@ function delimitedAt(lines: Line[], i: number): { found: FoundTable | null; next
     }
     const dataRows = parsed.length - 1;
     if (!(dataRows >= 2 || (dataRows >= 1 && n >= 3))) continue;
+    if (privateHeading(parsed.map((p) => p.cells), lines[i].text)) continue;
+    if (paragraphs(lines.slice(i, j).map((l) => l.text), d)) continue;
     if (runningWords(parsed.map((p) => p.cells), lines.slice(i, j).map((l) => l.text), d)) continue;
     const quotedCol = head.cells.map((_, k) => parsed.slice(1).some((p) => p.quoted[k]));
     const out = (c: string, k: number) => (quotedCol[k] || c.includes(d) || c.includes('"') ? `"${c.replace(/"/g, '""')}"` : c);
@@ -786,6 +812,13 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
     profiles,
     notNames
   );
+  // headings are written back as they are: one that holds a value ("| Field | Asha Iyer | Rohan Mehta |") makes it
+  // known here, and the last pass over the text replaces it
+  for (const h of t.headers) {
+    const words = h.trim().split(/\s+/);
+    if (/@|\d{6}/.test(h) || detectStreetAddresses(h).length) await encodeText(h, state);
+    else if (words.length >= 2 && words.length <= 4 && words.every((w) => /^\p{Lu}\p{Ll}+$/u.test(w) && isKnownName(w))) encodeValue(h.trim(), "PersonName", state);
+  }
   let out = await engine.cloakTable(table, { columnRules });
   const ruled = Object.keys(columnRules).length;
   // A column the classifier couldn't place, where most cells turned out to be one kind of value as a whole
@@ -810,11 +843,14 @@ async function cloakFound(found: FoundTable, state: SwaparangState, maxRows?: nu
   const next: Cell[][] = [];
   for (let n = 0; n < t.rows.length; n++) {
     const row: Cell[] = [];
+    // no column of people, but this row names one
+    let named: boolean | undefined;
+    const aboutSomebody = () => person || (named ??= detectPersonNames(t.rows[n].join(" ; ")).length > 0);
     for (let k = 0; k < t.rows[n].length; k++) {
       const orig = t.rows[n][k] ?? "";
       let s: string;
       if (EMPTY.test(orig.trim())) s = orig.trim();
-      else if (skip(orig, k)) s = (await encodeText(orig.trim(), state, { health: { person } })).cloaked;
+      else if (skip(orig, k)) s = (await encodeText(orig.trim(), state, { health: { person: aboutSomebody() } })).cloaked;
       else s = String(out.cloakedRows[n]?.[headers[k]] ?? orig.trim());
       if (s === orig.trim()) row.push(orig);
       else {

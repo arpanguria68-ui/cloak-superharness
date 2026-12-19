@@ -76,6 +76,8 @@ export class Vault {
   private realToRecord = new Map<string, VaultRecord>();
   /** Every real value in the vault, any type (lower-cased): a fake must never be one of them */
   private realValues = new Set<string>();
+  /** The first record of each real value exactly as written, whatever its type */
+  private firstOf = new Map<string, VaultRecord>();
   private fakeToRecord = new Map<string, VaultRecord>();
   private normalizedFakeIndex = new Map<string, VaultRecord[]>();
   private compactFakeIndex = new Map<string, VaultRecord[]>();
@@ -156,6 +158,11 @@ export class Vault {
   /** True when this text is a real value already in the vault (of any type) */
   isKnownReal(value: string): boolean {
     return this.realValues.has(value.trim().toLowerCase());
+  }
+
+  /** What this exact value is replaced by already, under any type */
+  knownAs(real: string): VaultRecord | undefined {
+    return this.firstOf.get(real);
   }
 
   hasFake(fake: string): boolean {
@@ -280,6 +287,7 @@ export class Vault {
     this.realToRecord.set(rKey, record);
     this.realValues.add(real.trim().toLowerCase());
     this.fakeToRecord.set(fake, record);
+    if (handling === "replace" && !this.firstOf.has(real)) this.firstOf.set(real, record);
 
     const norm = normalizeTokenForLookup(fake);
     const normArr = this.normalizedFakeIndex.get(norm) ?? [];
@@ -354,6 +362,7 @@ export class Vault {
     this.resets++;
     this.realToRecord.clear();
     this.realValues.clear();
+    this.firstOf.clear();
     this.fakeToRecord.clear();
     this.normalizedFakeIndex.clear();
     this.compactFakeIndex.clear();
@@ -407,6 +416,7 @@ export class Vault {
     this.resets++;
     this.realToRecord.clear();
     this.realValues.clear();
+    this.firstOf.clear();
     this.fakeToRecord.clear();
     this.normalizedFakeIndex.clear();
     this.compactFakeIndex.clear();
@@ -531,6 +541,7 @@ export class Vault {
     this.epoch = parsed.epoch;
     this.realToRecord.clear();
     this.realValues.clear();
+    this.firstOf.clear();
     this.fakeToRecord.clear();
     this.normalizedFakeIndex.clear();
     this.compactFakeIndex.clear();

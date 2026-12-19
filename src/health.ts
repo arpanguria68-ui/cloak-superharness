@@ -9,6 +9,7 @@
  * ones that aren't; what follows a label or "diagnosed with" needs no list at all.
  */
 import { isTypeWord } from "./code-values.js";
+import { isNameStopword } from "./names.js";
 import { setHealthKept } from "./compliance.js";
 
 /** Vault type. Stand-ins are codes ("TOK-HEALTH-48213") and are put only where this file finds health */
@@ -27,7 +28,7 @@ const COMMON = [
   "autis(?:m|tic)(?: spectrum disorder)?", "adhd", "schizophreni[ac]", "psychosis", "ptsd", "bipolar disorder", "ocd", "anorexia(?: nervosa)?", "bulimia", "suicidal(?: thoughts| ideation)?", "self-harm", "alcoholi(?:sm|c)", "(?:drug|alcohol|opioid|substance) (?:addiction|abuse|dependence)",
   "heart (?:attack|disease|failure|condition|murmur)s?", "cardiac arrest", "myocardial infarction", "coronary artery disease", "angina", "arrhythmia", "atrial fibrillation", "angioplasty", "bypass surgery", "pacemaker",
   "kidney (?:disease|failure|stones?|transplant)", "renal failure", "liver (?:disease|failure|transplant)", "dialysis", "pancreatitis", "crohn['’]?s(?: disease)?", "ulcerative colitis", "irritable bowel syndrome", "c(?:o)?eliac disease", "gallstones?", "hernia", "appendicitis", "endometriosis", "pcos", "fibroids?", "menopaus(?:e|al)",
-  "pregnan(?:t|cy)", "miscarriage", "stillbirth", "infertil(?:e|ity)", "ivf", "abortion", "lupus", "psoriasis", "eczema", "vitiligo", "osteoporosis", "scoliosis", "gout", "slipped disc", "paraly(?:sis|sed|zed)", "paraplegi[ac]", "quadriplegi[ac]",
+  "pregnan(?:t|cy)", "miscarriage", "stillbirth", "infertil(?:e|ity)", "ivf", "abortion", "lupus", "psoriasis", "eczema", "vitiligo", "osteoporosis", "scoliosis", "gout", "(?:slipped|herniated|prolapsed) dis[ck]s?", "skin (?:rash(?:es)?|infection)", "(?:heat|nappy|diaper) rash(?:es)?", "food poisoning", "sciatica", "(?:viral|high|rheumatic|scarlet|yellow) fever", "sprain(?:ed)? (?:ankle|wrist|knee|back)", "(?:stomach|tooth|ear) ?aches?", "paraly(?:sis|sed|zed)", "paraplegi[ac]", "quadriplegi[ac]",
   "glaucoma", "cataracts?", "down['’]?s? syndrome", "cerebral palsy", "muscular dystrophy", "motor neurone disease", "multiple sclerosis", "chemo(?:therapy)?", "radiotherapy", "radiation therapy", "mastectomy", "hysterectomy", "organ transplant",
   "insulin", "metformin", "paracetamol", "ibuprofen", "aspirin", "warfarin", "levothyroxine", "thyroxine", "salbutamol", "atorvastatin", "lithium carbonate", "methadone", "morphine", "antidepressants?", "antipsychotics?", "antiretroviral\\p{L}*",
   "\\p{L}{3,}(?:[- ]\\p{L}{3,})? (?:syndrome|disorder|deficiency|infection|cancer|disease|allergy)",
@@ -35,6 +36,9 @@ const COMMON = [
 ];
 // Everyday words too: health only right after words said of patients, or as somebody's own ("his stroke")
 const DOUBLE = ["strokes?", "depress(?:ion|ed)", "anxiety", "panic attacks?", "insomnia", "obes(?:e|ity)", "bipolar", "concussion", "fractures?", "tb", "bp", "sugar", "thyroid", "ulcers?", "addiction", "burnout", "stress", "(?:(?:knee|hip|heart|open-heart|cardiac|back|spin(?:e|al)|brain|eye|shoulder|gall ?bladder|abdominal|cosmetic|weight-loss|jaw) )?surgery", "high blood pressure", "low blood pressure", "cholesterol", "back pain", "chest pain", "vertigo", "arthritis", "fever", "flu", "nuts?", "peanuts?", "pollen", "latex", "dust", "shellfish", "gluten", "lactose"];
+
+/** Of those, what a row can hold without being about health ("Item: Sugar") */
+const ALSO_THINGS = /^(?:strokes?|stress|sugar|bp|tb|nuts?|peanuts?|pollen|latex|dust|shellfish|gluten|lactose|thyroid|depress\p{L}*)$/iu;
 
 /** Built like an illness, but none */
 const NOT_HEALTH = /^(?:academia|bohemia|.*polis)$|^(?:british|security|software|memory|server|network|data|code|plant|crop|computer|malware|virus|file|system|this|that|the|a|an|any|some|no|such|every|each|immune|rare|common|infectious|communicable|chronic|other|same) (?:syndrome|disorder|deficiency|infection|cancer|disease|allergy)$/iu;
@@ -54,6 +58,11 @@ const SOMEBODY = new RegExp(
   `${EDGE_A}(?:he|she|him|her|his|hers|himself|herself|he['’]s|she['’]s|(?:the|this|that|our|my|your|his|her|their|an?|one|another|said|insured|\\d{1,3}[- ]year[- ]old) (?:\\p{L}+ )?${PERSON_NOUN}(?:['’]s)?|${PERSON_NOUN} ?(?:name|id|no\\.?|number)?\\s?[:=]|\\d{1,3}[- ]year[- ]old|(?:mr|mrs|ms|miss|master|shri|smt|baby of)\\.? \\p{Lu}\\p{L}+|उसे|उसको|उन्हें|मरीज़?|रोगी|मुझे|मेरे|मेरी|श्री|श्रीमती)${EDGE_Z}`,
   "iu"
 );
+/** A full name on no list, where the sentence says who has it: "Pranita Moretti has …", "Pranita Moretti (staff no. 22) was …"; not "South Africa has …" */
+const SUBJECT = /(?<![\p{L}\p{N}])(\p{Lu}\p{Ll}+) (?:\p{Lu}\.? )?(\p{Lu}\p{Ll}+)(?: ?\([^()\n]{1,160}\),?|, ?[^,\n]{1,80},)? (?:(?:also|now|still|often) )?(?:has|had|was|is|suffers|suffered|takes|underwent|died)(?![\p{L}])/gu;
+const NOT_SUBJECT = /^(?:the|new|north|south|east|west|northern|southern|eastern|western|central|united|great|saudi|sri|costa|el|puerto|sierra|burkina|hong|this|that|these|every|each|world|health|public|one|our|your|my)$/i;
+const subjectIn = (s: string): boolean => [...s.matchAll(SUBJECT)].some((m) => ![m[1], m[2]].some((w) => NOT_SUBJECT.test(w) || isNameStopword(w)));
+
 /** The writer's own: "I have …", "I was diagnosed with …", "my …"; not "I have a question about …" */
 const MY_OWN = /(?<![\p{L}\p{N}])(?:i(?:['’]ve|['’]m| have| had| am| was| got| take| suffer| need)?|my|we have)(?:[ ,]+(?:also|just|been|now|recently|still|currently|had|got|have|diagnosed|with|a|an|the|on|for|taking|take|suffering|suffer|from|living|tested|positive|being|treated|allergic|to|own|old|history|of|bad|very|daily|\d+ ?(?:mg|mcg|units?)|of)){0,7}[ ,]+$/iu;
 
@@ -113,6 +122,16 @@ export interface HealthSpan {
 }
 
 const SENTENCE_END = /[.!?।](?=\s)|\n/g;
+/** "staff no. HL-2291", "Dr. Rao", "approx. 40", "R. Iyer": a full stop that ends no sentence */
+const SHORT_FORM = /(?<![\p{L}\p{N}])(?:\p{L}|dr|mr|mrs|ms|prof|shri|smt|kum|sr|jr|st|nos?|reg|regd|approx|emp|acct?|a\/c|ref|ext|tel|mob|ph|dept|est|vs|viz|etc|e\.g|i\.e|yrs?|hosp|adm|roll|govt|pvt|ltd|co|inc|aet|wt|ht)\.$/iu;
+/** Does the sentence go on after this full stop or line end? A PDF breaks its lines in the middle of sentences */
+function goesOn(text: string, at: number, mark: string): boolean {
+  const next = text.slice(at + 1, at + 60);
+  if (mark === ".") return SHORT_FORM.test(text.slice(Math.max(0, at - 10), at + 1)) || /^\s[ \t]{0,4}\p{Ll}/u.test(next);
+  if (mark !== "\n" || !/^[ \t]{0,4}\p{Ll}/u.test(next) || /^[ \t]{0,4}[\p{L}\p{N}_ -]{1,30}[:=|]/u.test(next)) return false;
+  const line = text.slice(Math.max(text.lastIndexOf("\n", at - 1) + 1, at - 400), at).trimEnd();
+  return line.length >= 40 && !/[.!?:;|]$/.test(line);
+}
 
 /** Quick look: nothing below can match a text without one of these */
 const MAYBE = new RegExp(`${KNOWN.source}|${EVERYDAY.source}|diagnos|allerg|prescribed|positive for|hospitali[sz]ed|medic(?:ation|ine|al)|illness|ailment|\\d ?(?:mg|mcg|µg|iu|units?)\\b|\\b(?:take|taking|took|put on|is on|was on|started on) |complaint|morbidit|\\bicd|\\brx\\b|sick leave|suffer|एलर्जी|बीमारी|दवा|रोग|निदान`, "iu");
@@ -139,7 +158,7 @@ export function detectHealth(text: string, namesIn: () => ReadonlyArray<{ start:
 
   const names = namesIn();
   const ends = [0];
-  for (const m of text.matchAll(SENTENCE_END)) ends.push(m.index! + m[0].length);
+  for (const m of text.matchAll(SENTENCE_END)) if (!goesOn(text, m.index!, m[0])) ends.push(m.index! + m[0].length);
   ends.push(text.length);
   const sentence = (at: number): [number, number] => {
     let lo = 0;
@@ -157,7 +176,7 @@ export function detectHealth(text: string, namesIn: () => ReadonlyArray<{ start:
     const [from, to] = sentence(at);
     let is = about.get(from);
     if (is === undefined) {
-      is = names.some((n) => n.start < to && n.end > from) || SOMEBODY.test(text.slice(Math.max(from, at - 2000), Math.min(to, at + 2000)));
+      is = names.some((n) => n.start < to && n.end > from) || SOMEBODY.test(text.slice(Math.max(from, at - 2000), Math.min(to, at + 2000))) || subjectIn(text.slice(Math.max(from, at - 400), Math.min(to, at + 400)));
       about.set(from, is);
     }
     return is;
@@ -184,6 +203,12 @@ export function detectHealth(text: string, namesIn: () => ReadonlyArray<{ start:
     }
   }
   const labelled = spans.length > 0;
+
+  // a cell of a row about a person that holds nothing but an everyday complaint ("Fever", "Back pain")
+  if (opts.person) {
+    const cell = /^\s*(.{2,40}?)[\s.]*$/u.exec(text)?.[1];
+    if (cell && EVERYDAY.exec(cell)?.[0].length === cell.length && !ALSO_THINGS.test(cell)) add(text.indexOf(cell), text.indexOf(cell) + cell.length);
+  }
 
   // "diagnosed with …", "his stroke"
   for (const m of text.matchAll(SAID)) {

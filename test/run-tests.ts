@@ -8854,3 +8854,106 @@ test("169. Somebody's health is hidden in ordinary text and comes back in the re
   }
   assert.throws(() => rulesFromFields({ health: "maybe" }), /use "hide" or "keep"/);
 });
+
+test("170. Lines of a letter are no table, and a heading that holds a value isn't sent as it is", async () => {
+  const { encodeWithTables, findTables } = await import("../src/text-tables.js");
+  const seen = async (text: string) => (await encodeWithTables(text, new SwaparangState({ salt: "heads" }))).cloaked;
+  const letter = "Landlord: Asha Iyer\nAddress: 27 Orchard Lane, Nashik 422005\nGuarantor: Rohan Mehta, phone 9822047715\nThe monthly rent is 32,500 rupees and rises by 6% from April. The deposit is three \nmonths of the present rent.";
+  assert.equal(findTables(letter).length, 0);
+  for (const text of [
+    letter,
+    "Ship to: Flat 12, Sunrise Apartments, Pune\nContact: Neel Shah, 9845012377, after six\nTerms: net 30, no returns, sealed box",
+    "| Field | Asha Iyer | Rohan Mehta |\n|---|---|---|\n| Plan | Gold | Silver |\n| Seats | 4 | 9 |",
+    "| Item | asha.iyer@corp-mail.in | 9845012377 |\n|---|---|---|\n| Plan | Gold | Silver |\n| Seats | 4 | 9 |"
+  ]) {
+    const out = await seen(text);
+    assert.ok(!/Orchard|Sunrise|9822047715|9845012377|Asha|Iyer|Rohan|Mehta|corp-mail/.test(out), out);
+  }
+  // a report's paragraphs with a comma each: cut at it, the name and the illness were in two cells
+  const report = "# Absence review, November 2026\nZorvane Mukta (staff no. HL-2291, mobile 9733310482) was diagnosed with epilepsy in June.\nTheir manager is on leave for a month, until 18 December.\nThe new gloves cost 1,450 rupees a month.";
+  assert.equal(findTables(report).length, 0);
+  assert.ok(!/epilepsy|9733310482/.test(await seen(report)), await seen(report));
+  for (const t of ["Question,Answer,Asked\nWhat is the fee for late payment?,It is 500 rupees a day.,12\nWho can I call about a refund?,The help desk will call you.,7", "Task, Note\nCall Asha Iyer, She will pay on Monday.\nSend bill, Twice by post."]) assert.equal(findTables(t).length, 1, t);
+  // an ordinary sheet is still one, its headings as they were
+  for (const t of ["Adm No,Pupil,Phone\nG1,Asha Iyer,9377454908\nG2,Rohan Mehta,9377454911", "Columns: Name, City, Plan\nAsha Iyer, Pune, Gold\nRohan Mehta, Surat, Silver"]) {
+    assert.equal(findTables(t).length, 1, t);
+    const out = await seen(t);
+    assert.equal(out.split("\n")[0], t.split("\n")[0]);
+    assert.ok(!/Asha|Mehta/.test(out), out);
+  }
+});
+
+test("171. Field names and date formats a helper model takes for personal data are left as written; names in them, and what the rules file hides, are not", async () => {
+  const { isFieldName } = await import("../src/header-words.js");
+  for (const v of ["largest_claim_contact", "total_eur_amount", "managerEmail", "new_desk_date", "guarantor_phone", "YYYY-MM-DD", "DD/MM/YYYY", "YYYY", "HH:MM:SS", "Adm No,Pupil,Phone", "Ref; Contact person; E-mail", "home address", "total_days_absent", "reason_most_absent", "october_paid_by", "rent_from_april_2027"]) assert.ok(isFieldName(v), v);
+  assert.ok(!isFieldName("slipped_disc_person") && isFieldName("slipped_disc_person", "a slipped disc"));
+  for (const v of ["asha_iyer", "asha_phone", "rahul_store", "noor_manager", "rahul_99", "Asha Iyer", "Iyer", "Orchard Lane", "27 Orchard Lane", "asha@corp.in", "9845012377", "Asha, Manager, Phone", "Page", "Acme", "project_falcon", "Northwind Traders"]) assert.ok(!isFieldName(v), v);
+
+  const { promptSeederFromEnv } = await import("../src/prompt-models.js");
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const { rulesFromFields } = await import("../src/user-rules.js");
+  const text = "Reply in JSON with largest_claim_contact, managerEmail and visit_date (YYYY-MM-DD). Ask Zorvane Mukta about secret_plan_name.";
+  const textDetector = async () => ["largest_claim_contact", "managerEmail", "visit_date", "YYYY", "Zorvane Mukta"].map((t) => ({ text: t, label: "PERSON" }));
+  const state = new SwaparangState({ salt: "fields" });
+  // learned before the two were told apart: no longer replayed
+  encodeValue("visit_date", "StreetAddress", state);
+  await promptSeederFromEnv({}, { textDetector, rules: rulesFromFields({ hide: "secret_plan_name" }) })!([text], state);
+  const out = (await encodeWithTables(text, state)).cloaked;
+  assert.ok(out.startsWith("Reply in JSON with largest_claim_contact, managerEmail and visit_date (YYYY-MM-DD). Ask "), out);
+  assert.ok(!/Zorvane|Mukta|secret_plan_name/.test(out), out);
+});
+
+test("172. One person has one stand-in, in the question and in a column under any heading", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const names = ["Asha Iyer", "Farhan Kowalski", "Noor Vaidya", "Tobias Lindqvist", "Meera Das", "Chiara Moretti", "Neel Shah", "Priya Sandhu"];
+  for (const heading of ["Pupil", "Attendee", "Seen by", "Kolumna 2"]) for (const sheetFirst of [true, false]) {
+    const state = new SwaparangState({ salt: `one${heading}` });
+    const engine = new SwaparangEngine(state);
+    const question = async () => /Marks of (.+)\?/.exec((await encodeWithTables("Marks of Farhan Kowalski?", state)).cloaked)![1];
+    const sheet = async () => (await engine.cloakTable({ sheetName: "S", headers: ["Ref", heading, "Marks"], rows: names.map((n, i) => ({ Ref: i + 1, [heading]: n, Marks: 40 + i })) })).cloakedRows.map((r) => String(r[heading]));
+    let asked = sheetFirst ? "" : await question();
+    const col = await sheet();
+    asked ||= await question();
+    assert.ok(!names.some((n) => col.includes(n)), `${heading}: ${col}`);
+    assert.equal(col[1], asked, heading);
+    assert.equal(decodeText(asked, state).restored, "Farhan Kowalski");
+  }
+  // products and places under an unknown heading aren't people
+  const things = ["Green Line", "Lake Road", "Mill Gate", "Old Bridge", "Silver Plan", "Gold Plan"];
+  const out = await new SwaparangEngine(new SwaparangState({ salt: "things" })).cloakTable({ sheetName: "S", headers: ["Stop", "Marks"], rows: things.map((n, i) => ({ Stop: n, Marks: i })) });
+  assert.notEqual(out.columns[0].concept, "PersonName");
+});
+
+test("173. Health beside an abbreviation, across a broken line or in other capitals is hidden, and comes back as it was written", async () => {
+  const { encodeWithTables } = await import("../src/text-tables.js");
+  const seen = async (text: string) => (await encodeWithTables(text, new SwaparangState({ salt: "health2" }))).cloaked;
+  for (const text of [
+    "Asha Iyer (staff no. HL-2291, mobile 9733310482) was diagnosed with epilepsy in June.",
+    "Asha Iyer, emp. no. 22, aged approx. 40, has epilepsy.",
+    "As per Dr. R. Menon the applicant Asha Iyer of Harbour Co. has epilepsy.",
+    "The office has reviewed the file of Asha Iyer, who was in March\ndiagnosed with epilepsy and cannot drive.",
+    "Zorvane Mukta has epilepsy.",
+    "Zorvane Mukta (staff no. HL-2291, mobile 9733310482) was diagnosed with epilepsy.",
+    "Zorvane Mukta, the night guard, was diagnosed with epilepsy."
+  ]) assert.ok(/TOK-HEALTH-\d{5}/.test(await seen(text)) && !/epilepsy/.test(await seen(text)), await seen(text));
+  for (const text of ["South Africa has malaria in some regions.", "Asha Iyer left early. Epilepsy is a common condition.", "We met Asha Iyer.\nMalaria is spread by mosquitoes."]) assert.ok(!(await seen(text)).includes("TOK-HEALTH"), await seen(text));
+
+  const state = new SwaparangState({ salt: "health3" });
+  const text = "Asha Iyer has epilepsy.\n\n| Employee | Reason |\n|---|---|\n| Asha Iyer | Epilepsy |\n| Neel Shah | Skin rash |\n| Rohan Mehta | Fever |";
+  const out = (await encodeWithTables(text, state)).cloaked;
+  const codes = out.match(/TOK-HEALTH-\w+/g)!;
+  assert.equal(codes.length, 4, out);
+  assert.equal(codes[0].slice(0, 16), codes[1].slice(0, 16)); // one condition, one number
+  assert.notEqual(codes[0], codes[1]);
+  assert.equal(decodeText(out, state).restored, text);
+
+  // cut anywhere while it streams
+  await echoGateway(async (call, ai) => {
+    ai.make = (s) => {
+      const [a, b] = JSON.stringify(s.messages).match(/TOK-HEALTH-\w+/g)!;
+      return [...`Same: ${b}, ${a}.`].map((c) => ({ delta: { content: c } }));
+    };
+    const got = (await call([{ role: "user", content: text }], true)).map((c: any) => c.delta?.content ?? "").join("");
+    assert.equal(got, "Same: Epilepsy, epilepsy.");
+  });
+});
